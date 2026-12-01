@@ -14,13 +14,17 @@ from astrbot.api import logger
 
 from ..config import PluginConfig
 from ..cookie import CookieJar
-from ..data import ImageContent, Platform, VideoContent
+from ..data import ImageContent, Platform, TextContent, VideoContent
 from ..download import Downloader
 from ..exception import ParseException
 from .base import BaseParser, handle
 
 # gallery-dl 返回的直链中，命中这些后缀的按视频处理（主要出现在 Stories 和混排图集）
 _VIDEO_SUFFIXES = (".mp4", ".mov", ".m4v", ".webm", ".mkv")
+
+
+class _StoryExpired(Exception):
+    """内部信号：Stories 已过期。由 _parse 捕获并转为文本提示，不视为解析失败。"""
 
 
 class InstagramParser(BaseParser):
@@ -106,10 +110,11 @@ class InstagramParser(BaseParser):
                 if "/stories/" in url and (
                     "not found" in lowered or "notfound" in lowered
                 ):
-                    raise ParseException(
-                        "Instagram 故事已过期或不存在（故事仅在发布后 24 小时内可见）"
-                    )
+                    raise _StoryExpired()
                 raise ParseException(f"gallery-dl 解析失败: {first}")
+            # 无错误但也无内容：Stories 多数已过期（gallery-dl 返回空数组）
+            if "/stories/" in url:
+                raise _StoryExpired()
             raise ParseException("gallery-dl 未返回图片链接")
         return urls
 
@@ -369,7 +374,14 @@ class InstagramParser(BaseParser):
     )
     async def _parse(self, searched: re.Match[str]):
         url = searched.group(0)
-        final_url = await self.get_final_url(url, headers=self.headers)
+        # Stories 链接本身即最终地址，无需再跟随重定向：
+        # Instagram 对未登录访问会 302 到首页，跟到底只会得到 404。
+        if "/stories/" in url:
+            final_url = (
+                url if url.startswith(("http://", "https://")) else f"https://{url}"
+            )
+        else:
+            final_url = await self.get_final_url(url, headers=self.headers)
         if matched := re.search(r"/(p|reel|reels|tv)/", final_url):
             kind = matched.group(1)
         else:
@@ -389,7 +401,19 @@ class InstagramParser(BaseParser):
         contents = []
         if info is None:
             if not is_video_url:
-                gallery_urls = await self._gallery_dl_image_urls(final_url)
+                try:
+                    gallery_urls = await self._gallery_dl_image_urls(final_url)
+                except _StoryExpired:
+                    # 过期属于正常生命周期结束，回一条文本说明，不当作解析失败。
+                    return self.result(
+                        contents=[
+                            TextContent(
+                                "Instagram 故事已过期或不存在"
+                                "（故事仅在发布后 24 小时内可见）"
+                            )
+                        ],
+                        url=final_url,
+                    )
                 for idx, image_url in enumerate(gallery_urls, start=1):
                     # Stories 的视频在 gallery-dl 里是 `ytdl:` 伪协议地址，
                     # 需要换成真实 CDN 直链才能下载。
