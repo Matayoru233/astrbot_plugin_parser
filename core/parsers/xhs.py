@@ -8,6 +8,7 @@ from astrbot.api import logger
 
 from ..config import PluginConfig
 from ..cookie import CookieJar
+from ..data import SendGroup
 from ..download import Downloader
 from .base import BaseParser, ParseException, Platform, handle
 
@@ -94,6 +95,7 @@ class XHSParser(BaseParser):
             title: str
             desc: str
             user: User
+            time: int | None = None
             imageList: list[Image] = field(default_factory=list)
             video: Video | None = None
 
@@ -131,11 +133,20 @@ class XHSParser(BaseParser):
         # 构建作者
         author = self.create_author(note_detail.nickname, note_detail.avatar_url)
 
+        # 正文卡片总览 + 媒体（图片/视频）：多内容时由 sender 自动合并转发
+        send_groups: list[SendGroup] = []
+        if note_detail.title or note_detail.desc:
+            send_groups.append(SendGroup(contents=[], render_card=True))
+        if contents:
+            send_groups.append(SendGroup(contents=list(contents)))
+
         return self.result(
             title=note_detail.title,
-            text=note_detail.desc,
+            text=self._clean_topic_marks(note_detail.desc),
             author=author,
             contents=contents,
+            send_groups=send_groups,
+            timestamp=note_detail.time // 1000 if note_detail.time else None,
             url=url,
         )
 
@@ -206,23 +217,57 @@ class XHSParser(BaseParser):
         elif img_urls := note_data.image_urls:
             contents.extend(self.create_image_contents(img_urls))
 
+        # 正文卡片总览 + 媒体（图片/视频）：多内容时由 sender 自动合并转发
+        send_groups: list[SendGroup] = []
+        if note_data.title or note_data.desc:
+            send_groups.append(SendGroup(contents=[], render_card=True))
+        if contents:
+            send_groups.append(SendGroup(contents=list(contents)))
+
         return self.result(
             title=note_data.title,
             author=self.create_author(note_data.user.nickName, note_data.user.avatar),
             contents=contents,
-            text=note_data.desc,
+            text=self._clean_topic_marks(note_data.desc),
+            send_groups=send_groups,
             timestamp=note_data.time // 1000,
             url=url,
         )
 
+    @staticmethod
+    def _clean_topic_marks(text: str | None) -> str | None:
+        """去掉标签里的 [话题] 装饰，小红书把它渲染成 UI 元素而非正文内容。
+
+        「#krkrdkdk[话题]#」→「#krkrdkdk#」
+        """
+        if not text:
+            return text
+        # 只删紧跟 # 的装饰标记，避免误伤正文里正常出现的「[话题]」
+        return re.sub(r"\[话题\](?=#)", "", text)
+
     def _extract_initial_state_json(self, html: str) -> dict[str, Any]:
-        pattern = r"window\.__INITIAL_STATE__=(.*?)</script>"
-        matched = re.search(pattern, html)
-        if not matched:
+        marker = "window.__INITIAL_STATE__="
+        idx = html.find(marker)
+        if idx < 0:
             raise ParseException("小红书分享链接失效或内容已删除")
 
-        json_str = matched.group(1).replace("undefined", "null")
-        return json.loads(json_str)
+        text = html[idx + len(marker) :].lstrip()
+        # JS 的 undefined 不是合法 JSON：仅当它出现在值的位置时替换为 null，
+        # 避免误改字符串内容中出现的同名文本
+        text = re.sub(r"(?<=[:\[,])\s*undefined\s*(?=[,\]}])", "null", text)
+
+        try:
+            # raw_decode 只解析开头的第一个 JSON 值，忽略其后的 </script> 等残余
+            obj, _ = json.JSONDecoder().raw_decode(text)
+        except json.JSONDecodeError as exc:
+            snippet = text[max(0, exc.pos - 60) : exc.pos + 60]
+            logger.warning(
+                f"小红书 JSON 解析失败（第 {exc.pos} 字符，{exc.msg}）: ...{snippet!r}..."
+            )
+            raise ParseException(
+                f"小红书数据解析失败（页面结构可能已变更）：{exc.msg}"
+            ) from exc
+        return obj
 
 
 class Stream(Struct):

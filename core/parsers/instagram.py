@@ -43,6 +43,8 @@ class InstagramParser(BaseParser):
 
     async def _gallery_dl_image_urls(self, url: str) -> list[str]:
         cmd = [sys.executable, "-m", "gallery_dl", "-j"]
+        if self.proxy:
+            cmd += ["--proxy", self.proxy]
         if self.cookiejar.cookie_file.exists():
             cmd += ["--cookies", str(self.cookiejar.cookie_file)]
         cmd.append(url)
@@ -52,7 +54,17 @@ class InstagramParser(BaseParser):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await process.communicate()
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(), timeout=max(self.cfg.common_timeout, 60)
+            )
+        except TimeoutError:
+            # gallery-dl 遇到 429 会按分钟重试，没有超时会让解析永久挂起
+            process.kill()
+            await process.wait()
+            raise ParseException(
+                "gallery-dl 解析超时（Instagram 可能已触发限流，请稍后再试）"
+            )
         if process.returncode != 0:
             raise ParseException(
                 f"gallery-dl 解析失败: {stderr.decode(errors='ignore').strip()}"
@@ -138,7 +150,14 @@ class InstagramParser(BaseParser):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, _ = await process.communicate()
+        try:
+            stdout, _ = await asyncio.wait_for(
+                process.communicate(), timeout=max(self.cfg.common_timeout, 60)
+            )
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            return None
         for line in stdout.decode(errors="ignore").splitlines():
             for part in line.split("|"):
                 candidate = part.strip()
@@ -154,11 +173,14 @@ class InstagramParser(BaseParser):
             "skip_download": True,
             "http_headers": {**self.headers, "Referer": "https://www.instagram.com/"},
         }
-        cookie_header = self.cookiejar.get_cookie_header()
-        if cookie_header:
-            opts["http_headers"]["Cookie"] = cookie_header
+        if self.proxy:
+            opts["proxy"] = self.proxy
         if self.cookiejar.cookie_file.exists():
             opts["cookiefile"] = str(self.cookiejar.cookie_file)
+        else:
+            cookie_header = self.cookiejar.get_cookie_header()
+            if cookie_header:
+                opts["http_headers"]["Cookie"] = cookie_header
         for attempt in range(1, max_attempts + 1):
             try:
                 with yt_dlp.YoutubeDL(opts) as ydl:  # type: ignore
@@ -167,6 +189,10 @@ class InstagramParser(BaseParser):
                     return raw  # type: ignore
                 return None
             except Exception as exc:
+                message = str(exc)
+                if "No video formats found" in message or "Unsupported URL" in message:
+                    logger.info("Instagram 该链接无视频内容，跳过 yt-dlp 重试")
+                    return None
                 logger.warning(
                     "Instagram yt-dlp extract_info error (%s/%s): %s",
                     attempt,

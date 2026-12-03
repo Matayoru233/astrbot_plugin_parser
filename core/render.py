@@ -1,4 +1,5 @@
 import asyncio
+import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -8,9 +9,15 @@ from pathlib import Path
 from typing import ClassVar, ParamSpec, TypeVar
 
 import aiofiles
-from apilmoji import Apilmoji, EmojiCDNSource
-from apilmoji.core import get_font_height
-from PIL import Image, ImageDraw, ImageFont
+import aiohttp
+from apilmoji.core import get_font_height, get_font_size
+from apilmoji.helper import NodeType, contains_emoji, parse_lines
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+try:
+    from fontTools.ttLib import TTFont as FontToolsTTFont
+except ImportError:  # fonttools 未安装时降级，只影响字形回退，不影响渲染
+    FontToolsTTFont = None
 
 from astrbot.api import logger
 
@@ -279,6 +286,16 @@ class Renderer:
     BG_COLOR: ClassVar[Color] = (255, 255, 255)
     """背景色"""
     TEXT_COLOR: ClassVar[Color] = (51, 51, 51)
+    LINK_COLOR: ClassVar[Color] = (29, 155, 240)
+    """#标签、@提及、链接的高亮色（取自 Twitter 主色）"""
+
+    _HIGHLIGHT_PATTERN: ClassVar[re.Pattern[str]] = re.compile(
+        r"https?://\S+"
+        # 小红书/网易云的话题标签：#话题[话题]# 或 #话题#，结尾的 # 可选
+        r"|#[\w\u3040-\u30ff\u4e00-\u9fff]+(?:\[话题\])?#?"
+        r"|@[\w\u3040-\u30ff\u4e00-\u9fff]+"
+    )
+    """需要高亮的片段：链接、话题标签、提及"""
     """文本色"""
     HEADER_COLOR: ClassVar[Color] = (0, 122, 255)
     """标题色"""
@@ -296,6 +313,15 @@ class Renderer:
     _BUTTON_FILENAME = "media_button.png"
     _FONT_FILENAME = "HYSongYunLangHeiW-1.ttf"
 
+    """回退字体：主字体缺字形时使用（如 ✧ ₊ ∘ 等装饰符号）"""
+
+    _fallback_fonts: ClassVar[dict[int, ImageFont.FreeTypeFont]] = {}
+    _fallback_cmap: ClassVar[dict[int, str]] = {}
+    """按字号缓存回退字体"""
+
+    _main_cmap: ClassVar[dict] = {}
+    """主字体的字符表，用于判断是否需要回退"""
+
     # 路径配置
     RESOURCES_DIR: ClassVar[Path] = Path(__file__).parent / _RESOURCES
     """资源目录"""
@@ -304,16 +330,15 @@ class Renderer:
     DEFAULT_FONT_PATH: ClassVar[Path] = RESOURCES_DIR / _FONT_FILENAME
     """默认字体路径"""
     DEFAULT_VIDEO_BUTTON_PATH: ClassVar[Path] = RESOURCES_DIR / _BUTTON_FILENAME
+
+    # 回退字体链：先插件自带的 Noto Sans（覆盖 ᴖ 等音标扩展字符），
+    # 再退到系统 Arial Unicode（覆盖更杂的符号）
+    SYMBOL_FONT_PATH: ClassVar[Path] = RESOURCES_DIR / "NotoSans-Regular.ttf"
+    FALLBACK_FONT_PATH: ClassVar[Path] = Path("C:/Windows/Fonts/ARIALUNI.TTF")
     """默认视频按钮路径"""
 
     def __init__(self, config: PluginConfig):
         self.cfg = config
-        self.EMOJI_SOURCE = EmojiCDNSource(
-            base_url=self.cfg.emoji_cdn,
-            style=self.cfg.emoji_style,
-            cache_dir=self.cfg.cache_dir / self._EMOJIS,
-        )
-        """Emoji Source"""
 
     @classmethod
     def load_resources(cls):
@@ -330,6 +355,57 @@ class Renderer:
         # 创建 FontSet 对象
         cls.fontset = FontSet.new(font_path.read_bytes())
         logger.debug(f"加载字体「{font_path.name}」成功")
+
+        # 读取主字体的字符表，绘制时据此决定是否切换到回退字体
+        try:
+            cls._main_cmap = FontToolsTTFont(
+                str(font_path), fontNumber=0
+            ).getBestCmap() or {}
+        except Exception as exc:
+            cls._main_cmap = {}
+            logger.warning(f"读取主字体字符表失败，将不做字形回退: {exc}")
+
+    @classmethod
+    def _has_glyph(cls, char: str) -> bool:
+        """主字体是否包含该字符的字形"""
+        if not cls._main_cmap:
+            return True
+        return ord(char) in cls._main_cmap
+
+    @classmethod
+    def _fallback_font_for(cls, size: int) -> ImageFont.FreeTypeFont | None:
+        """获取指定字号的回退字体（懒加载 + 缓存）。
+
+        优先使用插件自带的 Noto Sans（覆盖 ᴖ 这类音标扩展字符），
+        加载失败时退回系统 Arial Unicode。
+        """
+        if size in cls._fallback_fonts:
+            return cls._fallback_fonts[size]
+        for path in (cls.SYMBOL_FONT_PATH, cls.FALLBACK_FONT_PATH):
+            try:
+                font = ImageFont.truetype(str(path), size)
+                cls._fallback_fonts[size] = font
+                cls._fallback_cmap = cls._read_cmap(path)
+                return font
+            except Exception:
+                continue
+        logger.warning("加载回退字体失败（Noto Sans 与 Arial Unicode 均不可用）")
+        return None
+
+    @staticmethod
+    def _read_cmap(path: Path) -> dict[int, str]:
+        try:
+            from fontTools.ttLib import TTFont as _TTFont
+
+            return _TTFont(str(path), fontNumber=0).getBestCmap() or {}
+        except Exception:
+            return {}
+
+    @classmethod
+    def _fallback_has_glyph(cls, char: str) -> bool:
+        """回退字体是否含该字符（主字体缺字形时才查询）"""
+        cmap = cls._fallback_cmap
+        return bool(cmap) and ord(char) in cmap
 
     @classmethod
     def _load_video_button(cls):
@@ -359,18 +435,367 @@ class Renderer:
         lines: list[str],
         font: FontInfo,
         fill: Color,
+        *,
+        highlight: bool = True,
     ) -> int:
-        """绘制文本"""
-        await Apilmoji.text(
-            ctx.image,
-            xy,
-            lines,
-            font.font,
-            fill=fill,
-            line_height=font.line_height,
-            source=self.EMOJI_SOURCE,
+        """绘制文本；主字体缺字形时逐字符切换到回退字体"""
+        await self._draw_text_with_fallback(
+            ctx.image, xy, lines, font, fill, highlight=highlight
         )
         return font.line_height * len(lines)
+
+    @classmethod
+    def _draw_mixed_line(
+        cls,
+        draw: ImageDraw.ImageDraw,
+        x: int,
+        y: int,
+        text: str,
+        main_font: ImageFont.FreeTypeFont,
+        fallback: ImageFont.FreeTypeFont | None,
+        fill: Color,
+        colors: list[Color] | None = None,
+    ) -> int:
+        """分段绘制一行：按「字形覆盖」和「颜色」切分，连续同段合并成一次 draw。
+
+        - 主字体缺字形时切换到回退字体
+        - colors 为每个字符的颜色；不传则按 #标签 / @提及 / 链接自动高亮
+        """
+        if colors is None:
+            colors = cls._highlight_colors(text, fill)
+
+        cur = x
+        buf = ""
+        buf_font = main_font
+        buf_color = colors[0] if colors else fill
+
+        for i, ch in enumerate(text):
+            if cls._has_glyph(ch):
+                font = main_font
+            elif fallback is not None and cls._fallback_has_glyph(ch):
+                font = fallback
+            elif ch.isspace():
+                font = main_font
+            else:
+                # 两个字体都没有该字符的字形，直接跳过不画，
+                # 否则 Pillow 会画出方块（豆腐块）。
+                # 不推进 cur，避免残留空白导致缩进。
+                continue
+            color = colors[i]
+            if font is not buf_font or color != buf_color:
+                if buf:
+                    draw.text((cur, y), buf, font=buf_font, fill=buf_color)
+                    cur += int(buf_font.getlength(buf))
+                buf, buf_font, buf_color = ch, font, color
+            else:
+                buf += ch
+
+        if buf:
+            draw.text((cur, y), buf, font=buf_font, fill=buf_color)
+            cur += int(buf_font.getlength(buf))
+        return cur
+
+    @classmethod
+    def _highlight_colors(cls, text: str, fill: Color) -> list[Color]:
+        """为每个字符分配颜色：#标签、@提及、链接使用高亮色"""
+        colors: list[Color] = [fill] * len(text)
+        for match in cls._HIGHLIGHT_PATTERN.finditer(text):
+            for i in range(match.start(), match.end()):
+                colors[i] = cls.LINK_COLOR
+        return colors
+
+    _URL_CHARS = frozenset(
+        "abcdefghijklmnopqrstuvwxyz"
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        "0123456789"
+        "/.-_?&=#%+~:@"
+    )
+    """链接中允许出现的字符；延续高亮遇到其它字符（如中文）即停止"""
+
+    @classmethod
+    def _extend_url_highlight(cls, text: str, colors: list[Color]) -> None:
+        """链接被折行截断时，把下一行开头的 URL 片段继续标记为链接色。
+
+        只处理 ASCII 的 URL 合法字符，遇到中文或空格立即停止，
+        避免把紧随其后的正文误染成蓝色。
+        """
+        for i, ch in enumerate(text):
+            if ch not in cls._URL_CHARS:
+                break
+            colors[i] = cls.LINK_COLOR
+
+    @classmethod
+    def _line_ends_with_open_tag(cls, line: str) -> bool:
+        """该行是否以未闭合的 #标签 结尾（被折行截断）。
+
+        小红书的标签常写成 #话题[话题]#，折行时可能切成
+        「… #k」+「rkrdkdk[话题]#」，第二行没有前导 #，无法独立匹配。
+        """
+        stripped = line.rstrip()
+        if not stripped:
+            return False
+        idx = stripped.rfind("#")
+        if idx < 0:
+            return False
+        tail = stripped[idx:]
+        # tail 必须完全由标签字符组成（不含标点/空格），才算被折行截断；
+        # 否则「#tag#正文，带标点」会被误判成未闭合标签，下一行整行变蓝。
+        return bool(
+            re.fullmatch(r"#[A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff]+", tail)
+        )
+
+    @classmethod
+    def _extend_tag_highlight(cls, text: str, colors: list[Color]) -> None:
+        """接续上一行被截断的标签，标蓝到闭合的 # 或空白为止"""
+        for i, ch in enumerate(text):
+            if ch.isspace():
+                break
+            colors[i] = cls.LINK_COLOR
+            if ch == "#":
+                break
+
+    @classmethod
+    def _url_continues(cls, line: str) -> bool:
+        """URL 延续到本行后是否还没结束（用于多行链接）。
+
+        与 _line_ends_with_url 不同，这里不要求片段以 http 开头，
+        因为折行后的中间行只剩 "hdm/xxx/?a=b&s" 这样的片段。
+        判据：行尾没有空白、中文或句读，说明还在链接中间。
+        """
+        stripped = line.rstrip()
+        if not stripped:
+            return False
+        return not re.search(
+            r"[\s\u4e00-\u9fff。，、；：！？）」』】]$", stripped
+        )
+
+    @classmethod
+    def _line_ends_with_url(cls, line: str) -> bool:
+        """该行是否以未闭合的链接结尾（被折行截断）。
+
+        折行会在任意字符处断开，URL 经常被切到下一行，
+        例如「…→ http://p」+「olicies.google.com/terms」。
+        判断依据：链接匹配一直延伸到行尾，说明后面还有内容。
+        """
+        stripped = line.rstrip()
+        if not stripped:
+            return False
+        matches = list(cls._HIGHLIGHT_PATTERN.finditer(stripped))
+        if not matches:
+            return False
+        last = matches[-1]
+        return last.end() == len(stripped) and last.group().startswith("http")
+
+    # 不可见控制字符：字体里没有字形，直接绘制会变成方块
+    _INVISIBLE_CHARS = str.maketrans(
+        {
+            "\u200b": None,  # 零宽空格
+            "\u200c": None,  # 零宽非连接符
+            "\u200d": None,  # 零宽连接符
+            "\u2060": None,  # 词连接符
+            "\ufeff": None,  # BOM / 零宽不换行空格
+            "\u00ad": None,  # 软连字符
+            "\u00a0": " ",   # 不换行空格 → 普通空格
+            "\u3000": " ",   # 全角空格 → 普通空格
+            "\t": " ",       # 制表符：字体无字形，会画成方块
+            "\r": None,      # 回车
+            "\v": None,      # 垂直制表
+            "\f": None,      # 换页
+            "\x00": None,    # 空字节
+        }
+    )
+
+    @classmethod
+    def _strip_invisible(cls, text: str) -> str:
+        """移除不可见字符，避免渲染成方块"""
+        return text.translate(cls._INVISIBLE_CHARS)
+
+    async def _draw_text_with_fallback(
+        self,
+        image: PILImage,
+        xy: tuple[int, int],
+        lines: list[str] | str,
+        font_info: FontInfo,
+        fill: Color,
+        *,
+        highlight: bool = True,
+    ) -> None:
+        x, y = xy
+        draw = ImageDraw.Draw(image)
+        line_height = font_info.line_height
+        main_font = font_info.font
+        size = getattr(main_font, "size", 24) or 24
+        fallback = self._fallback_font_for(int(size))
+
+        if isinstance(lines, str):
+            lines = lines.splitlines()
+        lines = [self._strip_invisible(line) for line in lines]
+
+        if not contains_emoji(lines) or fallback is None:
+            open_url = False
+            open_tag = False
+            for line in lines:
+                colors = (
+                    self._highlight_colors(line, fill)
+                    if highlight
+                    else [fill] * len(line)
+                )
+                if open_url:
+                    self._extend_url_highlight(line, colors)
+                if open_tag:
+                    self._extend_tag_highlight(line, colors)
+                if highlight:
+                    open_url = (
+                        self._url_continues(line)
+                        if open_url
+                        else self._line_ends_with_url(line)
+                    )
+                else:
+                    open_url = False
+                open_tag = (
+                    self._line_ends_with_open_tag(line) if highlight else False
+                )
+                self._draw_mixed_line(
+                    draw, x, y, line, main_font, fallback, fill, colors
+                )
+                y += line_height
+            return
+
+        # 含 emoji：emoji 走 CDN 贴图，普通文本按字形覆盖情况绘制
+        nodes_lst = parse_lines(lines)
+        emj_set = {
+            node.content
+            for nodes in nodes_lst
+            for node in nodes
+            if node.type is NodeType.EMOJI
+        }
+        font_size = int(get_font_size(main_font))
+        emj_map = await self._fetch_emoji_images(emj_set, font_size)
+        y_diff = int((line_height - font_size) / 2)
+
+        open_url = False
+        open_tag = False
+        for nodes in nodes_lst:
+            cur = x
+            for node in nodes:
+                if node.type is NodeType.EMOJI:
+                    if emj_img := emj_map.get(node.content):
+                        image.paste(emj_img, (cur + 1, y + y_diff), emj_img)
+                    else:
+                        char = node.content[0]
+                        font = main_font if self._has_glyph(char) else fallback
+                        draw.text((cur, y), char, font=font, fill=fill)
+                    cur += font_size
+                else:
+                    colors = (
+                        self._highlight_colors(node.content, fill)
+                        if highlight
+                        else [fill] * len(node.content)
+                    )
+                    # 上一行的链接被折行截断时，本行开头继续按链接色绘制
+                    if open_url:
+                        self._extend_url_highlight(node.content, colors)
+                    if open_tag:
+                        self._extend_tag_highlight(node.content, colors)
+                    if highlight:
+                        open_url = (
+                            self._url_continues(node.content)
+                            if open_url
+                            else self._line_ends_with_url(node.content)
+                        )
+                    else:
+                        open_url = False
+                    open_tag = (
+                        self._line_ends_with_open_tag(node.content)
+                        if highlight
+                        else False
+                    )
+                    cur = self._draw_mixed_line(
+                        draw, cur, y, node.content, main_font, fallback, fill, colors
+                    )
+            y += line_height
+
+    def _emoji_cache_dir(self, style: str) -> Path:
+        """emoji 运行时缓存目录：新下载的图标写这里。
+
+        插件自带的 emoji 位于 RESOURCES_DIR（随插件分发，可能只读），
+        运行时新下载的一律写进 cache_dir，避免污染源码目录或触发 PermissionError。
+        """
+        return self.cfg.cache_dir / self._EMOJIS / style
+
+    async def _fetch_emoji_images(
+        self, emojis: set[str], size: int
+    ) -> dict[str, PILImage]:
+        """下载并缩放 emoji 图标。
+
+        不使用 apilmoji 自带的 EmojiCDNSource：它内部用 httpx 创建客户端，
+        不接受代理参数，而 emoji CDN 在国内需要代理才能访问。
+        """
+        if not emojis:
+            return {}
+
+        style = (self.cfg.emoji_style or "facebook").lower()
+        bundled_dir = self.RESOURCES_DIR / self._EMOJIS / style
+        cache_dir = self._emoji_cache_dir(style)
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+
+        # 复用同一个 ClientSession，避免并发下载时每个 emoji 各建一个连接池
+        async with aiohttp.ClientSession() as session:
+            async def load_one(emoji: str) -> tuple[str, PILImage | None]:
+                # 先查插件自带目录，再查运行时缓存
+                for base in (bundled_dir, cache_dir):
+                    candidate = base / f"{emoji}.png"
+                    if candidate.exists():
+                        return emoji, self._resize_emoji(candidate, size=size)
+
+                path = cache_dir / f"{emoji}.png"
+                url = f"{self.cfg.emoji_cdn}/{emoji}?style={style}"
+                # emoji CDN 在国内单张约 4-5 秒，超时给足并重试一次，
+                # 否则首次渲染会因下载未完成而回退到字体，出现错误字形。
+                for attempt in range(2):
+                    try:
+                        async with session.get(
+                            url,
+                            proxy=self.cfg.proxy or None,
+                            timeout=aiohttp.ClientTimeout(total=20),
+                        ) as resp:
+                            if resp.status != 200:
+                                logger.debug(
+                                    f"emoji 下载失败 {emoji}: HTTP {resp.status}"
+                                )
+                                if attempt == 0:
+                                    continue
+                                return emoji, None
+                            path.write_bytes(await resp.read())
+                            break
+                    except Exception as exc:
+                        logger.debug(f"emoji 下载异常 {emoji}: {exc!r}")
+                        if attempt == 0:
+                            await asyncio.sleep(1)
+                            continue
+                        return emoji, None
+                return emoji, self._resize_emoji(path, size=size)
+
+            results = await asyncio.gather(*(load_one(e) for e in emojis))
+        return {emoji: img for emoji, img in results if img is not None}
+
+    @staticmethod
+    def _resize_emoji(path: Path, *, size: int) -> PILImage | None:
+        """把下载到本地的 emoji 文件缩放成字体大小（与 apilmoji 行为一致）"""
+        try:
+            with Image.open(path).convert("RGBA") as emoji_img:
+                emoji_size = int(size) - 2
+                aspect_ratio = emoji_img.height / emoji_img.width
+                return emoji_img.resize(
+                    (emoji_size, int(emoji_size * aspect_ratio)),
+                    Image.Resampling.LANCZOS,
+                )
+        except Exception:
+            path.unlink(missing_ok=True)
+            return None
 
     async def _create_card_image(
         self,
@@ -419,13 +844,57 @@ class Renderer:
         await self._draw_sections(ctx, sections)
         return image
 
+    CARD_MARGIN = 28
+    """卡片外留白，用于容纳阴影"""
+
+    CARD_RADIUS = 24
+    """卡片圆角半径"""
+
+    CARD_BACKDROP: ClassVar[Color] = (243, 244, 246)
+    """卡片外围底色"""
+
+    @classmethod
+    def _apply_card_style(cls, image: PILImage) -> PILImage:
+        """给卡片加圆角与柔和投影，贴近常见社交卡片观感。"""
+        w, h = image.size
+        margin, radius = cls.CARD_MARGIN, cls.CARD_RADIUS
+        canvas_w, canvas_h = w + margin * 2, h + margin * 2
+
+        canvas = Image.new("RGBA", (canvas_w, canvas_h), (*cls.CARD_BACKDROP, 255))
+
+        # 阴影：向下偏移后高斯模糊
+        shadow = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+        ImageDraw.Draw(shadow).rounded_rectangle(
+            [margin, margin + 6, margin + w, margin + h + 6],
+            radius=radius,
+            fill=(0, 0, 0, 60),
+        )
+        shadow = shadow.filter(ImageFilter.GaussianBlur(10))
+        canvas = Image.alpha_composite(canvas, shadow)
+
+        # 卡片主体：圆角遮罩后贴到画布
+        card = image.convert("RGBA")
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            [0, 0, w - 1, h - 1], radius=radius, fill=255
+        )
+        card.putalpha(mask)
+        canvas.paste(card, (margin, margin), card)
+
+        return canvas.convert("RGB")
+
     async def render_card(self, result: ParseResult) -> Path | None:
         """渲染卡片并落盘，失败返回 None"""
-        cache = self.cfg.cache_dir / f"card_{uuid.uuid4().hex}.png"
+        cache = self.cfg.cache_dir / f"card_{uuid.uuid4().hex}.jpg"
         try:
             img = await self._create_card_image(result)
+            img = self._apply_card_style(img)
             buf = BytesIO()
-            await asyncio.to_thread(img.save, buf, format="PNG")
+            # 用 JPEG 而非 PNG：长文卡片 PNG 动辄 500KB+，
+            # 部分 OneBot 实现会因体积过大拒绝上传（ApiNotAvailable）。
+            await asyncio.to_thread(
+                img.save, buf, format="JPEG", quality=88, optimize=True
+            )
 
             async with aiofiles.open(cache, "wb") as fp:
                 await fp.write(buf.getvalue())
@@ -548,32 +1017,9 @@ class Renderer:
             title_height = len(title_lines) * self.fontset.title_font.line_height
             sections.append(TitleSectionData(height=title_height, lines=title_lines))
 
-        # 3. 封面，图集，图文内容
-        if cover_img := self._load_and_resize_cover(
-            await result.cover_path,
-            content_width=content_width,
-        ):
-            sections.append(
-                CoverSectionData(height=cover_img.height, cover_img=cover_img)
-            )
-        elif result.img_contents:
-            # 如果没有封面但有图片，处理图片列表
-            img_grid_section = await self._calculate_image_grid_section(
-                result,
-                content_width,
-            )
-            if img_grid_section:
-                sections.append(img_grid_section)
-        elif result.graphics_contents:
-            for graphics_content in result.graphics_contents:
-                graphics_section = await self._calculate_graphics_section(
-                    graphics_content,
-                    content_width,
-                )
-                if graphics_section:
-                    sections.append(graphics_section)
-
-        # 5. 文本内容
+        # 3. 正文与配图。Twitter 正文在前（更像推文原始排版），
+        # 其余平台保持封面在前，避免影响既有样式。
+        text_section: SectionData | None = None
         if result.text:
             text_lines = self._wrap_text(
                 result.text,
@@ -581,7 +1027,45 @@ class Renderer:
                 self.fontset.text_font,
             )
             text_height = len(text_lines) * self.fontset.text_font.line_height
-            sections.append(TextSectionData(height=text_height, lines=text_lines))
+            text_section = TextSectionData(height=text_height, lines=text_lines)
+
+        media_sections: list[SectionData] = []
+        img_contents = result.img_contents
+        # 多张图片时用网格展示全部缩略图；单张或仅视频时才用封面
+        if len(img_contents) > 1:
+            img_grid_section = await self._calculate_image_grid_section(
+                result,
+                content_width,
+            )
+            if img_grid_section:
+                media_sections.append(img_grid_section)
+        elif cover_img := self._load_and_resize_cover(
+            await result.cover_path,
+            content_width=content_width,
+        ):
+            media_sections.append(
+                CoverSectionData(height=cover_img.height, cover_img=cover_img)
+            )
+        elif img_contents:
+            img_grid_section = await self._calculate_image_grid_section(
+                result,
+                content_width,
+            )
+            if img_grid_section:
+                media_sections.append(img_grid_section)
+        elif result.graphics_contents:
+            for graphics_content in result.graphics_contents:
+                graphics_section = await self._calculate_graphics_section(
+                    graphics_content,
+                    content_width,
+                )
+                if graphics_section:
+                    media_sections.append(graphics_section)
+
+        # 正文统一放在配图之前，与微博/推特等平台的原始排版一致
+        if text_section is not None:
+            sections.append(text_section)
+        sections.extend(media_sections)
 
         # 6. 额外信息
         if result.extra_info:
@@ -660,10 +1144,14 @@ class Renderer:
         if result.author is None:
             return None
 
-        # 加载头像
-        avatar_img = self._load_and_process_avatar(
-            await result.author.get_avatar_path()
-        )
+        # 加载头像。头像下载可能失败（部分 CDN 需要特定 Referer/UA），
+        # 此时应降级为无头像，不能让整个卡片渲染失败。
+        try:
+            avatar_path = await result.author.get_avatar_path()
+        except Exception as exc:
+            logger.debug(f"头像获取失败，降级为无头像: {exc}")
+            avatar_path = None
+        avatar_img = self._load_and_process_avatar(avatar_path)
 
         # 计算文字区域宽度（始终预留头像空间）
         text_area_width = content_width - (self.AVATAR_SIZE + self.AVATAR_TEXT_GAP)
@@ -675,10 +1163,15 @@ class Renderer:
             self.fontset.name_font,
         )
 
-        # 时间
-        time_text = result.formatted_datetime()
+        # 副标题行：Twitter 只显示 @ID（时间移到卡片底部），其余平台显示时间
+        meta_parts: list[str] = []
+        is_twitter = result.platform.name == "twitter"
+        if result.author.description and is_twitter:
+            meta_parts.append(result.author.description)
+        if not is_twitter and (time_text := result.formatted_datetime()):
+            meta_parts.append(time_text)
         time_lines = self._wrap_text(
-            time_text,
+            " · ".join(meta_parts),
             text_area_width,
             self.fontset.extra_font,
         )
@@ -981,7 +1474,7 @@ class Renderer:
             fill=self.HEADER_COLOR,
         )
 
-        # 时间（灰色）
+        # 时间 / @ID（灰色，不做链接高亮）
         if section.time_lines:
             text_y += self.NAME_TIME_GAP
             text_y += await self.text(
@@ -990,6 +1483,7 @@ class Renderer:
                 section.time_lines,
                 self.fontset.extra_font,
                 fill=self.EXTRA_COLOR,
+                highlight=False,
             )
 
         # 在右侧绘制平台 logo（仅在非转发内容时绘制）

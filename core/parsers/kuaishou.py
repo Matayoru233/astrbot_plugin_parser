@@ -7,7 +7,7 @@ from msgspec import Struct, field
 
 from ..config import PluginConfig
 from ..cookie import CookieJar
-from ..data import Platform
+from ..data import Platform, SendGroup
 from ..download import Downloader
 from .base import BaseParser, ParseException, handle
 
@@ -84,10 +84,19 @@ class KuaiShouParser(BaseParser):
             photo.name, photo.head_url, headers=self.ios_headers
         )
 
+        # 文案走卡片总览，媒体（视频或图片）单独成组。
+        # 视频作品同样发卡片，与其它平台保持一致。
+        send_groups: list[SendGroup] = []
+        if photo.caption:
+            send_groups.append(SendGroup(contents=[], render_card=True))
+        if contents:
+            send_groups.append(SendGroup(contents=list(contents)))
+
         return self.result(
             title=photo.caption,
             author=author,
             contents=contents,
+            send_groups=send_groups,
             timestamp=photo.timestamp // 1000,
         )
 

@@ -177,6 +177,7 @@ class ParserItem(ConfigNode):
     snowluma_http_url: str | None
     snowluma_access_token: str | None
     snowluma_credential_cache_seconds: int | None
+    enable_translate: bool | None
 
     @property
     def name(self) -> str:
@@ -247,8 +248,11 @@ class PluginConfig(ConfigNode):
         self.admins_id = self.context.get_config().get("admins_id", [])
 
         # ---------- 内置配置 ----------
-        self.emoji_cdn = "https://cdn.jsdelivr.net/npm/emoji-datasource-facebook@14.0.0/img/facebook/64/"
-        self.emoji_style = "FACEBOOK"  # 可选：APPLE、FACEBOOK、GOOGLE、TWITTER
+        # apilmoji 按 "{base_url}/{emoji}?style={style}" 请求，
+        # 因此 base_url 必须是接受 emoji 字符的服务（不是静态目录），
+        # 且 emojicdn 的 style 参数只接受小写值。
+        self.emoji_cdn = "https://emojicdn.elk.sh"
+        self.emoji_style = "facebook"  # 可选：apple、google、facebook、twitter
 
         # ---------- 派生字段 ----------
         self.proxy = self.proxy or None

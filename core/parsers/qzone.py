@@ -1297,17 +1297,21 @@ class QZoneParser(BaseParser):
             post.avatar_url,
             headers=self.headers,
         )
+        # 卡片单独成组，媒体另一组（与其它平台一致）。
+        # 纯文字说说没有媒体，但只要正文非空也必须发卡片，否则只剩裸文字。
+        send_groups: list[SendGroup] = []
+        if post.text:
+            send_groups.append(SendGroup(contents=[], render_card=True))
+        if contents:
+            send_groups.append(SendGroup(contents=contents))
+
         result = self.result(
             author=author,
             text=post.text,
             timestamp=post.timestamp,
             url=url,
             contents=contents,
-            send_groups=(
-                [SendGroup(contents=contents, render_card=True)]
-                if contents
-                else []
-            ),
+            send_groups=send_groups,
             extra=extra,
         )
         if not self._send_blue_links or not post.link_urls:
@@ -1324,11 +1328,10 @@ class QZoneParser(BaseParser):
                 SendGroup(contents=[TextContent(message)])
             )
         else:
-            fallback = "\n".join(
-                part for part in (result.header, result.text) if part
-            ).strip()
+            # 纯文字说说带外链：正文走卡片，链接清单单独一条。
+            # 原实现把正文重新包成 TextContent 丢掉卡片，导致只剩裸文字。
             result.send_groups = [
-                SendGroup(contents=[TextContent(fallback)]),
+                SendGroup(contents=[], render_card=True),
                 SendGroup(contents=[TextContent(message)]),
             ]
         return result

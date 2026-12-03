@@ -10,6 +10,7 @@ from astrbot.api import logger
 
 from ...config import PluginConfig
 from ...cookie import CookieJar
+from ...data import SendGroup
 from ..base import (
     BaseParser,
     Downloader,
@@ -269,10 +270,19 @@ class DouyinParser(BaseParser):
             video_data.author.nickname, video_data.avatar_url, headers=self.ios_headers
         )
 
+        # 文案走卡片总览，媒体（视频或图片）单独成组。
+        # 视频作品同样发卡片，与 B 站、AcFun 等平台保持一致。
+        send_groups: list[SendGroup] = []
+        if video_data.desc:
+            send_groups.append(SendGroup(contents=[], render_card=True))
+        if contents:
+            send_groups.append(SendGroup(contents=list(contents)))
+
         return self.result(
             title=video_data.desc,
             author=author,
             contents=contents,
+            send_groups=send_groups,
             timestamp=video_data.create_time,
         )
 
@@ -384,9 +394,18 @@ class DouyinParser(BaseParser):
             slides_data.name, slides_data.avatar_url, headers=self.android_headers
         )
 
+        # 文案走卡片总览，图片作为独立分组：
+        # 单图直接发原图，多图由 sender 自动合并转发。
+        send_groups: list[SendGroup] = []
+        if slides_data.desc:
+            send_groups.append(SendGroup(contents=[], render_card=True))
+        if contents:
+            send_groups.append(SendGroup(contents=list(contents)))
+
         return self.result(
             title=slides_data.desc,
             author=author,
             contents=contents,
+            send_groups=send_groups,
             timestamp=slides_data.create_time,
         )

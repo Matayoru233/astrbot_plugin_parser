@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import time
 
 from astrbot.api import logger
 from astrbot.api.event import filter
@@ -35,6 +36,8 @@ class ParserPlugin(Star):
         self.downloader = Downloader(self.cfg)
         # 防抖器
         self.debouncer = Debouncer(self.cfg)
+        # 消息幂等表：{message_id: 处理时间}，防止同一消息被重复派发时处理多次
+        self._handled_msgs: dict[str, float] = {}
         # 仲裁器
         self.arbiter = EmojiLikeArbiter()
         # 消息发送器
@@ -84,6 +87,8 @@ class ParserPlugin(Star):
 
             # 一个平台一个 parser 实例
             parser = cls(self.cfg, self.downloader)
+            # 注入上下文，供需要调用大模型的解析器使用（如翻译）
+            parser.context = self.context
 
             # 关键词 → parser
             for keyword, _ in cls._key_patterns:
@@ -115,6 +120,23 @@ class ParserPlugin(Star):
     async def on_message(self, event: AstrMessageEvent):
         """消息的统一入口"""
         umo = event.unified_msg_origin
+
+        # 消息级幂等：同一 message_id 只处理一次。
+        # 与链接/资源防抖不同，用户主动重发同一个链接属于不同消息，仍会正常处理。
+        raw_msg = getattr(event, "message_obj", None)
+        msg_id = str(getattr(raw_msg, "message_id", "") or "")
+        if msg_id:
+            now = time.time()
+            for k, ts in list(self._handled_msgs.items()):
+                if ts < now - 120:
+                    self._handled_msgs.pop(k, None)
+            # 不同平台的 message_id 可能只是群内递增的短整数，跨群/跨平台会碰撞，
+            # 加统一消息来源前缀保证幂等键全局唯一
+            dedupe_key = f"{umo}:{msg_id}"
+            if dedupe_key in self._handled_msgs:
+                logger.warning(f"[消息去重] 消息 {msg_id} 重复派发，已跳过")
+                return
+            self._handled_msgs[dedupe_key] = now
 
         # 白名单
         if self.cfg.whitelist and umo not in self.cfg.whitelist:

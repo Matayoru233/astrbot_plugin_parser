@@ -5,7 +5,7 @@ from yt_dlp.utils import DownloadError, UnsupportedError
 
 from ..config import PluginConfig
 from ..cookie import CookieJar
-from ..data import Author, ImageContent, Platform, VideoContent
+from ..data import Author, ImageContent, Platform, SendGroup, VideoContent
 from ..download import Downloader
 from .base import BaseParser, handle
 
@@ -32,9 +32,10 @@ class TikTokParser(BaseParser):
                     if res.get("code") == 0 and "data" in res:
                         data = res["data"]
                         title = data.get("title", "TikTok 图文")
+                        author_data = data.get("author") or {}
                         author_name = (
-                            data.get("author", {}).get("nickname")
-                            or data.get("author", {}).get("unique_id")
+                            author_data.get("nickname")
+                            or author_data.get("unique_id")
                             or "TikTok User"
                         )
                         timestamp = data.get("create_time", 0)
@@ -53,6 +54,12 @@ class TikTokParser(BaseParser):
                                 title=title,
                                 author=Author(name=author_name),
                                 contents=contents,
+                                send_groups=[
+                                    SendGroup(contents=[], render_card=True),
+                                    SendGroup(contents=list(contents)),
+                                ]
+                                if title
+                                else [],
                                 timestamp=timestamp,
                             )
         except Exception:
@@ -100,10 +107,20 @@ class TikTokParser(BaseParser):
                 format="best",
             )
 
+            video_content = VideoContent(video, cover, duration=video_info.duration)
+            # TikTok 的图片 CDN 对非浏览器请求一律 403（头像/封面都拿不到），
+            # 因此这里不传头像，卡片会以无头像形式渲染。
+            author = Author(name=video_info.channel or "TikTok")
             return self.result(
                 title=video_info.title,
-                author=Author(name=video_info.channel),
-                contents=[VideoContent(video, cover, duration=video_info.duration)],
+                author=author,
+                contents=[video_content],
+                send_groups=[
+                    SendGroup(contents=[], render_card=True),
+                    SendGroup(contents=[video_content]),
+                ]
+                if video_info.title
+                else [],
                 timestamp=video_info.timestamp,
             )
 

@@ -10,6 +10,8 @@ _✨ 链接解析器 ✨_
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![AstrBot](https://img.shields.io/badge/AstrBot-3.4%2B-orange.svg)](https://github.com/Soulter/AstrBot)
+[![上游作者](https://img.shields.io/badge/%E4%B8%8A%E6%B8%B8%E4%BD%9C%E8%80%85-Zhalstar-blue)](https://github.com/Zhalstar)
+[![本分支](https://img.shields.io/badge/%E6%9C%AC%E5%88%86%E6%94%AF-Matayoru233-lightgrey)](https://github.com/Matayoru233)
 
 </div>
 
@@ -19,40 +21,61 @@ _✨ 链接解析器 ✨_
 
 | 平台 | 触发的消息形态 | 视频 | 图集 | 音频 | 备注 |
 | --- | --- | :---: | :---: | :---: | --- |
-| B 站 | `av` / `BV` / `bmBV`、视频/动态/直播/收藏夹/专栏/Opus 链接、短链 | ✅ | ✅ | ✅ | `bmBV` 提取音频；多 P 视频可在编号后指定分 P |
+| B 站 | `av` / `BV` / `bmBV`、视频/动态/直播/收藏夹/专栏/Opus 链接、短链 | ✅ | ✅ | ✅ | `bmBV` 提取音频；多 P 视频可指定分 P；下载失败时自动切换备用节点 |
 | 抖音 | 分享短链、电脑端链接、`aweme_id`、作品 ID | ✅ | ✅ | ❌ | 支持视频与图文作品，部分内容需要 Cookie |
 | 快手 | 标准链接、`v.kuaishou.com` 短链、`chenzhongtech.com` 链接 | ✅ | ✅ | ❌ | 支持视频与图集，登录态可提高解析成功率 |
 | QQ 空间 | `h5.qzone.qq.com/ugc/share`、`mobile.qzone.qq.com/l` 公开分享链接/卡片 | ✅ | ✅ | ❌ | 默认关闭；可选 SnowLuma 自动凭证或手动 Cookie，保留公开页面回退 |
 | 微信视频号 | `weixin.qq.com/sph` 短链、带 `token`/`eid` 的预览长链 | ✅ | ❌ | ❌ | 短链需要腾讯元宝 Cookie；预览长链自带凭证时可直接解析 |
 | 微博 | 博文、视频、`show`、文章及分享链接 | ✅ | ✅ | ❌ | Cookie 可提升受限内容和登录态页面的可用性 |
-| 小红书 | 标准链接、`xhslink.com` / `xhslink.cn` 短链、卡片 | ✅ | ✅ | ❌ | 支持视频笔记与图文笔记，建议配置 Cookie |
-| 小黑盒 | 社区帖子、分享链接、游戏详情链接/卡片 | ✅ | ✅ | ❌ | 支持图文混排；可配置正文、原图和视频发送方式 |
+| 小红书 | 标准链接、`xhslink.com` / `xhslink.cn` 短链、卡片 | ✅ | ✅ | ❌ | 支持视频笔记与图文笔记；标签去掉 `[话题]` 装饰后高亮；建议配置 Cookie |
+| 小黑盒 | 社区帖子、分享链接、游戏详情链接/卡片 | ✅ | ✅ | ❌ | 支持图文混排与实况照片（静图 + 短视频）；可配置正文、原图和视频发送方式 |
 | 知乎 | 专栏、问题、回答、想法链接/卡片 | ✅ | ✅ | ❌ | 解析正文中的图片和视频，登录态可改善受限页面访问 |
 | TikTok | 标准链接、`vt.tiktok.com` / `vm.tiktok.com` 短链 | ✅ | ✅ | ❌ | 照片集使用图文接口解析，失败时会在视频与图文路径间回退 |
 | YouTube | 视频、Shorts、`youtu.be` 短链；`ym` + 链接 | ✅ | ❌ | ✅ | 普通链接下载视频；`ym` 前缀提取音频，通常需要 Cookie |
-| Metube | YouTube 视频、Shorts、`youtu.be` 短链 | ✅ | ❌ | ❌ | 需要独立 Metube 服务；启用后接管 YouTube 视频路由，`ym` 音频仍由 YouTube 解析器处理 |
 | Instagram | `p` / `reel` / `reels` / `tv` / `share` 链接 | ✅ | ✅ | ❌ | 支持帖子、图集和 Reels；Cookie 可提高私有或受限内容成功率 |
-| Twitter / X | `twitter.com` / `x.com` 状态链接 | ✅ | ✅ | ❌ | 通过解析服务提取推文视频、图片和引用内容 |
-| AcFun | `ac` 号或稿件链接 | ✅ | ❌ | ❌ | 下载并合并 HLS 视频流，Cookie 为可选项 |
-| 网易云音乐 | 歌曲链接、`163cn.tv` 短链、MP3/外链播放地址 | ❌ | ❌ | ✅ | 支持歌曲元数据、封面和音频直链，部分资源受版权或登录态限制 |
+| Twitter / X | `twitter.com` / `x.com` 状态链接 | ✅ | ✅ | ❌ | 通过 fxtwitter 等源提取视频、图片和引用内容；非中文推文自动调用已配置的大模型翻译（会消耗 Token，可在配置中关闭） |
+| AcFun | `ac` 号、稿件链接、`communityCircle/moment` 动态 | ✅ | ✅ | ❌ | 视频以 3 路并发下载并合并 HLS 流；动态支持图文；Cookie 为可选项 |
+| 网易云音乐 | 歌曲链接、`/mv`、`/event`、`163cn.tv` 短链、`fn.music.163.com` 分享页 | ✅ | ✅ | ✅ | 支持歌曲、MV、Mlog、笔记；音频以文件形式发送；部分资源受版权或登录态限制 |
 | NGA | `ngabbs.com` / `nga.178.com` / `bbs.nga.cn` 主题链接 | ❌ | ✅ | ❌ | 返回主题首帖文本与图片；登录可见内容需要 Cookie |
 | CPP 无差别同人站 | `icp.red` 短链、展品 `/d/`、图文 `/w/` 链接 | ❌ | ✅ | ❌ | 未登录时展品试阅会退化为仅封面；正文显示长度可配置 |
 
 本插件目标：凡是链接皆可解析！尽请期待更新（如果可以,请提交PR）
 
+> **本分支说明**
+>
+> 这是基于上游最新提交（v1.6.2）的个人修改版，已同步上游全部 PR。
+> 相对上游补充了：网易云 MV / Mlog / 笔记、AcFun 动态、推特 fxtwitter 数据源与翻译；
+> 并为 10 个平台补上卡片输出（原有 5 个：小黑盒、B 站、CPP、Pixiv、QQ 空间）。
+>
+> 已实测可用的卡片平台共 15 个：小黑盒、B 站、CPP、Pixiv、QQ 空间、AcFun、抖音、快手、网易云、NGA、TikTok、推特、微博、小红书、微信视频号。
+>
+> 暂未验证或已知不输出卡片：Instagram、YouTube、知乎。
+>
+> **这几个平台为什么没验证**：作者的账号 cookies 已被平台风控，无法跑通完整解析链路。
+> 这类平台风控普遍较严，**Instagram 更是会直接踢出登录态并要求修改密码**。
+> 因此强烈建议：**不要用主力账号的 cookies 做测试**，请使用小号或临时账号。
+>
+> - 上游仓库：[Zhalstar/astrbot_plugin_parser](https://github.com/Zhalstar/astrbot_plugin_parser)
+> - 本分支：[astrbot_plugin_parser-dev](https://github.com/Matayoru233/astrbot_plugin_parser/tree/astrbot_plugin_parser-dev)
+>
+> 分支内的版本号标记为 v1.6.21，仅用于区分个人改动，不代表上游发行版本。
+
 ---
 
 ## 🎨 效果图
 
-插件默认启用 PIL 实现的通用媒体卡片渲染，效果图如下
+插件默认启用 PIL 实现的通用媒体卡片渲染。大部分平台统一为「卡片 + 媒体」两段输出：
+卡片承载作者、时间、平台 logo、标题、正文与封面，媒体（图片或视频）随后单独发送。
+（Instagram、YouTube、知乎暂未接入卡片，见下方说明。）
 
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/fllesser/nonebot-plugin-parser/refs/heads/resources/resources/renderdamine/video.png" width="160" />
-<img src="https://raw.githubusercontent.com/fllesser/nonebot-plugin-parser/refs/heads/resources/resources/renderdamine/9_pic.png" width="160" />
-<img src="https://raw.githubusercontent.com/fllesser/nonebot-plugin-parser/refs/heads/resources/resources/renderdamine/4_pic.png" width="160" />
-<img src="https://raw.githubusercontent.com/fllesser/nonebot-plugin-parser/refs/heads/resources/resources/renderdamine/repost_video.png" width="160" />
-<img src="https://raw.githubusercontent.com/fllesser/nonebot-plugin-parser/refs/heads/resources/resources/renderdamine/repost_2_pic.png" width="160" />
+<img src="docs/images/xhs-card.jpg" width="170" />
+<img src="docs/images/xiaoheihe-card.jpg" width="170" />
+<img src="docs/images/bilibili-card.jpg" width="170" />
+<img src="docs/images/acfun-moment-card.jpg" width="170" />
+
+<sub>小红书 · 小黑盒 · B 站 · AcFun 动态</sub>
 
 </div>
 
@@ -60,11 +83,53 @@ _✨ 链接解析器 ✨_
 
 ## 💿 安装
 
-直接在astrbot的插件市场搜索astrbot_plugin_parser，点击安装，等待完成即可
+**方式一：插件市场（上游原版）**
+
+在 AstrBot 插件市场搜索 `astrbot_plugin_parser` 安装，得到的是上游版本，**不含本分支的改动**。
+
+**方式二：本分支（GitHub）**
+
+```bash
+cd AstrBot/data/plugins
+git clone -b astrbot_plugin_parser-dev \
+    https://github.com/Matayoru233/astrbot_plugin_parser.git
+```
+
+也可以下载 zip 解压到 `data/plugins/` 下，目录名保持 `astrbot_plugin_parser`。
+
+安装完成后在 AstrBot 的插件管理里启用，配置项与上游一致。
 
 ## ⚙️ 配置
 
-请在astrbot的插件配置面板查看并修改
+请在 AstrBot 的插件配置面板查看并修改。
+
+### Cookie 获取
+
+各平台在「平台配置 → 对应站点 → cookies」中填写，格式为 `key=value; key2=value2`（不需要 `Cookie:` 前缀）。
+
+| 平台 | 是否必需 | 说明 | 获取方式 |
+|---|---|---|---|
+| Instagram | 强烈建议 | 不配只能解析极少数公开内容 | 登录 instagram.com → F12 → Application → Cookies → 复制 `sessionid`（通常还需 `csrftoken`、`ds_user_id`） |
+| 知乎 | 公开内容不需 | 登录可见内容、风控拦截时需要 | 登录 zhihu.com → F12 → Application → Cookies → 复制 `z_c0` |
+| CPP 无差别同人站 | 部分需要 | 公开展品可直接看，完整内容需登录 | 登录 allcpp.cn → F12 → Network → 任一请求 → 复制 Request Headers 里的 `Cookie` 整行 |
+| QQ 空间 | 必需（默认关闭） | 需要 QQ 登录态 | 推荐用 SnowLuma 自动凭证（扫码登录）；手动则在登录 h5.qzone.qq.com 后复制 `uin`、`skey`、`p_skey` |
+| 微信视频号 | 短链必需 | 短链必须带元宝 Cookie；预览长链自带凭证时不需要 | 登录 yuanbao.tencent.com → F12 → Application → Cookies → 复制整串 |
+| YouTube | 公开内容不需 | 会员视频、年龄限制、地区限制时需要 | 登录 youtube.com → 用 EditThisCookie 等插件导出，或 F12 复制 |
+
+> ⚠️ **Instagram / YouTube / 知乎的 Cookie 风险**
+> 这三个平台风控较严，使用主账号 Cookie 可能触发异常登录检测。
+> Instagram 已知会**直接踢出登录态并强制要求修改密码**。
+> 建议使用**小号或临时账号**的 Cookie，不要拿日常使用的主力账号测试。
+
+**通用获取方法**
+
+1. 浏览器登录目标站点
+2. 按 `F12` 打开开发者工具
+3. 切到 `Network`（网络）标签，刷新页面
+4. 点任意一个请求，在 `Request Headers` 里找到 `Cookie:`
+5. 复制这一行的值（去掉 `Cookie: ` 前缀）
+
+**注意**：Cookie 有有效期，通常几周到几个月。失效后表现为「解析失败」「需要登录」，此时重新获取即可。
 
 ## 🎉 指令
 
@@ -132,6 +197,27 @@ _✨ 链接解析器 ✨_
 
 ## 🎉 致谢
 
-本项目初始版本改自 [nonebot-plugin-parser](https://github.com/fllesser/nonebot-plugin-parser) 插件，请前往原仓库给作者点个Star!
+**原始项目**
 
+本项目的初始版本改自 [nonebot-plugin-parser](https://github.com/fllesser/nonebot-plugin-parser)，请前往原仓库给作者点个 Star。
+
+**上游项目**
+
+[Zhalstar/astrbot_plugin_parser](https://github.com/Zhalstar/astrbot_plugin_parser)（作者 饰乐）是这个分支的直接来源。
+卡片渲染框架、各平台解析器的基础实现、B 站直播与收藏夹支持等核心能力均出自该项目。
+
+**本分支**
+
+[Matayoru233](https://github.com/Matayoru233) 在上游基础上补充了网易云 MV/Mlog/笔记、AcFun 动态、
+推特翻译，并让 10 个原本没有卡片的平台接入了卡片渲染，以及一些个人定制。
+
+> 本分支的问题请提到 [本仓库 Issues](https://github.com/Matayoru233/astrbot_plugin_parser/issues)，
+> 上游的讨论请走 [上游仓库](https://github.com/Zhalstar/astrbot_plugin_parser/issues)。
+
+## 🤪 注意
+
+- 本分支是个人维护的修改版，与上游功能存在差异。遇到问题请优先在
+  [本仓库 Issues](https://github.com/Matayoru233/astrbot_plugin_parser/issues) 反馈，不要打扰上游作者。
+- 想用纯官方版本，请前往 [上游仓库](https://github.com/Zhalstar/astrbot_plugin_parser)。
+- AstrBot 插件开发交流群：460973561（上游作者的群，非本分支专属）。
 
