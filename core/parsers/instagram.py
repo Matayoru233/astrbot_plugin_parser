@@ -14,10 +14,17 @@ from astrbot.api import logger
 
 from ..config import PluginConfig
 from ..cookie import CookieJar
-from ..data import ImageContent, Platform, VideoContent
+from ..data import ImageContent, Platform, TextContent, VideoContent
 from ..download import Downloader
 from ..exception import ParseException
 from .base import BaseParser, handle
+
+# gallery-dl 返回的直链中，命中这些后缀的按视频处理（主要出现在 Stories 和混排图集）
+_VIDEO_SUFFIXES = (".mp4", ".mov", ".m4v", ".webm", ".mkv")
+
+
+class _StoryExpired(Exception):
+    """内部信号：Stories 已过期。由 _parse 捕获并转为文本提示，不视为解析失败。"""
 
 
 class InstagramParser(BaseParser):
@@ -65,7 +72,7 @@ class InstagramParser(BaseParser):
                     if isinstance(message, str):
                         errors.append(message)
                     return
-                if len(item) >= 3 and item[0] == 3 and isinstance(item[1], str):
+                if len(item) >= 2 and item[0] == 3 and isinstance(item[1], str):
                     urls.append(self._clean_url(item[1]))
                     return
                 if len(item) >= 2 and item[0] == 3 and isinstance(item[1], dict):
@@ -98,9 +105,46 @@ class InstagramParser(BaseParser):
 
         if not urls:
             if errors:
-                raise ParseException(f"gallery-dl 解析失败: {errors[0]}")
+                first = errors[0]
+                lowered = first.lower()
+                if "/stories/" in url and (
+                    "not found" in lowered or "notfound" in lowered
+                ):
+                    raise _StoryExpired()
+                raise ParseException(f"gallery-dl 解析失败: {first}")
+            # 无错误但也无内容：Stories 多数已过期（gallery-dl 返回空数组）
+            if "/stories/" in url:
+                raise _StoryExpired()
             raise ParseException("gallery-dl 未返回图片链接")
         return urls
+
+    async def _resolve_real_url(self, page_url: str) -> str | None:
+        """把 gallery-dl 的 `ytdl:` 伪协议地址换成真实直链。
+
+        部分提取器（如 Instagram Stories 的视频）在 `-j` 模式下只输出
+        `ytdl:https://www.instagram.com/stories/xxx/1.mp4` 这种逻辑地址，
+        无法直接下载。改用 `-g`（取链）模式时会输出多个候选，以 " | "
+        分隔，其中包含真实的 CDN 直链。
+        """
+        cmd = [sys.executable, "-m", "gallery_dl", "-g"]
+        if self.proxy:
+            cmd += ["--proxy", self.proxy]
+        if self.cookiejar.cookie_file.exists():
+            cmd += ["--cookies", str(self.cookiejar.cookie_file)]
+        cmd.append(page_url)
+
+        process = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await process.communicate()
+        for line in stdout.decode(errors="ignore").splitlines():
+            for part in line.split("|"):
+                candidate = part.strip()
+                if candidate.startswith(("http://", "https://")):
+                    return candidate
+        return None
 
     async def _fetch_ytdlp_info(
         self, url: str, max_attempts: int = 3
@@ -322,7 +366,7 @@ class InstagramParser(BaseParser):
 
     @handle(
         "instagram.com",
-        r"https?://(?:www\.)?instagram\.com/(?:p|reel|reels|tv|share)/[A-Za-z0-9._?%&=+\-/#]+",
+        r"https?://(?:www\.)?instagram\.com/(?:p|reel|reels|tv|share|stories)/[A-Za-z0-9._?%&=+\-/#]+",
     )
     @handle(
         "instagr.am",
@@ -330,7 +374,14 @@ class InstagramParser(BaseParser):
     )
     async def _parse(self, searched: re.Match[str]):
         url = searched.group(0)
-        final_url = await self.get_final_url(url, headers=self.headers)
+        # Stories 链接本身即最终地址，无需再跟随重定向：
+        # Instagram 对未登录访问会 302 到首页，跟到底只会得到 404。
+        if "/stories/" in url:
+            final_url = (
+                url if url.startswith(("http://", "https://")) else f"https://{url}"
+            )
+        else:
+            final_url = await self.get_final_url(url, headers=self.headers)
         if matched := re.search(r"/(p|reel|reels|tv)/", final_url):
             kind = matched.group(1)
         else:
@@ -338,12 +389,44 @@ class InstagramParser(BaseParser):
         is_video_url = kind in {"reel", "reels", "tv"}
         shortcode = self._extract_shortcode(final_url) or self._extract_shortcode(url)
         base_prefix = f"ig_{shortcode}" if shortcode else "ig"
-        info = await self._fetch_ytdlp_info(final_url)
+        # Stories 只支持用 gallery-dl 抓取：yt-dlp 的 story extractor 会要求
+        # 额外的登录校验，而 gallery-dl 用同一份 cookie 即可拿到媒体直链。
+        is_image_carousel = not is_video_url and (
+            "img_index=" in final_url
+            or "img_index=" in url
+            or "/stories/" in final_url
+            or "/stories/" in url
+        )
+        info = None if is_image_carousel else await self._fetch_ytdlp_info(final_url)
         contents = []
         if info is None:
             if not is_video_url:
-                gallery_urls = await self._gallery_dl_image_urls(final_url)
+                try:
+                    gallery_urls = await self._gallery_dl_image_urls(final_url)
+                except _StoryExpired:
+                    # 过期属于正常生命周期结束，回一条文本说明，不当作解析失败。
+                    return self.result(
+                        contents=[
+                            TextContent(
+                                "Instagram 故事已过期或不存在"
+                                "（故事仅在发布后 24 小时内可见）"
+                            )
+                        ],
+                        url=final_url,
+                    )
                 for idx, image_url in enumerate(gallery_urls, start=1):
+                    # Stories 的视频在 gallery-dl 里是 `ytdl:` 伪协议地址，
+                    # 需要换成真实 CDN 直链才能下载。
+                    if image_url.startswith("ytdl:"):
+                        real_url = await self._resolve_real_url(final_url)
+                        if real_url:
+                            contents.append(self.create_video_content(real_url))
+                        continue
+                    # Stories / 图集里可能混有视频，按直链后缀分流：
+                    # 视频交给视频下载器，其余走图片下载器。
+                    if urlparse(image_url).path.lower().endswith(_VIDEO_SUFFIXES):
+                        contents.append(self.create_video_content(image_url))
+                        continue
                     image_name = (
                         f"{base_prefix}_{idx}{Path(urlparse(image_url).path).suffix}"
                         if shortcode
