@@ -67,7 +67,15 @@ class AllcppParser(BaseParser):
         info = self._parse_page(html_text)
 
         title = info["title"] or f"展品 {did}"
-        author = self.create_author(info["author_name"]) if info["author_name"] else None
+        author = (
+            self.create_author(
+                info["author_name"],
+                avatar_url=info.get("author_avatar"),
+                headers=self.auth_headers,
+            )
+            if info["author_name"]
+            else None
+        )
 
         # 图集（试阅）需要登录，未登录时退化为仅封面；样图同样并入
         gallery, external_links = self._extract_gallery_content(
@@ -108,16 +116,16 @@ class AllcppParser(BaseParser):
         contents.extend(image_contents)
 
         send_groups: list[SendGroup] = []
-        if len(contents) >= self.cfg.forward_threshold:
-            # 达到阈值：整体一个 group，不设 force_merge，交由 sender 合并转发
-            send_groups.append(SendGroup(contents=contents))
-        else:
-            if text:
-                send_groups.append(
-                    SendGroup(contents=[TextContent(text)], force_merge=False)
-                )
-            for img in image_contents:
-                send_groups.append(SendGroup(contents=[img], force_merge=False))
+        # 正文只由卡片承载，媒体另起一组，避免重复发送正文
+        if title or text:
+            send_groups.append(SendGroup(contents=[], render_card=True))
+        if image_contents:
+            if len(image_contents) >= self.cfg.forward_threshold:
+                # 达到阈值：整体一个 group，交由 sender 合并转发
+                send_groups.append(SendGroup(contents=list(image_contents)))
+            else:
+                for img in image_contents:
+                    send_groups.append(SendGroup(contents=[img], force_merge=False))
 
         return self.result(
             title=title,
@@ -136,7 +144,12 @@ class AllcppParser(BaseParser):
 
         info = self._parse_work_data(await self._fetch_work(wid))
 
-        title = info["title"] or f"图文 {wid}"
+        # 标题：文章本身没有 name 时，用正文首行代替，避免暴露「图文 6026718」这类内部编号
+        raw_title = (info.get("title") or "").strip()
+        if not raw_title:
+            first_lines = (info.get("content") or "").strip().splitlines()
+            raw_title = first_lines[0].strip()[:24] if first_lines else ""
+        title = raw_title or None
         image_headers = self._image_headers(page_url)
         author = (
             self.create_author(
@@ -155,8 +168,8 @@ class AllcppParser(BaseParser):
             else []
         )
 
-        show_work_content = bool(getattr(self.mycfg, "show_work_content", False))
-        max_length = int(getattr(self.mycfg, "text_max_length", 100) or 100)
+        show_work_content = bool(getattr(self.mycfg, "show_work_content", True))
+        max_length = int(getattr(self.mycfg, "text_max_length", 1000) or 1000)
 
         text = self._build_work_text(
             info,
@@ -170,15 +183,15 @@ class AllcppParser(BaseParser):
         contents.extend(image_contents)
 
         send_groups: list[SendGroup] = []
-        if len(contents) >= self.cfg.forward_threshold:
-            send_groups.append(SendGroup(contents=contents))
-        else:
-            if text:
-                send_groups.append(
-                    SendGroup(contents=[TextContent(text)], force_merge=False)
-                )
-            for img in image_contents:
-                send_groups.append(SendGroup(contents=[img], force_merge=False))
+        # 正文只由卡片承载，媒体另起一组，避免同一条消息里把正文重复一遍。
+        if title or text:
+            send_groups.append(SendGroup(contents=[], render_card=True))
+        if image_contents:
+            if len(image_contents) >= self.cfg.forward_threshold:
+                send_groups.append(SendGroup(contents=list(image_contents)))
+            else:
+                for img in image_contents:
+                    send_groups.append(SendGroup(contents=[img], force_merge=False))
 
         return self.result(
             title=title,
@@ -242,6 +255,7 @@ class AllcppParser(BaseParser):
             "heat": None,
             "status": None,
             "author_name": None,
+            "author_avatar": None,
             "detail_text": None,
             "sample_images": [],
             "external_links": [],
@@ -289,6 +303,15 @@ class AllcppParser(BaseParser):
                 info["author_name"] = title_m.group(1).strip()
             elif label_m := search(r"<label[^>]*>(.*?)</label>", uploader_block, DOTALL):
                 info["author_name"] = self._clean_text(label_m.group(1))
+            # 上传人头像：区块内的第一个 img（可能是懒加载属性 data-src）
+            # 懒加载图优先取 data-src，避免拿到 src 里的占位图
+            img_m = (
+                search(r'data-src="([^"]+)"', uploader_block)
+                or search(r'data-original="([^"]+)"', uploader_block)
+                or search(r'src="([^"]+)"', uploader_block)
+            )
+            if img_m:
+                info["author_avatar"] = self._normalize_page_url(img_m.group(1))
 
         # 展品详情（登录后才有）：文字描述 + 图集样图
         if m := search(
