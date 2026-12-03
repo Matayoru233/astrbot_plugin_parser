@@ -33,6 +33,8 @@ class AudioContent(MediaContent):
     """音频内容"""
 
     duration: float = 0.0
+    name: str | None = None
+    """发送时的文件名（不填则用下载后的临时文件名，通常是随机串）"""
 
 
 @dataclass(repr=False, slots=True)
@@ -250,10 +252,19 @@ class ParseResult:
 
     @property
     async def cover_path(self) -> Path | None:
-        """获取封面路径"""
+        """获取卡片封面的图片路径。
+
+        优先取视频封面；视频没有封面时（如实况照片的短视频），
+        退而使用内容中的第一张图片。
+        """
         for cont in self.contents:
             if isinstance(cont, VideoContent):
-                return await cont.get_cover_path()
+                cover = await cont.get_cover_path()
+                if cover:
+                    return cover
+        for cont in self.contents:
+            if isinstance(cont, ImageContent):
+                return await cont.get_path()
         return None
 
     def formatted_datetime(self, fmt: str = "%Y-%m-%d %H:%M:%S") -> str | None:

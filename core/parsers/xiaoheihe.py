@@ -10,6 +10,8 @@ from urllib.parse import urlparse
 
 from curl_cffi import requests as curl_requests
 
+from astrbot.api import logger
+
 from ..config import PluginConfig
 from ..data import MediaContent, Platform, SendGroup, TextContent, VideoContent
 from ..download import Downloader
@@ -175,13 +177,14 @@ class XiaoheiheParser(BaseParser):
         final_url = f"https://www.xiaoheihe.cn/app/bbs/link/{link_id}"
         author = self._build_author(link)
 
+        timestamp = self._extract_timestamp(link)
+
         segments = self._parse_body_segments(link)
         body_text = "\n\n".join(
             value for kind, value in segments if kind == "text"
         ).strip()
         image_urls = [value for kind, value in segments if kind == "image"]
         video_content = self._build_video_content(link)
-        show_body_text = bool(getattr(self.mycfg, "show_body_text", False))
 
         # 构建发送内容
         # 注意：旧配置缺少这些字段时，ConfigNode 会返回 None 而非触发 getattr 默认值，
@@ -189,19 +192,21 @@ class XiaoheiheParser(BaseParser):
         mixed_layout = getattr(self.mycfg, "mixed_layout", None) is not False
         contents: list[MediaContent] = []
 
+        # 正文统一由卡片承载，媒体组只放图片/视频，避免正文重复发送。
+        # show_body_text 配置项仍保留在 schema 中，但正文位置已统一，不再单独控制。
         if mixed_layout:
-            # 图文混排：文字块与图片块按原文顺序交错
             for kind, value in segments:
                 if kind == "image":
                     contents.extend(
                         self.create_image_contents([value], headers=self.headers)
                     )
-                elif kind == "text" and show_body_text:
-                    contents.append(TextContent(value))
+                elif kind == "video":
+                    contents.append(
+                        self._build_video_content_from_url(value)
+                    )
             if video_content is not None:
                 contents.append(video_content)
         else:
-            # 旧排版：先发完全部图片（含视频），再统一发文字
             for kind, value in segments:
                 if kind == "image":
                     contents.extend(
@@ -209,12 +214,13 @@ class XiaoheiheParser(BaseParser):
                     )
             if video_content is not None:
                 contents.append(video_content)
-            if show_body_text:
-                for kind, value in segments:
-                    if kind == "text":
-                        contents.append(TextContent(value))
+            for kind, value in segments:
+                if kind == "video":
+                    contents.append(self._build_video_content_from_url(value))
 
         send_groups: list[SendGroup] = []
+        if title or body_text:
+            send_groups.append(SendGroup(contents=[], render_card=True))
         primary_contents = [
             cont for cont in contents if not isinstance(cont, VideoContent)
         ]
@@ -232,9 +238,10 @@ class XiaoheiheParser(BaseParser):
 
         return self.result(
             title=title,
-            text=None if show_body_text else (body_text or None),
+            text=body_text or None,
             url=final_url,
             author=author,
+            timestamp=timestamp,
             contents=contents,
             send_groups=send_groups,
             extra={
@@ -837,6 +844,30 @@ class XiaoheiheParser(BaseParser):
             return f"{year}.{month}.{day}"
         return text.strip()
 
+    @staticmethod
+    def _extract_timestamp(link: dict[str, Any]) -> int | None:
+        """提取发布时间（秒）。小黑盒不同接口的字段名不一致，逐个兜底。"""
+        for key in (
+            "create_at",
+            "create_time",
+            "create_timestamp",
+            "publish_time",
+            "post_time",
+            "time",
+        ):
+            value = link.get(key)
+            if not value:
+                continue
+            try:
+                ts = int(float(value))
+            except (TypeError, ValueError):
+                continue
+            if ts > 10**12:  # 毫秒 → 秒
+                ts //= 1000
+            if ts > 10**9:  # 合理时间范围
+                return ts
+        return None
+
     def _build_author(self, link: dict[str, Any]):
         user = link.get("user") or {}
         if not isinstance(user, dict):
@@ -925,6 +956,17 @@ class XiaoheiheParser(BaseParser):
                 push_image(
                     self._normalize_image_url(str(block.get("url") or "").strip())
                 )
+                # 实况照片：同一个块通常附带一段短视频
+                # 实况照片：字段为 live_url（实测），其余为兼容兜底
+                live_video = (
+                    block.get("live_url")
+                    or block.get("video_url")
+                    or block.get("live_video_url")
+                    or block.get("video")
+                    or ""
+                )
+                if isinstance(live_video, str) and live_video.startswith("http"):
+                    segments.append(("video", live_video))
                 continue
 
             html_text = str(block.get("text") or "")
@@ -969,7 +1011,13 @@ class XiaoheiheParser(BaseParser):
         url = html.unescape(url)
         if not url.startswith("http"):
             return ""
-        if "/bbs/" not in url:
+        # 正文图片在 /bbs/ 下；实况照片的静图在 /live/ 下；
+        # 其余走小黑盒图片 CDN（max-c.com）的也放行，避免漏掉新路径
+        if (
+            "/bbs/" not in url
+            and "/live/" not in url
+            and "max-c.com" not in url
+        ):
             return ""
         # 接口给的 url 带七牛 imageMogr2 处理：重压缩并限制在 850x1450 内，大图会糊。
         # 开启原图模式时去掉查询串，获取平台留存的原始文件。

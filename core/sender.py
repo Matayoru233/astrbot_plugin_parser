@@ -1,3 +1,5 @@
+import re
+import shutil
 from itertools import chain
 from pathlib import Path
 
@@ -55,6 +57,22 @@ class MessageSender:
     def __init__(self, config: PluginConfig, renderer: Renderer):
         self.cfg = config
         self.renderer = renderer
+
+    @staticmethod
+    def _safe_filename(name: str) -> str:
+        """去掉文件名里的非法字符（Windows 不允许 \\ / : * ? " < > |）。
+
+        截断时保留扩展名：先拆出主文件名与后缀，只截主名再拼回，
+        避免长标题把 .mp3 这类扩展名截掉导致接收端无法识别格式。
+        """
+        cleaned = re.sub(r'[\\/:*?"<>|\r\n]', "_", name).strip().strip(".")
+        if not cleaned:
+            return "audio.mp3"
+        stem, dot, ext = cleaned.rpartition(".")
+        # 扩展名长度合理且为字母数字时视为真实后缀（例如 mp3、flac、m4a）
+        if dot and ext and len(ext) <= 5 and ext.isalnum():
+            return f"{stem[:120]}{dot}{ext}"
+        return cleaned[:120]
 
     def _to_file_uri(self, path: Path) -> str:
         if not path.is_absolute():
@@ -118,9 +136,8 @@ class MessageSender:
         if force_merge_override is not None:
             force_merge = force_merge_override
 
-        # 合并转发时始终内联预览卡片（除非显式禁用）
-        if force_merge and render_card_override is not False:
-            render_card = True
+        # 合并转发本身已包含完整内容，再内联卡片只会造成重复展示，
+        # 因此这里不再强制渲染（仅当调用方显式要求时才渲染）。
 
         return {
             "light": light,
@@ -136,7 +153,7 @@ class MessageSender:
         event: AstrMessageEvent,
         result: ParseResult,
         plan: dict,
-    ):
+    ) -> bool:
         """
         发送预览卡片（独立消息）
 
@@ -144,12 +161,29 @@ class MessageSender:
         - 只有一个重媒体
         - 未触发合并转发
         - 卡片作为“预览”，不与正文混合
+
+        Returns:
+            是否真的发出了卡片
         """
         if not plan["preview_card"]:
-            return
+            return False
 
-        if image_path := await self.renderer.render_card(result):
+        image_path = await self.renderer.render_card(result)
+        if not image_path:
+            logger.warning("预览卡片渲染失败，跳过发送")
+            return False
+
+        try:
             await event.send(event.chain_result([self._image_from_path(image_path)]))
+            logger.info(f"预览卡片已发送: {image_path.name}")
+            return True
+        except Exception as exc:
+            # 卡片发送失败不应中断后续流程，否则兜底文本也发不出去
+            logger.error(
+                f"预览卡片发送失败: {type(exc).__name__}: {exc!r}, "
+                f"file={image_path.name}"
+            )
+            return False
 
     async def _build_segments(
         self,
@@ -220,11 +254,30 @@ class MessageSender:
                     path = await transcode_video_audio_to_lc(path)
                     segs.append(self._video_from_path(path))
                 case AudioContent():
-                    segs.append(
-                        File(name=path.name, file=self._to_file_uri(path))
-                        if self.cfg.audio_to_file
-                        else self._record_from_path(path)
-                    )
+                    if self.cfg.audio_to_file:
+                        # QQ 侧显示的是文件自身的名字，仅设置 File.name 无效，
+                        # 因此这里在发送前把临时文件物理改名
+                        send_path = path
+                        if cont.name:
+                            try:
+                                target = path.with_name(
+                                    self._safe_filename(cont.name)
+                                )
+                                if target != path:
+                                    # 用移动而非拷贝：同目录下等价于 rename，
+                                    # 不额外产生一份副本，也避免大文件双写
+                                    shutil.move(str(path), str(target))
+                                    send_path = target
+                            except OSError as exc:
+                                logger.warning(f"音频重命名失败: {exc}")
+                        segs.append(
+                            File(
+                                name=send_path.name,
+                                file=self._to_file_uri(send_path),
+                            )
+                        )
+                    else:
+                        segs.append(self._record_from_path(path))
                 case FileContent():
                     segs.append(File(name=path.name, file=self._to_file_uri(path)))
 
@@ -285,13 +338,14 @@ class MessageSender:
             render_card_override=group.render_card,
         )
 
-        await self._send_preview_card(event, result, plan)
+        card_sent = await self._send_preview_card(event, result, plan)
 
         segs = await self._build_segments(result, plan)
         segs = self._merge_segments_if_needed(event, segs, plan["force_merge"])
 
         if not segs:
-            return False
+            # 卡片已发出时算作发送成功，避免再走兜底文本造成重复
+            return card_sent
 
         try:
             await event.send(event.chain_result(segs))

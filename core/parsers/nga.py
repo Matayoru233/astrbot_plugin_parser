@@ -2,9 +2,11 @@ import asyncio
 import json
 import random
 import re
-import time
+from datetime import datetime, timedelta, timezone
 from typing import ClassVar
 from yarl import URL
+
+_CST = timezone(timedelta(hours=8))  # 中国标准时间，避免容器跑在 UTC 时时间戳偏移
 
 from aiohttp import ClientError
 from bs4 import BeautifulSoup, Tag
@@ -13,6 +15,7 @@ from ..config import PluginConfig
 from ..cookie import CookieJar
 from ..download import Downloader
 from ..exception import ParseException
+from ..data import SendGroup
 from .base import BaseParser, Platform, handle
 
 
@@ -134,13 +137,37 @@ class NGAParser(BaseParser):
                     except (json.JSONDecodeError, KeyError):
                         # JSON 解析失败或数据结构不符合预期,保持 author 为 None
                         pass
+        if not author:
+            # 兜底：部分版面/模板没有 postauthor0，从任意 ucp 链接里取 uid
+            fallback = re.search(r"func=ucp&(?:amp;)?uid=(\d+)", html)
+            if fallback:
+                author = f"UID:{fallback.group(1)}"
         author = self.create_author(author) if author else None
         # 提取时间 - 从第一个帖子的 postdate0
         timestamp = None
         time_tag = soup.find(id="postdate0")
         if time_tag and isinstance(time_tag, Tag):
             timestr = time_tag.get_text(strip=True)
-            timestamp = int(time.mktime(time.strptime(timestr, "%Y-%m-%d %H:%M")))
+            try:
+                timestamp = int(
+                    datetime.strptime(timestr, "%Y-%m-%d %H:%M")
+                    .replace(tzinfo=_CST)
+                    .timestamp()
+                )
+            except ValueError:
+                timestamp = None
+        if timestamp is None:
+            # 兜底：部分模板没有 postdate0，直接找页面里第一个时间文本
+            for match in re.finditer(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2})", html):
+                try:
+                    timestamp = int(
+                        datetime.strptime(match.group(1), "%Y-%m-%d %H:%M")
+                        .replace(tzinfo=_CST)
+                        .timestamp()
+                    )
+                    break
+                except ValueError:
+                    continue
 
         # 提取文本 - postcontent0
         text = None
@@ -161,12 +188,20 @@ class NGAParser(BaseParser):
             contents.extend(self.create_image_contents(normalized_urls, headers={"Referer": "https://bbs.nga.cn/"}))
             text = self.clean_nga_text(text)
 
+        # 文案走卡片，图片单独成组（多图自动合并转发）
+        send_groups: list[SendGroup] = []
+        if title or text:
+            send_groups.append(SendGroup(contents=[], render_card=True))
+        if contents:
+            send_groups.append(SendGroup(contents=list(contents)))
+
         return self.result(
             title=title,
             text=text,
             url=url,
             author=author,
             contents=contents,
+            send_groups=send_groups,
             timestamp=timestamp,
         )
 

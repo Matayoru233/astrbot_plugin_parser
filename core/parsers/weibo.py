@@ -10,7 +10,7 @@ from msgspec import Struct
 
 from ..config import PluginConfig
 from ..cookie import CookieJar
-from ..data import MediaContent
+from ..data import MediaContent, SendGroup
 from ..download import Downloader
 from .base import BaseParser, ParseException, Platform, handle
 
@@ -139,6 +139,13 @@ class WeiBoParser(BaseParser):
 
         end_text = "\n\n".join(text_buffer) if text_buffer else None
 
+        # 正文走卡片总览，媒体单独成组（数量多时由 sender 合并转发）
+        send_groups: list[SendGroup] = []
+        if end_text:
+            send_groups.append(SendGroup(contents=[], render_card=True))
+        if contents:
+            send_groups.append(SendGroup(contents=list(contents)))
+
         return self.result(
             url=data.url,
             title=data.title,
@@ -146,6 +153,7 @@ class WeiBoParser(BaseParser):
             timestamp=data.create_at_unix,
             text=end_text,
             contents=contents,
+            send_groups=send_groups,
         )
 
     async def parse_fid(self, fid: str):
@@ -209,11 +217,19 @@ class WeiBoParser(BaseParser):
         # 时间戳
         timestamp = data.get("real_date")
 
+        # 视频微博：正文卡片总览 + 视频单独发送
+        send_groups: list[SendGroup] = []
+        if text:
+            send_groups.append(SendGroup(contents=[], render_card=True))
+        if contents:
+            send_groups.append(SendGroup(contents=list(contents)))
+
         return self.result(
             title=title,
             text=text,
             author=author,
             contents=contents,
+            send_groups=send_groups,
             timestamp=timestamp,
         )
 
@@ -279,11 +295,20 @@ class WeiBoParser(BaseParser):
         if data.retweeted_status:
             repost = self.build_weibo_data(data.retweeted_status)
 
+        # 正文走卡片总览，媒体单独成组：
+        # 单图/单视频直接发原文件，多图由 sender 自动合并转发。
+        send_groups: list[SendGroup] = []
+        if data.text_content or data.title:
+            send_groups.append(SendGroup(contents=[], render_card=True))
+        if contents:
+            send_groups.append(SendGroup(contents=list(contents)))
+
         return self.result(
             title=data.title,
             text=data.text_content,
             author=author,
             contents=contents,
+            send_groups=send_groups,
             timestamp=data.timestamp,
             url=data.url,
             repost=repost,

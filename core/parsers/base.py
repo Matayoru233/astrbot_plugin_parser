@@ -308,6 +308,7 @@ class BaseParser:
         url_or_task: str | Task[Path],
         duration: float = 0.0,
         headers: dict[str, str] | None = None,
+        name: str | None = None,
     ):
         """创建音频内容"""
         if isinstance(url_or_task, str):
@@ -315,7 +316,7 @@ class BaseParser:
                 url_or_task, headers=headers or self.headers, proxy=self.proxy
             )
 
-        return AudioContent(url_or_task, duration)
+        return AudioContent(url_or_task, duration, name)
 
     def create_graphics_content(
         self,

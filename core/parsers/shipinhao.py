@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlparse
 from aiohttp import ClientError
 
 from ..config import PluginConfig
-from ..data import MediaContent
+from ..data import MediaContent, SendGroup
 from ..download import Downloader
 from .base import BaseParser, ParseException, Platform, handle
 
@@ -201,10 +201,18 @@ class ShipinhaoParser(BaseParser):
             headers=self.media_headers,
         )
 
+        # 文案走卡片总览，媒体单独成组
+        send_groups: list[SendGroup] = []
+        if feed_info.get("description"):
+            send_groups.append(SendGroup(contents=[], render_card=True))
+        if contents:
+            send_groups.append(SendGroup(contents=list(contents)))
+
         return self.result(
             title=feed_info.get("description") or None,
             author=author,
             contents=contents,
+            send_groups=send_groups,
             timestamp=self._safe_int(feed_info.get("createtime")),
             url=share_url,
             extra={"info": self._build_stats(feed_info)},
