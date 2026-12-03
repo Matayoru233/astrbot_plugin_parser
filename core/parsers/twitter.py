@@ -68,9 +68,11 @@ class TwitterParser(BaseParser):
         if html_content is None:
             raise ParseException("解析失败, 数据为空")
 
-        return self.parse_twitter_html(html_content)
+        return self.parse_twitter_html(html_content, url)
 
-    def parse_twitter_html(self, html_content: str) -> ParseResult:
+    def parse_twitter_html(
+        self, html_content: str, url: str | None = None
+    ) -> ParseResult:
         """解析 Twitter HTML 内容
 
         Args:
@@ -138,6 +140,7 @@ class TwitterParser(BaseParser):
             title=title,
             author=self.create_author("无用户名"),
             contents=contents,
+            url=url,
         )
         # # 4. 提取Twitter ID
         # twitter_id_input = soup.find("input", {"id": "TwitterId"})

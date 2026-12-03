@@ -136,6 +136,7 @@ class XHSParser(BaseParser):
             text=note_detail.desc,
             author=author,
             contents=contents,
+            url=url,
         )
 
     async def parse_discovery(self, url: str):
@@ -211,6 +212,7 @@ class XHSParser(BaseParser):
             contents=contents,
             text=note_data.desc,
             timestamp=note_data.time // 1000,
+            url=url,
         )
 
     def _extract_initial_state_json(self, html: str) -> dict[str, Any]:
