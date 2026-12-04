@@ -69,12 +69,29 @@ class AcfunParser(BaseParser):
         )
         timestamp = self._parse_relative_time(moment.get("createTime") or "")
 
+        # 优先 expandedUrl：带 imageslim 参数，HEIF 会被 CDN 转成 JPEG；
+        # originUrl 可能是 HEIF 格式，Pillow 打不开会导致卡片无图。
         image_urls = [
-            img.get("originUrl") or img.get("expandedUrl")
+            img.get("expandedUrl") or img.get("originUrl")
             for img in (moment.get("imgs") or [])
             if isinstance(img, dict)
         ]
         image_urls = [u for u in image_urls if u]
+        # 部分动态 imgs 为空，图片藏在 imgInfos（thumbnailImage.cdnUrls）
+        if not image_urls:
+            for info in moment.get("imgInfos") or []:
+                if not isinstance(info, dict):
+                    continue
+                thumb = info.get("thumbnailImage") or {}
+                cdn = thumb.get("cdnUrls") or [] if isinstance(thumb, dict) else []
+                if cdn and isinstance(cdn[0], dict) and cdn[0].get("url"):
+                    image_urls.append(cdn[0]["url"])
+        # 诊断信息：每次解析都会打印，用 debug 级别避免刷屏
+        logger.debug(
+            f"[AcFun] 动态 moment={moment_id}: text长度={len(text)}, "
+            f"momentType={moment.get('momentType')}, imgs={len(moment.get('imgs') or [])}, "
+            f"imgInfos={len(moment.get('imgInfos') or [])}, 图片URL数={len(image_urls)}"
+        )
         contents = (
             self.create_image_contents(image_urls, headers=self.headers)
             if image_urls
