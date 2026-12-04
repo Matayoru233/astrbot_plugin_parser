@@ -1,3 +1,4 @@
+import asyncio
 import re
 import shutil
 from itertools import chain
@@ -122,9 +123,18 @@ class MessageSender:
                 case _:
                     light.append(cont)
 
-        # 基础卡片渲染条件：单条重媒体配置或显式指定
+        # 是否显式分组（parser 已用 send_groups 明确安排卡片与媒体的发送组）
+        has_explicit_groups = bool(result.send_groups)
+
+        # 基础卡片渲染条件：单条重媒体 + 开关开启 + 未显式分组
+        # 显式分组时，卡片由 render_card=True 的组负责，媒体组不再自动加卡片，
+        # 否则视频平台「文案卡片组 + 媒体组」的双组结构会在开关打开时重复发卡片。
         is_single_heavy = len(heavy) == 1 and not light
-        render_card = is_single_heavy and self.cfg.single_heavy_render_card
+        render_card = (
+            is_single_heavy
+            and self.cfg.single_heavy_render_card
+            and not has_explicit_groups
+        )
         if render_card_override is not None:
             render_card = render_card_override
 
@@ -266,7 +276,9 @@ class MessageSender:
                                 if target != path:
                                     # 用移动而非拷贝：同目录下等价于 rename，
                                     # 不额外产生一份副本，也避免大文件双写
-                                    shutil.move(str(path), str(target))
+                                    await asyncio.to_thread(
+                                        shutil.move, str(path), str(target)
+                                    )
                                     send_path = target
                             except OSError as exc:
                                 logger.warning(f"音频重命名失败: {exc}")
