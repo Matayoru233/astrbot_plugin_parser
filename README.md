@@ -213,9 +213,19 @@ git clone -b astrbot_plugin_parser-dev \
 `tests/` 下是可本地运行的单元测试（unittest，不联网、不调用真实解析接口，只用 mock 构造数据）。
 
 ```bash
-# 在插件目录（与 main.py 同级）执行
-PYTHONPATH=. python -m unittest tests.test_zhihu_card_limit
+# 在插件目录（与 main.py 同级）执行，一次跑完
+PYTHONPATH=. python -m unittest discover -s tests -t .
+
+# 只跑某个模块
+PYTHONPATH=. python -m unittest tests.test_routing
 ```
+
+| 测试文件 | 覆盖内容 |
+|---|---|
+| `test_routing.py` | 各平台典型链接能否被分到对应解析器、关键词优先级 |
+| `test_data_model.py` | 空结果判定（是否该报「未解析到内容」）、资源指纹稳定性 |
+| `test_regression.py` | 推文 ID 提取、文件名截断、翻译开关、配置字段对齐 |
+| `test_zhihu_card_limit.py` | 知乎卡片字数上限、正文分片、合并转发分组 |
 
 > 运行前需已安装 AstrBot 及插件依赖（测试会 `import` 插件包）。
 

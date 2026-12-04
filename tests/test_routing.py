@@ -1,0 +1,100 @@
+"""平台链接路由测试。
+
+价值：改正则、加平台时，最容易出的错不是报错，而是某种链接形态悄悄匹配不上——
+用户发了链接，插件一声不响，问题很难被发现。这里把各平台的典型链接钉住。
+
+在项目根目录运行：
+    python -m unittest tests.test_routing -v
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from core.exception import ParseException  # noqa: E402
+from core.parsers import (  # noqa: E402
+    AcfunParser,
+    AllcppParser,
+    BaseParser,
+    BilibiliParser,
+    DouyinParser,
+    InstagramParser,
+    KuaiShouParser,
+    NCMParser,
+    NGAParser,
+    QZoneParser,
+    ShipinhaoParser,
+    TikTokParser,
+    TwitterParser,
+    WeiBoParser,
+    XHSParser,
+    XiaoheiheParser,
+    YouTubeParser,
+    ZhihuParser,
+)
+
+# (解析器, 链接, 期望命中的关键词)
+CASES = [
+    (AcfunParser, "https://www.acfun.cn/v/ac1234567", "acfun.cn"),
+    (AllcppParser, "https://icp.red/abc123", "icp.red"),
+    (BilibiliParser, "https://www.bilibili.com/video/BV1xx411c7mD", "/BV"),
+    (DouyinParser, "https://v.douyin.com/iAbCdEf/", "v.douyin"),
+    (InstagramParser, "https://www.instagram.com/p/Cabc123/", "instagram.com"),
+    (KuaiShouParser, "https://v.kuaishou.com/abc123", "v.kuaishou"),
+    (NCMParser, "https://music.163.com/#/song?id=123456", "music.163.com"),
+    (NCMParser, "https://music.163.com/mv?id=987", "music.163.com/mv"),
+    (NCMParser, "https://music.163.com/mlog?id=1a2b3c", "music.163.com/mlog"),
+    (NCMParser, "https://163cn.tv/abc123", "163cn.tv"),
+    (NGAParser, "https://ngabbs.com/read.php?tid=123456", "ngabbs.com"),
+    (QZoneParser, "https://h5.qzone.qq.com/ugc/share/?sid=abc&subtype=3",
+     "h5.qzone.qq.com/ugc/share"),
+    (ShipinhaoParser, "https://weixin.qq.com/sph/abc123", "weixin.qq.com/sph"),
+    (TikTokParser, "https://www.tiktok.com/@user/video/123456", "tiktok.com"),
+    (TwitterParser, "https://x.com/user/status/123456", "x.com"),
+    (TwitterParser, "https://twitter.com/user/status/123456", "twitter.com"),
+    (WeiBoParser, "https://weibo.com/123456/AbCdEf", "weibo.com"),
+    (XHSParser,
+     "https://www.xiaohongshu.com/explore/68e8e3fa00000000030342ec?xsec_token=ABC",
+     "xiaohongshu.com"),
+    (XiaoheiheParser, "https://xiaoheihe.cn/app/bbs/link/abc123",
+     "xiaoheihe.cn/app/bbs/link"),
+    (YouTubeParser, "https://youtu.be/dQw4w9WgXcQ", "youtu"),
+    (ZhihuParser, "https://zhuanlan.zhihu.com/p/123456", "zhuanlan.zhihu.com/p/"),
+]
+
+
+class TestPlatformRouting(unittest.TestCase):
+    def test_typical_urls(self):
+        for cls, url, expected in CASES:
+            with self.subTest(platform=cls.platform.name, url=url):
+                keyword, matched = cls.search_url(url)
+                self.assertEqual(keyword, expected)
+                self.assertIsNotNone(matched)
+
+    def test_unrelated_url_rejected(self):
+        """无关链接不应被任何平台认领。"""
+        for cls in BaseParser.get_all_subclass():
+            with self.subTest(platform=cls.platform.name):
+                with self.assertRaises(ParseException):
+                    cls.search_url("https://example.com/whatever")
+
+    def test_specific_keyword_wins(self):
+        """同一域名下有更具体的关键词时，应优先命中具体的那个。"""
+        keyword, _ = NCMParser.search_url("https://music.163.com/mlog?id=abc")
+        self.assertEqual(keyword, "music.163.com/mlog")
+
+        keyword, _ = NCMParser.search_url("https://music.163.com/#/song?id=1")
+        self.assertEqual(keyword, "music.163.com")
+
+    def test_every_parser_has_patterns(self):
+        """每个注册的解析器都必须至少有一条匹配规则，否则永远不会被调用。"""
+        for cls in BaseParser.get_all_subclass():
+            with self.subTest(platform=cls.platform.name):
+                self.assertTrue(cls._key_patterns, f"{cls.__name__} 没有任何匹配规则")
+
+
+if __name__ == "__main__":
+    unittest.main()

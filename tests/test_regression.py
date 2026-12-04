@@ -1,0 +1,192 @@
+"""最小回归测试：覆盖审查中发现的边界 Bug，避免改配置或正则时再漏。
+
+在项目根目录运行：
+    python -m unittest tests.test_regression -v
+"""
+
+import asyncio
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+
+def _extract_tweet_id(url: str) -> str | None:
+    """直接测真实实现，避免测试里复制一份正则在旁边自娱自乐。"""
+    from core.parsers.twitter import extract_tweet_id
+
+    return extract_tweet_id(url)
+
+
+class TestTweetIdExtraction(unittest.TestCase):
+    def test_plain_status(self):
+        self.assertEqual(_extract_tweet_id("https://x.com/u/status/123456789"), "123456789")
+
+    def test_photo_suffix(self):
+        # 之前用 rsplit 会把 "1" 当成 ID
+        self.assertEqual(
+            _extract_tweet_id("https://x.com/u/status/123456789/photo/1"),
+            "123456789",
+        )
+
+    def test_query_string(self):
+        self.assertEqual(
+            _extract_tweet_id("https://twitter.com/u/status/987654321?s=20"),
+            "987654321",
+        )
+
+    def test_invalid(self):
+        self.assertIsNone(_extract_tweet_id("https://x.com/u/"))
+
+
+class TestSafeFilename(unittest.TestCase):
+    def test_keeps_extension_on_long_name(self):
+        from core.sender import MessageSender
+
+        name = "a" * 150 + ".mp3"
+        result = MessageSender._safe_filename(name)
+        self.assertTrue(result.endswith(".mp3"), result)
+        self.assertLessEqual(len(result), 124)
+
+    def test_no_extension(self):
+        from core.sender import MessageSender
+
+        self.assertEqual(MessageSender._safe_filename("song"), "song")
+
+    def test_empty(self):
+        from core.sender import MessageSender
+
+        self.assertEqual(MessageSender._safe_filename(""), "audio.mp3")
+
+    def test_illegal_chars(self):
+        from core.sender import MessageSender
+
+        self.assertEqual(MessageSender._safe_filename("a/b:c.mp3"), "a_b_c.mp3")
+
+
+class TestEnableTranslate(unittest.TestCase):
+    def test_schema_declares_field(self):
+        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        twitter_items = schema["parsers_template"]["templates"]["twitter"]["items"]
+        self.assertIn("enable_translate", twitter_items)
+
+    def test_parser_item_declares_field(self):
+        from core.config import ParserItem
+
+        self.assertIn("enable_translate", ParserItem._fields())
+
+    def test_false_skips_translate(self):
+        from core.config import ParserItem
+
+        cfg = ParserItem({"__template_key": "twitter", "enable_translate": False})
+        self.assertTrue(getattr(cfg, "enable_translate", None) is False)
+
+    def test_missing_field_defaults_to_enabled(self):
+        from core.config import ParserItem
+
+        cfg = ParserItem({"__template_key": "twitter"})
+        # 旧配置缺字段时返回 None，翻译仍按默认开启
+        self.assertFalse(getattr(cfg, "enable_translate", None) is False)
+
+
+class TestTwitterTranslationScope(unittest.TestCase):
+    """纯中文不翻译；含外文（包括夹在汉字里的）要翻译并说明外文含义。"""
+
+    MIXED = "今天用 Cursor 和 Claude 写了个 Rust CLI"
+    PURE_CN = "今天天气很好，出门走走看了看路边的花"
+
+    def _parser(self, llm_lang, llm_body=None):
+        """构造一个只带翻译相关属性的最小解析器，绕过网络请求。"""
+        from core.parsers.twitter import TwitterParser
+
+        parser = TwitterParser.__new__(TwitterParser)
+        parser.mycfg = SimpleNamespace(enable_translate=True)
+        parser.context = object()  # 让 _translate_by_llm 的 provider 检查通过
+
+        async def fake_llm(text):
+            return (llm_body if llm_body is not None else text, llm_lang)
+
+        async def fake_google(text):
+            raise AssertionError("不应走到 Google 翻译分支")
+
+        parser._translate_by_llm = fake_llm
+        parser._translate_by_google = fake_google
+        return parser
+
+    def test_pure_chinese_skips_translation(self):
+        """纯中文推文不应请求翻译。"""
+        parser = self._parser("中文")
+        self.assertIsNone(asyncio.run(parser._translate(self.PURE_CN)))
+
+    def test_mixed_gets_translated_with_title(self):
+        """中英混杂推文要翻译，标题用「含外文 · 已译」。"""
+        translated = "今天用 Cursor（AI 编辑器）和 Claude（AI 助手）写了个 Rust（编程语言）CLI"
+        parser = self._parser("中文", translated)
+        result = asyncio.run(parser._translate(self.MIXED))
+        self.assertEqual(result, (translated, "中文", "含外文 · 已译"))
+
+    def test_mixed_hanyu_title(self):
+        """模型标注「汉文」时同样用「含外文 · 已译」。"""
+        parser = self._parser("汉文", "今天用 Cursor（AI 编辑器）写了个程序")
+        result = asyncio.run(parser._translate(self.MIXED))
+        self.assertEqual(result[2], "含外文 · 已译")
+
+    def test_foreign_language_title(self):
+        """纯外文推文标题用「翻译自{语言}」。"""
+        japanese = "今日は新しいラーメン屋に行った"
+        parser = self._parser("日文", "今天去了一家新的拉面店")
+        result = asyncio.run(parser._translate(japanese))
+        self.assertEqual(result, ("今天去了一家新的拉面店", "日文", "翻译自日文"))
+
+    def test_identical_translation_skipped(self):
+        """译文与原文相同时不附译文，避免重复显示。"""
+        parser = self._parser("中文", self.MIXED)
+        self.assertIsNone(asyncio.run(parser._translate(self.MIXED)))
+
+    def test_translate_disabled(self):
+        """关闭开关时不翻译。"""
+        parser = self._parser("中文", "译文")
+        parser.mycfg.enable_translate = False
+        self.assertIsNone(asyncio.run(parser._translate(self.MIXED)))
+
+    def test_has_foreign_content_detection(self):
+        """含外文字符（哪怕夹在汉字里）应判为需要翻译；纯中文不判。"""
+        from core.parsers.twitter import TwitterParser
+
+        for text in (
+            self.MIXED,
+            "今天试了 Google Antigravity",
+            "用了 Claude Code 写了个 demo",
+            "I love 小米 phone",
+            "日本語のテスト",
+        ):
+            self.assertTrue(TwitterParser._has_foreign_content(text), text)
+
+        for text in (self.PURE_CN, "#バンドリ 🐹💙", "今天天气很好 123"):
+            self.assertFalse(TwitterParser._has_foreign_content(text), text)
+
+
+class TestSchemaParserItemAlignment(unittest.TestCase):
+    def test_all_parser_item_fields_declared(self):
+        """schema 中所有 parser 的 items 字段都应在 ParserItem 中声明，反之亦然。"""
+        from core.config import ParserItem
+
+        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        templates = schema["parsers_template"]["templates"]
+        declared = ParserItem._fields()
+
+        all_item_keys: set[str] = set()
+        for tpl in templates.values():
+            all_item_keys.update(tpl.get("items", {}).keys())
+
+        missing = all_item_keys - declared
+        self.assertEqual(missing, set(), f"schema 有字段未在 ParserItem 声明: {missing}")
+
+
+if __name__ == "__main__":
+    unittest.main()
