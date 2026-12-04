@@ -215,6 +215,15 @@ class ParseResult:
         return f"链接: {self.url}" if self.url else None
 
     @property
+    def is_empty(self) -> bool:
+        """没有任何可发送内容（媒体、发送分组、文本都为空）
+
+        用于兜底判断「解析没报错、但其实什么都没解析出来」，
+        这类情况多由平台页面结构变化或内容被删除引起。
+        """
+        return not self.contents and not self.send_groups and not self.text
+
+    @property
     def repost_display_url(self) -> str | None:
         return f"原帖: {self.repost.url}" if self.repost and self.repost.url else None
 
