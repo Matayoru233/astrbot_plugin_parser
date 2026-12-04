@@ -20,6 +20,7 @@ from .core.clean import CacheCleaner
 from .core.config import PluginConfig
 from .core.debounce import Debouncer
 from .core.download import Downloader
+from .core.exception import ParseException
 from .core.parsers import BaseParser, BilibiliParser
 from .core.render import Renderer
 from .core.sender import MessageSender
@@ -242,7 +243,16 @@ class ParserPlugin(Star):
             return
 
         # 解析
-        parse_res = await self.parser_map[keyword].parse(keyword, searched)
+        try:
+            parse_res = await self.parser_map[keyword].parse(keyword, searched)
+        except ParseException as exc:
+            logger.warning(f"解析失败 [{keyword}]: {exc.message}")
+            await self._reply_parse_error(event, f"解析失败：{exc.message}")
+            return
+        except Exception as exc:
+            logger.error(f"解析异常 [{keyword}]: {exc}", exc_info=True)
+            await self._reply_parse_error(event, self._friendly_error(exc))
+            return
 
         # 基于资源ID防抖
         resource_id = parse_res.get_resource_id()
@@ -252,6 +262,38 @@ class ParserPlugin(Star):
 
         # 发送
         await self.sender.send_parse_result(event, parse_res)
+
+    @staticmethod
+    def _friendly_error(exc: Exception) -> str:
+        """把非 ParseException 的异常转成用户可读的中文提示。"""
+        msg = str(exc)
+        low = msg.lower()
+        if (
+            "failed to connect" in low
+            or "could not connect" in low
+            or "cannot connect" in low
+            or "connection" in low
+        ):
+            return "解析失败：网络连接异常，请稍后重试"
+        if "timeout" in low or "timed out" in low:
+            return "解析失败：请求超时，请稍后重试"
+        if "decode" in low or "encoding" in low or "codec" in low:
+            return "解析失败：页面编码异常"
+        return f"解析失败：{msg[:200]}"
+
+    async def _reply_parse_error(self, event: AstrMessageEvent, message: str):
+        """解析失败时向会话发送一条提示消息。
+
+        与「提示下载失败项」开关（show_download_fail_tip）统一控制：
+        关闭后所有失败提示（下载失败 + 解析失败）均不再发送，仅记日志。
+        """
+        if not self.cfg.show_download_fail_tip:
+            logger.info(f"失败提示开关已关闭，跳过发送: {message}")
+            return
+        try:
+            await event.send(event.chain_result([Plain(message)]))
+        except Exception as exc:
+            logger.warning(f"发送解析失败提示失败: {exc}")
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("开启解析")
