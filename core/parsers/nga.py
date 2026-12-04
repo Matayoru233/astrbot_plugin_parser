@@ -61,7 +61,7 @@ class NGAParser(BaseParser):
         ) as resp:
             try:
                 # 第一次请求可能返回403，但包含设置cookie的JavaScript
-                html = await resp.text()
+                html = await resp.text(errors="replace")
 
                 # 如果返回403且包含guestJs cookie设置，提取cookie并重试
                 if resp.status == 403 and "guestJs" in html:
@@ -88,7 +88,7 @@ class NGAParser(BaseParser):
                             headers=self.headers,
                             allow_redirects=True,
                         ) as retry_resp:
-                            html = await retry_resp.text()
+                            html = await retry_resp.text(errors="replace")
                             # 用 retry_resp 的状态继续后面的检查
                             resp = retry_resp
                             if resp.status != 200:
