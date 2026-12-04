@@ -208,6 +208,19 @@ git clone -b astrbot_plugin_parser-dev \
 
 ---
 
+## 🧪 测试
+
+`tests/` 下是可本地运行的单元测试（unittest，不联网、不调用真实解析接口，只用 mock 构造数据）。
+
+```bash
+# 在插件目录（与 main.py 同级）执行
+PYTHONPATH=. python -m unittest tests.test_zhihu_card_limit
+```
+
+> 运行前需已安装 AstrBot 及插件依赖（测试会 `import` 插件包）。
+
+---
+
 ## 🎉 致谢
 
 **原始项目**
