@@ -44,14 +44,12 @@ _✨ 链接解析器 ✨_
 > **本分支说明**
 >
 > 这是基于上游最新提交（v1.6.2）的个人修改版，已同步上游全部 PR。
-> 相对上游补充了：网易云 MV / Mlog / 笔记、AcFun 动态、推特 fxtwitter 数据源与翻译；
-> 并为 10 个平台补上卡片输出（原有 4 个：小黑盒、B 站、CPP、QQ 空间）。
+> 相对上游补充了：网易云 MV / Mlog / 笔记、AcFun 动态、推特 fxtwitter 数据源与翻译、知乎文章及专栏解析方式；
+> 并为 11 个平台补上卡片输出（原有 4 个：小黑盒、B 站、CPP、QQ 空间）。
 >
-> 已实测可用的卡片平台共 14 个：小黑盒、B 站、CPP、QQ 空间、AcFun、抖音、快手、网易云、NGA、TikTok、推特、微博、小红书、微信视频号。
+> 已实测可用的卡片平台共 15 个：小黑盒、B 站、CPP、QQ 空间、AcFun、抖音、快手、网易云、NGA、TikTok、推特、微博、小红书、微信视频号、知乎。
 >
-> 暂未验证或已知不输出卡片：Instagram、YouTube、知乎。
->
-> Pixiv 解析器代码仍在仓库中，但未注册启用（继承上游，出于平台合规考量）。
+> 暂未验证或已知不输出卡片：Instagram、YouTube。
 >
 > **这几个平台为什么没验证**：作者的账号 cookies 已被平台风控，无法跑通完整解析链路。
 > 这类平台风控普遍较严，**Instagram 更是会直接踢出登录态并要求修改密码**。
@@ -76,8 +74,10 @@ _✨ 链接解析器 ✨_
 <img src="docs/images/xiaoheihe-card.jpg" width="170" />
 <img src="docs/images/bilibili-card.jpg" width="170" />
 <img src="docs/images/acfun-moment-card.jpg" width="170" />
+<img width="856" height="934" alt="f8dec87faaa0a6c646a49ae2e1d833b6_720" src="https://github.com/user-attachments/assets/03868e54-084f-41a2-a8df-93db65da26f8" />
+<img width="856" height="533" alt="c0630943525398edc7136f33f1761be5" src="https://github.com/user-attachments/assets/d4f95b5e-0346-4cf4-8183-cadb7b90c84c" />
 
-<sub>小红书 · 小黑盒 · B 站 · AcFun 动态</sub>
+<sub>小红书 · 小黑盒 · B 站 · AcFun 动态 · 推特(X)</sub>
 
 </div>
 
@@ -118,8 +118,8 @@ git clone -b astrbot_plugin_parser-dev \
 | 微信视频号 | 短链必需 | 短链必须带元宝 Cookie；预览长链自带凭证时不需要 | 登录 yuanbao.tencent.com → F12 → Application → Cookies → 复制整串 |
 | YouTube | 公开内容不需 | 会员视频、年龄限制、地区限制时需要 | 登录 youtube.com → 用 EditThisCookie 等插件导出，或 F12 复制 |
 
-> ⚠️ **Instagram / YouTube / 知乎的 Cookie 风险**
-> 这三个平台风控较严，使用主账号 Cookie 可能触发异常登录检测。
+> ⚠️ **Instagram / YouTube  Cookie 风险**
+> 这两个平台风控较严，使用主账号 Cookie 可能触发异常登录检测。
 > Instagram 已知会**直接踢出登录态并强制要求修改密码**。
 > 建议使用**小号或临时账号**的 Cookie，不要拿日常使用的主力账号测试。
 
@@ -211,7 +211,7 @@ git clone -b astrbot_plugin_parser-dev \
 **本分支**
 
 [Matayoru233](https://github.com/Matayoru233) 在上游基础上补充了网易云 MV/Mlog/笔记、AcFun 动态、
-推特翻译，并让 10 个原本没有卡片的平台接入了卡片渲染，以及一些个人定制。
+推特翻译，并让 11 个原本没有卡片的平台接入了卡片渲染，以及一些个人定制。
 
 > 本分支的问题请提到 [本仓库 Issues](https://github.com/Matayoru233/astrbot_plugin_parser/issues)，
 > 上游的讨论请走 [上游仓库](https://github.com/Zhalstar/astrbot_plugin_parser/issues)。

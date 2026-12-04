@@ -54,12 +54,15 @@ class ZhihuHandlerMixin:
             initial_data,
             page_url=url,
         )
-        article_excerpt = str(article.get("excerpt") or "")
-        card_text = self._build_card_summary(
-            article_excerpt,
-            self._first_text_block(body_blocks),
-            body_text,
-        )
+        # 正文完整放进卡片，按段落块拼接（body_text 会把段落压成空格，
+        # 直接用 blocks 才能保留自然段），避免「摘要 + 正文逐条发送」刷屏
+        card_text = self._join_sections(
+            [
+                str(b.get("value") or "").strip()
+                for b in body_blocks
+                if b.get("kind") == "text"
+            ]
+        ) or None
         ordered_blocks = self._build_section_blocks(None, body_blocks, body_text)
         stats = self._build_content_stats(
             article.get("voteupCount"),
@@ -68,12 +71,12 @@ class ZhihuHandlerMixin:
             article.get("likedCount"),
             labels=("赞同", "评论", "收藏", "喜欢"),
         )
-        header_text = self._compose_article_send_header(article, author)
         contents, send_groups = self._build_contents_and_groups(
-            header_text,
+            "",
             ordered_blocks,
             video_entries,
             request_headers=request_headers,
+            text_in_card=True,
         )
 
         return self.result(
@@ -111,12 +114,14 @@ class ZhihuHandlerMixin:
             initial_data,
             page_url=url,
         )
-        answer_excerpt = str(answer.get("excerpt") or "")
-        card_text = self._build_card_summary(
-            answer_excerpt,
-            self._first_text_block(body_blocks),
-            body_text,
-        )
+        # 正文完整进卡片（按段落块拼接，同专栏文章，避免摘要 + 逐条正文刷屏）
+        card_text = self._join_sections(
+            [
+                str(b.get("value") or "").strip()
+                for b in body_blocks
+                if b.get("kind") == "text"
+            ]
+        ) or None
         answer_stats = self._build_content_stats(
             answer.get("voteupCount"),
             answer.get("commentCount"),
@@ -124,17 +129,13 @@ class ZhihuHandlerMixin:
             answer.get("thanksCount") or answer.get("likedCount"),
             labels=("赞同", "评论", "收藏", "喜欢"),
         )
-        header_text = self._compose_answer_send_header(
-            question=question,
-            author=author,
-            answer=answer,
-        )
         ordered_blocks = self._build_section_blocks("回答正文:", body_blocks, body_text)
         contents, send_groups = self._build_contents_and_groups(
-            header_text,
+            "",
             ordered_blocks,
             answer_videos,
             request_headers=request_headers,
+            text_in_card=True,
         )
 
         return self.result(

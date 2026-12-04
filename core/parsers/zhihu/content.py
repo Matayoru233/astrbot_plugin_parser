@@ -20,7 +20,15 @@ class ZhihuContentMixin:
         video_entries: list[VideoEntry],
         *,
         request_headers: dict[str, str],
+        text_in_card: bool = False,
     ) -> tuple[list[MediaContent], list[SendGroup]]:
+        """把正文块拆成发送内容与分组。
+
+        Args:
+            text_in_card: 正文已完整放进卡片时置 True——此时不再单独发送
+                文字消息（否则与卡片重复且刷屏），只把图片单独成组，
+                由发送层按转发阈值自动决定是否合并转发。
+        """
         video_contents = self._build_video_contents(
             video_entries,
             request_headers=request_headers,
@@ -51,14 +59,17 @@ class ZhihuContentMixin:
             primary_contents.append(text_content)
             pending_text_parts.clear()
 
-        append_text_part(header_text)
+        if not text_in_card:
+            append_text_part(header_text)
         for block in body_blocks:
             kind = block.get("kind")
             value = str(block.get("value") or "").strip()
             if not value:
                 continue
             if kind == "text":
-                append_text_part(value)
+                # 正文已在卡片中：跳过文字块，避免与卡片重复刷屏
+                if not text_in_card:
+                    append_text_part(value)
                 continue
             if kind != "image":
                 continue
@@ -73,7 +84,13 @@ class ZhihuContentMixin:
         contents.extend(video_contents)
 
         send_groups: list[SendGroup] = []
-        if primary_contents:
+        if text_in_card:
+            # 文字已进卡片：卡片单独成组，图片另起一组交给 sender
+            # 按 forward_threshold 自动决定是否需要合并转发
+            send_groups.append(SendGroup(contents=[], render_card=True))
+            if primary_contents:
+                send_groups.append(SendGroup(contents=primary_contents))
+        elif primary_contents:
             send_groups.append(
                 SendGroup(
                     contents=primary_contents,
