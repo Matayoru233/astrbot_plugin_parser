@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -80,6 +81,15 @@ class ZhihuRequestMixin:
                 logger.debug(
                     f"[知乎] {profile_name} 请求失败: {profile_url}, error={exc}"
                 )
+
+        # HTML 页面全部受阻时，回退到 v4 接口（API 不做 zse-ck JS 挑战）。
+        # 知乎对 HTML 请求下发 __zse_ck 挑战，curl_cffi 无法执行 JS，
+        # 因此这里用接口数据兜底，避免整个平台失效。
+        if saw_challenge or saw_login or saw_invalid_target:
+            api_payload = await self._fetch_via_api(url)
+            if api_payload is not None and validator(api_payload):
+                logger.debug(f"[知乎] HTML 受阻，已改用 v4 接口: {url}")
+                return api_payload, self._build_request_headers(self.headers)
 
         if saw_challenge:
             if self.mycfg.cookies:
@@ -310,6 +320,128 @@ class ZhihuRequestMixin:
         initial_state = initial_data.get("initialState") or {}
         entities = initial_state.get("entities") or {}
         return entities if isinstance(entities, dict) else {}
+
+    # v4 接口需要显式声明要哪些字段，否则拿不到正文
+    _API_INCLUDE = (
+        "content,excerpt,author,question,title,"
+        "voteup_count,comment_count,thanks_count,liked_count,"
+        "favorite_count,favlists_count,created,created_time,updated"
+    )
+
+    @staticmethod
+    def _api_target(url: str) -> dict[str, str] | None:
+        """把页面 URL 映射到知乎 v4 接口，供 HTML 被风控时兜底。
+
+        Returns:
+            {"url": 接口地址, "kind": 实体类型, "id": 实体 ID, "question_id": 可选}
+            无法识别时返回 None。
+        """
+        include = ZhihuRequestMixin._API_INCLUDE
+        if m := re.search(r"/answer/(\d+)", url):
+            aid = m.group(1)
+            qid = ""
+            if q := re.search(r"/question/(\d+)", url):
+                qid = q.group(1)
+            return {
+                "url": f"https://www.zhihu.com/api/v4/answers/{aid}?include={include}",
+                "kind": "answers",
+                "id": aid,
+                "question_id": qid,
+            }
+        if m := re.search(r"/(?:p|article)/(\d+)", url):
+            aid = m.group(1)
+            # 专栏文章的接口在 zhuanlan 子域，www 的 /api/v4/articles 会返回
+            # code 10003「请求参数异常」，实测不可用
+            return {
+                "url": f"https://zhuanlan.zhihu.com/api/articles/{aid}",
+                "kind": "articles",
+                "id": aid,
+                "question_id": "",
+            }
+        return None
+
+    @staticmethod
+    def _normalize_api_entity(raw: dict[str, Any]) -> dict[str, Any]:
+        """v4 接口用 snake_case，页面 initialData 用 camelCase，补齐后者。
+
+        原始字段全部保留（视频条目靠递归扫描寻找），只额外补充驼峰别名。
+        """
+        entity = dict(raw)
+
+        def pick(*keys: str) -> Any:
+            for key in keys:
+                value = raw.get(key)
+                if value is not None:
+                    return value
+            return None
+
+        entity.update(
+            {
+                "voteupCount": pick("voteup_count", "voteupCount"),
+                "commentCount": pick("comment_count", "commentCount"),
+                "favlistsCount": pick("favlists_count", "favlists_count", "favorite_count"),
+                "favoriteCount": pick("favorite_count", "favoriteCount"),
+                "thanksCount": pick("thanks_count", "thanksCount"),
+                "likedCount": pick("liked_count", "likedCount"),
+                "createdTime": pick("created_time", "createdTime"),
+                "created": pick("created", "created_time"),
+            }
+        )
+        return entity
+
+    async def _fetch_via_api(self, url: str) -> dict[str, Any] | None:
+        """HTML 被 zse-ck 挑战拦下时，改用 v4 接口拼出等价的 initialData。
+
+        知乎的 HTML 页面要求执行 JS 计算 __zse_ck，curl_cffi 无法执行 JS，
+        但 v4 接口不做该挑战，因此作为兜底数据源。
+        """
+        target = self._api_target(url)
+        if not target:
+            return None
+
+        headers = self._build_request_headers(self.headers)
+        headers["accept"] = "application/json, text/plain, */*"
+
+        try:
+            ctx = await self._request_text(
+                target["url"], headers=headers, impersonate="chrome"
+            )
+        except Exception as exc:
+            logger.debug(f"[知乎] v4 接口请求异常: {exc}")
+            return None
+
+        status_code = int(ctx["status_code"])
+        if status_code >= 400:
+            logger.debug(
+                f"[知乎] v4 接口返回 {status_code}: {target['url']} "
+                f"body={str(ctx['text'])[:120]}"
+            )
+            return None
+
+        try:
+            payload = json.loads(str(ctx["text"]))
+        except Exception as exc:
+            logger.debug(f"[知乎] v4 接口 JSON 解析失败: {exc}")
+            return None
+        if not isinstance(payload, dict) or "error" in payload:
+            return None
+
+        entity = self._normalize_api_entity(payload)
+        entities: dict[str, Any] = {target["kind"]: {target["id"]: entity}}
+
+        if target["kind"] == "answers":
+            question = payload.get("question")
+            qid = target["question_id"]
+            if qid and isinstance(question, dict):
+                entities["questions"] = {qid: dict(question, id=qid)}
+
+        return {
+            "initialState": {
+                "entities": entities,
+                # 保留完整响应，视频条目提取会递归扫描整个 initialState
+                "apiPayload": payload,
+            }
+        }
 
     def _has_article_entity(
         self, initial_data: dict[str, Any], article_id: str
