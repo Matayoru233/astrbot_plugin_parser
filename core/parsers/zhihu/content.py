@@ -11,6 +11,10 @@ from bs4.element import NavigableString
 from ...data import MediaContent, SendGroup, TextContent, VideoContent
 from .common import BodyBlock, VideoEntry
 
+# 合并转发里单个文本节点的字数上限。QQ 侧单条消息正文有长度上限，
+# 长回答不分片会被截断甚至发送失败，这里按段落切到 1200 字以内。
+_FORWARD_TEXT_CHUNK_LIMIT = 1200
+
 
 class ZhihuContentMixin:
     def _build_contents_and_groups(
@@ -21,6 +25,7 @@ class ZhihuContentMixin:
         *,
         request_headers: dict[str, str],
         text_in_card: bool = False,
+        send_text_in_forward: bool = False,
     ) -> tuple[list[MediaContent], list[SendGroup]]:
         """把正文块拆成发送内容与分组。
 
@@ -28,6 +33,9 @@ class ZhihuContentMixin:
             text_in_card: 正文已完整放进卡片时置 True——此时不再单独发送
                 文字消息（否则与卡片重复且刷屏），只把图片单独成组，
                 由发送层按转发阈值自动决定是否合并转发。
+            send_text_in_forward: 卡片只放了截断后的正文时置 True——
+                完整正文（含 header_text）按段落分片，与图片按原顺序混排，
+                整体强制合并转发：既保留全文，又不会在会话里刷出一长串消息。
         """
         video_contents = self._build_video_contents(
             video_entries,
@@ -45,6 +53,8 @@ class ZhihuContentMixin:
             self.create_image_contents(image_urls, headers=request_headers)
         )
         pending_text_parts: list[str] = []
+        # 正文是否需要作为文字消息发出
+        send_text = not text_in_card or send_text_in_forward
 
         def append_text_part(text: str) -> None:
             value = text.strip()
@@ -54,12 +64,21 @@ class ZhihuContentMixin:
         def flush_text_parts() -> None:
             if not pending_text_parts:
                 return
-            text_content = TextContent(self._join_sections(pending_text_parts))
-            contents.append(text_content)
-            primary_contents.append(text_content)
+            joined = self._join_sections(pending_text_parts)
             pending_text_parts.clear()
+            if not joined:
+                return
+            chunks = (
+                self._split_forward_text(joined, _FORWARD_TEXT_CHUNK_LIMIT)
+                if send_text_in_forward
+                else [joined]
+            )
+            for chunk in chunks:
+                text_content = TextContent(chunk)
+                contents.append(text_content)
+                primary_contents.append(text_content)
 
-        if not text_in_card:
+        if send_text:
             append_text_part(header_text)
         for block in body_blocks:
             kind = block.get("kind")
@@ -67,8 +86,8 @@ class ZhihuContentMixin:
             if not value:
                 continue
             if kind == "text":
-                # 正文已在卡片中：跳过文字块，避免与卡片重复刷屏
-                if not text_in_card:
+                # 正文已在卡片中且未发生截断：跳过文字块，避免与卡片重复刷屏
+                if send_text:
                     append_text_part(value)
                 continue
             if kind != "image":
@@ -89,7 +108,13 @@ class ZhihuContentMixin:
             # 按 forward_threshold 自动决定是否需要合并转发
             send_groups.append(SendGroup(contents=[], render_card=True))
             if primary_contents:
-                send_groups.append(SendGroup(contents=primary_contents))
+                if send_text_in_forward:
+                    # 卡片已截断：完整正文与图片一起合并转发，保持原文顺序
+                    send_groups.append(
+                        SendGroup(contents=primary_contents, force_merge=True)
+                    )
+                else:
+                    send_groups.append(SendGroup(contents=primary_contents))
         elif primary_contents:
             send_groups.append(
                 SendGroup(
@@ -101,6 +126,56 @@ class ZhihuContentMixin:
         for video in video_contents:
             send_groups.append(SendGroup(contents=[video], force_merge=False))
         return contents, send_groups
+
+    def _split_forward_text(self, text: str, limit: int) -> list[str]:
+        """把长正文按段落切成若干片，每片不超过 limit 字。"""
+        value = text.strip()
+        if not value:
+            return []
+        if len(value) <= limit:
+            return [value]
+
+        pieces: list[str] = []
+        for paragraph in re.split(r"\n+", value):
+            paragraph = paragraph.strip()
+            if not paragraph:
+                continue
+            if len(paragraph) <= limit:
+                pieces.append(paragraph)
+            else:
+                pieces.extend(self._split_long_paragraph(paragraph, limit))
+
+        chunks: list[str] = []
+        buffer = ""
+        for piece in pieces:
+            if not buffer:
+                buffer = piece
+            elif len(buffer) + 2 + len(piece) <= limit:
+                buffer = f"{buffer}\n\n{piece}"
+            else:
+                chunks.append(buffer)
+                buffer = piece
+        if buffer:
+            chunks.append(buffer)
+        return chunks
+
+    def _split_long_paragraph(self, paragraph: str, limit: int) -> list[str]:
+        """单段落本身超长（无换行的长文）时，优先按句末硬切。"""
+        pieces: list[str] = []
+        rest = paragraph
+        while len(rest) > limit:
+            window = rest[:limit]
+            cut = max(
+                (window.rfind(marker) for marker in self._CARD_SENTENCE_MARKERS),
+                default=-1,
+            )
+            if cut < limit // 2:
+                cut = limit - 1
+            pieces.append(rest[: cut + 1].strip())
+            rest = rest[cut + 1 :].lstrip()
+        if rest:
+            pieces.append(rest)
+        return pieces
 
     @staticmethod
     def _pin_content_html(pin: dict[str, Any]) -> str:

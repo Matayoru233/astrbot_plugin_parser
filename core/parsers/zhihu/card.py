@@ -143,6 +143,52 @@ class ZhihuCardMixin:
             return window[: last_break + 1].strip()
         return value[: self._CARD_SUMMARY_LIMIT].rstrip(" ，,；;。！？!?、") + "…"
 
+    def _card_text_limit(self) -> int:
+        """读取「卡片正文字数上限」。
+
+        0 / 空 / 非法值一律按关闭处理，避免配置写错导致正文被截成空。
+        """
+        raw = getattr(self.mycfg, "card_text_limit", 0)
+        try:
+            limit = int(raw or 0)
+        except (TypeError, ValueError):
+            return 0
+        return limit if limit > 0 else 0
+
+    def _apply_card_text_limit(self, text: str | None) -> tuple[str | None, bool]:
+        """按配置截断卡片正文。
+
+        Returns:
+            (卡片显示文本, 是否发生了溢出)。溢出时调用方需要把完整正文
+            作为合并转发发送，避免长回答把卡片拉成一张超长图片。
+        """
+        value = (text or "").strip()
+        if not value:
+            return text, False
+
+        limit = self._card_text_limit()
+        if limit <= 0 or len(value) <= limit:
+            return text, False
+
+        cut = self._truncate_card_text(value, limit)
+        total = len(value)
+        return f"{cut}\n\n……（正文共 {total} 字，完整内容见下方合并转发）", True
+
+    def _truncate_card_text(self, text: str, limit: int) -> str:
+        """截断到指定字数，尽量落在句末；没有合适断点时硬截并加省略号。"""
+        value = text.strip()
+        if len(value) <= limit:
+            return value
+
+        window = value[: limit + 1]
+        last_break = max(
+            (window.rfind(marker) for marker in self._CARD_SENTENCE_MARKERS),
+            default=-1,
+        )
+        if last_break >= max(20, limit // 2):
+            return window[: last_break + 1].strip()
+        return value[:limit].rstrip(" ，,；;。！？!?、") + "…"
+
     def _build_card_meta(
         self,
         kind: str,

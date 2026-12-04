@@ -160,6 +160,7 @@ class ParserItem(ConfigNode):
     mixed_layout: bool | None
     show_work_content: bool | None
     text_max_length: int | None
+    card_text_limit: int | None
     video_send_mode: str | None
     video_codec_list: list | None
     video_quality: str | None

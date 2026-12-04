@@ -56,13 +56,15 @@ class ZhihuHandlerMixin:
         )
         # 正文完整放进卡片，按段落块拼接（body_text 会把段落压成空格，
         # 直接用 blocks 才能保留自然段），避免「摘要 + 正文逐条发送」刷屏
-        card_text = self._join_sections(
+        full_card_text = self._join_sections(
             [
                 str(b.get("value") or "").strip()
                 for b in body_blocks
                 if b.get("kind") == "text"
             ]
         ) or None
+        # 超过配置的字数上限时卡片只留前 N 字，完整正文改走合并转发
+        card_text, text_overflow = self._apply_card_text_limit(full_card_text)
         ordered_blocks = self._build_section_blocks(None, body_blocks, body_text)
         stats = self._build_content_stats(
             article.get("voteupCount"),
@@ -72,11 +74,12 @@ class ZhihuHandlerMixin:
             labels=("赞同", "评论", "收藏", "喜欢"),
         )
         contents, send_groups = self._build_contents_and_groups(
-            "",
+            self._compose_article_send_header(article, author) if text_overflow else "",
             ordered_blocks,
             video_entries,
             request_headers=request_headers,
             text_in_card=True,
+            send_text_in_forward=text_overflow,
         )
 
         return self.result(
@@ -115,13 +118,15 @@ class ZhihuHandlerMixin:
             page_url=url,
         )
         # 正文完整进卡片（按段落块拼接，同专栏文章，避免摘要 + 逐条正文刷屏）
-        card_text = self._join_sections(
+        full_card_text = self._join_sections(
             [
                 str(b.get("value") or "").strip()
                 for b in body_blocks
                 if b.get("kind") == "text"
             ]
         ) or None
+        # 超过配置的字数上限时卡片只留前 N 字，完整正文改走合并转发
+        card_text, text_overflow = self._apply_card_text_limit(full_card_text)
         answer_stats = self._build_content_stats(
             answer.get("voteupCount"),
             answer.get("commentCount"),
@@ -131,11 +136,20 @@ class ZhihuHandlerMixin:
         )
         ordered_blocks = self._build_section_blocks("回答正文:", body_blocks, body_text)
         contents, send_groups = self._build_contents_and_groups(
-            "",
+            (
+                self._compose_answer_send_header(
+                    question=question,
+                    author=author,
+                    answer=answer,
+                )
+                if text_overflow
+                else ""
+            ),
             ordered_blocks,
             answer_videos,
             request_headers=request_headers,
             text_in_card=True,
+            send_text_in_forward=text_overflow,
         )
 
         return self.result(
