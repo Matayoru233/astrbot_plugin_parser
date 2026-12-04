@@ -291,9 +291,19 @@ class Renderer:
 
     _HIGHLIGHT_PATTERN: ClassVar[re.Pattern[str]] = re.compile(
         r"https?://\S+"
-        # 小红书/网易云的话题标签：#话题[话题]# 或 #话题#，结尾的 # 可选
-        r"|#[\w\u3040-\u30ff\u4e00-\u9fff]+(?:\[话题\])?#?"
+        # 话题标签：覆盖各平台写法——
+        #   #话题 / #话题#（微博、网易云）/ #话题[话题]#（小红书）
+        # 话题名允许 . 与 -（如 #A-SOUL#、#Fate.StayNight#），
+        # 同样要求夹在词字符之间，避免吞掉句末句点或破折号。
+        r"|#[\w\u3040-\u30ff\u4e00-\u9fff]+"
+        r"(?:[.\-][\w\u3040-\u30ff\u4e00-\u9fff]+)*"
+        r"(?:\[话题\])?#?"
+        # 提及：覆盖各平台昵称允许的字符（字母/数字/中日文/_/. /-）。
+        # 小红书 @黄豆bean0.o、微博/B站/抖音 @张三-摄影 等都可能含分隔符；
+        # 但分隔符必须夹在词字符之间，避免把句末句号（@某某.）、
+        # 破折号（@某某——）一并染成链接色。
         r"|@[\w\u3040-\u30ff\u4e00-\u9fff]+"
+        r"(?:[.\-][\w\u3040-\u30ff\u4e00-\u9fff]+)*"
     )
     """需要高亮的片段：链接、话题标签、提及"""
     """文本色"""
@@ -540,9 +550,30 @@ class Renderer:
         tail = stripped[idx:]
         # tail 必须完全由标签字符组成（不含标点/空格），才算被折行截断；
         # 否则「#tag#正文，带标点」会被误判成未闭合标签，下一行整行变蓝。
+        # 用 * 而非 +：折行位置可能恰好落在 # 与其后文字之间
+        # （行尾只剩孤立的 #，如「…#闺蜜 #」换行接「油腻」），
+        # 此时也应视为未闭合标签，把下一行开头接续标蓝。
         return bool(
-            re.fullmatch(r"#[A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff]+", tail)
+            re.fullmatch(
+                r"#[A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff]*"
+                r"(?:[.\-][A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff]+)*",
+                tail,
+            )
         )
+
+    @classmethod
+    def _mark_trailing_tag(cls, text: str, colors: list[Color]) -> None:
+        """把行尾未闭合的标签片段（含孤立的 #）补标为标签色。
+
+        `_highlight_colors` 只识别完整的「#tag」，行尾被折行切开时
+        （只剩一个 # 或 #加半个词）不会着色，导致下一行文字已经接续标蓝、
+        而作为起点的 # 仍是正文色。这里把该片段一并补齐。
+        """
+        idx = text.rstrip().rfind("#")
+        if idx < 0:
+            return
+        for i in range(idx, len(text)):
+            colors[i] = cls.LINK_COLOR
 
     @classmethod
     def _extend_tag_highlight(cls, text: str, colors: list[Color]) -> None:
@@ -655,6 +686,9 @@ class Renderer:
                 open_tag = (
                     self._line_ends_with_open_tag(line) if highlight else False
                 )
+                if open_tag:
+                    # 行尾被折行切开的标签片段（如孤立的 #）自身也要标蓝
+                    self._mark_trailing_tag(line, colors)
                 self._draw_mixed_line(
                     draw, x, y, line, main_font, fallback, fill, colors
                 )
@@ -679,6 +713,11 @@ class Renderer:
             cur = x
             for node in nodes:
                 if node.type is NodeType.EMOJI:
+                    # emoji 打断了文本流：标签/链接不可能跨 emoji 延续。
+                    # 若不重置，像「#标签😀后续正文」会把 emoji 后的正文
+                    # 误判成未闭合标签的接续内容而整段染蓝。
+                    open_tag = False
+                    open_url = False
                     if emj_img := emj_map.get(node.content):
                         image.paste(emj_img, (cur + 1, y + y_diff), emj_img)
                     else:
@@ -710,6 +749,9 @@ class Renderer:
                         if highlight
                         else False
                     )
+                    if open_tag:
+                        # 行尾被折行切开的标签片段（如孤立的 #）自身也要标蓝
+                        self._mark_trailing_tag(node.content, colors)
                     cur = self._draw_mixed_line(
                         draw, cur, y, node.content, main_font, fallback, fill, colors
                     )
