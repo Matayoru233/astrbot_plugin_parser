@@ -545,8 +545,8 @@
                         "default": ""
                     },
                     "enable_translate": {
-                        "description": "自动翻译非中文推文",
-                        "hint": "开启后非中文推文会调用已配置的大模型翻译（消耗 Token），大模型不可用时回退 Google 翻译。",
+                        "description": "自动翻译含外文的推文",
+                        "hint": "开启后含外文的推文（包括中英混杂）会调用已配置的大模型翻译（消耗 Token），并要求大模型解释其中的外文词；纯中文推文不翻译。大模型不可用时回退 Google 翻译。",
                         "type": "bool",
                         "default": true
                     }
