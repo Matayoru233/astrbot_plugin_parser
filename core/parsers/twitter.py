@@ -19,6 +19,15 @@ _FAILURE_MESSAGE = "推特解析失败：多个解析源均无响应，请稍后
 以服从 show_download_fail_tip 全局失败提示开关。"""
 
 
+def extract_tweet_id(url: str) -> str | None:
+    """从推文链接提取状态 ID，取不到时返回 None。
+
+    链接可能带 /photo/1、/video/1 等后缀，用 rsplit 取最后一段会把 "1" 误当成 ID。
+    """
+    matched = re.search(r"/status/(\d+)", url)
+    return matched.group(1) if matched else None
+
+
 class TwitterParser(BaseParser):
     platform: ClassVar[Platform] = Platform(name="twitter", display_name="推特")
 
@@ -59,12 +68,10 @@ class TwitterParser(BaseParser):
 
     async def _fetcher_fx(self, url: str) -> dict[str, Any] | None:
         """fxtwitter：正文最完整（vxtwitter 会把长推文截断）。"""
-        # 复用与 _fetch_vx 一致的正则：链接可能带 /photo/1、/video/1 等后缀，
-        # 用 rsplit 取最后一段会把 "1" 误当成推文 ID。
-        matched = re.search(r"/status/(\d+)", url)
-        if not matched:
+        # 链接可能带 /photo/1、/video/1 等后缀，统一交给 extract_tweet_id 处理。
+        tweet_id = extract_tweet_id(url)
+        if not tweet_id:
             return None
-        tweet_id = matched.group(1)
         api = f"https://api.fxtwitter.com/i/status/{tweet_id}"
         try:
             async with self.session.get(
@@ -161,10 +168,10 @@ class TwitterParser(BaseParser):
 
     async def _fetch_vx(self, url: str) -> dict[str, Any] | None:
         """从 vxtwitter 获取推文数据（正文、作者、媒体直链）。"""
-        matched = re.search(r"/status/(\d+)", url)
-        if not matched:
+        tweet_id = extract_tweet_id(url)
+        if not tweet_id:
             return None
-        api = f"https://api.vxtwitter.com/i/status/{matched.group(1)}"
+        api = f"https://api.vxtwitter.com/i/status/{tweet_id}"
         try:
             async with self.session.get(
                 api, proxy=self.proxy, timeout=ClientTimeout(total=15)
