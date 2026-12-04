@@ -254,6 +254,19 @@ class ParserPlugin(Star):
             await self._reply_parse_error(event, self._friendly_error(exc))
             return
 
+        # 没抛异常、但也没有任何可发送的内容：同样按失败处理
+        # 平台页面结构变化、内容被删除时会走到这里，静默不发送会让用户以为插件没反应
+        if parse_res is None or parse_res.is_empty:
+            name = self.parser_map[keyword].platform.display_name
+            logger.warning(
+                f"解析结果为空 [{keyword}]: title={getattr(parse_res, 'title', None)!r} "
+                f"url={getattr(parse_res, 'url', None)!r}"
+            )
+            await self._reply_parse_error(
+                event, f"解析失败：{name} 未解析到内容，可能是页面结构变化或内容已删除"
+            )
+            return
+
         # 基于资源ID防抖
         resource_id = parse_res.get_resource_id()
         if self.debouncer.hit_resource(umo, resource_id):
