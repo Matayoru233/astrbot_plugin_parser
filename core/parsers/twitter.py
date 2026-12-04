@@ -11,7 +11,12 @@ from ..config import PluginConfig
 from ..cookie import CookieJar
 from ..data import ParseResult, Platform, SendGroup, TextContent
 from ..download import Downloader
+from ..exception import ParseException
 from .base import BaseParser, handle
+
+_FAILURE_MESSAGE = "推特解析失败：多个解析源均无响应，请稍后再试"
+"""三源（fxtwitter/vxtwitter/xdown）全挂时的统一提示，抛 ParseException
+以服从 show_download_fail_tip 全局失败提示开关。"""
 
 
 class TwitterParser(BaseParser):
@@ -145,21 +150,14 @@ class TwitterParser(BaseParser):
         # 兜底：xdown + HTML 解析
         resp = await self._req_xdown_api(url)
         if resp.get("status") != "ok":
-            return self._failure_result(url)
+            raise ParseException(_FAILURE_MESSAGE)
 
         html_content = resp.get("data")
 
         if html_content is None:
-            return self._failure_result(url)
+            raise ParseException(_FAILURE_MESSAGE)
 
         return self.parse_twitter_html(html_content, url)
-
-    def _failure_result(self, url: str) -> ParseResult:
-        """多个解析源都不可用时给用户一个明确反馈，而不是静默。"""
-        return self.result(
-            contents=[TextContent("推特解析失败：多个解析源均无响应，请稍后再试")],
-            url=url,
-        )
 
     async def _fetch_vx(self, url: str) -> dict[str, Any] | None:
         """从 vxtwitter 获取推文数据（正文、作者、媒体直链）。"""
