@@ -33,7 +33,7 @@ _✨ 链接解析器 ✨_
 | TikTok | 标准链接、`vt.tiktok.com` / `vm.tiktok.com` 短链 | ✅ | ✅ | ❌ | 照片集使用图文接口解析，失败时会在视频与图文路径间回退 |
 | YouTube | 视频、Shorts、`youtu.be` 短链；`ym` + 链接 | ✅ | ❌ | ✅ | 普通链接下载视频；`ym` 前缀提取音频，通常需要 Cookie |
 | Instagram | `p` / `reel` / `reels` / `tv` / `share` 链接 | ✅ | ✅ | ❌ | 支持帖子、图集和 Reels；Cookie 可提高私有或受限内容成功率 |
-| Twitter / X | `twitter.com` / `x.com` 状态链接 | ✅ | ✅ | ❌ | 通过 fxtwitter 等源提取视频、图片和引用内容；非中文推文自动调用已配置的大模型翻译（会消耗 Token，可在配置中关闭） |
+| Twitter / X | `twitter.com` / `x.com` 状态链接 | ✅ | ✅ | ❌ | 通过 fxtwitter 等源提取视频、图片和引用内容；含外文的推文（含中英混杂）自动调用已配置的大模型翻译并解释外文词（会消耗 Token，可在配置中关闭） |
 | AcFun | `ac` 号、稿件链接、`communityCircle/moment` 动态 | ✅ | ✅ | ❌ | 视频以 3 路并发下载并合并 HLS 流；动态支持图文；Cookie 为可选项 |
 | 网易云音乐 | 歌曲链接、`/mv`、`/event`、`163cn.tv` 短链、`fn.music.163.com` 分享页 | ✅ | ✅ | ✅ | 支持歌曲、MV、Mlog、笔记；音频以文件形式发送；部分资源受版权或登录态限制 |
 | NGA | `ngabbs.com` / `nga.178.com` / `bbs.nga.cn` 主题链接 | ❌ | ✅ | ❌ | 返回主题首帖文本与图片；登录可见内容需要 Cookie |
