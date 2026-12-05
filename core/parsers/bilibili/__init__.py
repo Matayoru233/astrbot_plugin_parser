@@ -1,10 +1,12 @@
 import asyncio
+from functools import wraps
 from re import Match
 from typing import ClassVar
 from urllib.parse import urlparse
 
 from aiohttp import ClientError, ClientTimeout
 from bilibili_api import request_settings, select_client
+from bilibili_api.exceptions import ResponseCodeException
 from bilibili_api.opus import Opus
 from bilibili_api.video import Video, VideoCodecs, VideoQuality
 from msgspec import convert
@@ -86,6 +88,73 @@ def _get_backup_urls(stream, entries: list[dict]) -> list[str]:
     ]
 
 
+def _api_error_text(code: int, raw: str) -> str:
+    """把 B 站接口错误码翻成用户能看懂的话。
+
+    库抛出的原文是「接口返回错误代码：-404，信息：啥都木有。」，
+    直接透传等于什么都没说，还带上一个 dict 尾巴。
+    """
+    mapping = {
+        -400: "请求参数有误",
+        -403: "无权访问，可能需要登录或大会员",
+        -404: "该内容不存在或已被删除",
+        -412: "请求被风控拦截，请稍后再试",
+        -509: "请求过于频繁，请稍后再试",
+        -10403: "该内容存在地区限制，当前网络无法访问",
+    }
+    reason = mapping.get(code)
+    if reason:
+        return f"B站：{reason}（错误码 {code}）"
+    return f"B站接口错误 {code}：{raw}"
+
+
+def _is_connection_error(exc: BaseException) -> bool:
+    """判断是否为「连不上」类错误。
+
+    典型形态是 curl: (7) Failed to connect ... after 1 ms——DNS 返回了不可用节点、
+    连接被直接拒绝。超时不在此列：超时说明连接已建立，重试只会让用户多等一倍。
+    """
+    if isinstance(exc, ConnectionError):
+        return True
+    text = str(exc).lower()
+    return any(
+        token in text
+        for token in (
+            "failed to connect",
+            "could not connect",
+            "connection refused",
+            "connection reset",
+        )
+    )
+
+
+def retry_on_connection(max_retries: int = 1, delay: float = 1.0):
+    """连接类错误自动重试，默认一次。
+
+    移动宽带下 B 站接口偶发 1ms 内被拒（12-03 至 12-05 共 6 次，全部集中在
+    api.bilibili.com），隔一秒重新建连通常就能恢复，不必把一次抖动报给用户。
+    """
+
+    def decorator(func):
+        @wraps(func)
+        async def wrapper(*args, **kwargs):
+            for attempt in range(max_retries + 1):
+                try:
+                    return await func(*args, **kwargs)
+                except Exception as exc:
+                    if attempt >= max_retries or not _is_connection_error(exc):
+                        raise
+                    logger.warning(
+                        f"[B站] 连接失败，{delay:g} 秒后重试"
+                        f"({attempt + 1}/{max_retries}): {exc}"
+                    )
+                    await asyncio.sleep(delay)
+
+        return wrapper
+
+    return decorator
+
+
 class BilibiliParser(BaseParser):
     # 平台信息
     platform: ClassVar[Platform] = Platform(name="bilibili", display_name="B站")
@@ -121,6 +190,7 @@ class BilibiliParser(BaseParser):
         "/BV",
         r"bilibili\.com/(?:(?:video|[a-z]{2}(?:-[A-Za-z0-9]+)?)/)*(?P<bvid>BV[0-9a-zA-Z]{10})(?:\?p=(?P<page_num>\d{1,3}))?",
     )
+    @retry_on_connection()
     async def _parse_bv(self, searched: Match[str]):
         """解析视频信息"""
         bvid = str(searched.group("bvid"))
@@ -129,6 +199,7 @@ class BilibiliParser(BaseParser):
         return await self.parse_video(bvid=bvid, page_num=page_num)
 
     @handle("bm", r"^bm(?P<bvid>BV[0-9a-zA-Z]{10})(?:\s(?P<page_num>\d{1,3}))?$")
+    @retry_on_connection()
     async def _parse_bv_bm(self, searched: Match[str]):
         bvid = searched.group("bvid")
         page = int(searched.group("page_num") or 1)
@@ -149,6 +220,7 @@ class BilibiliParser(BaseParser):
         "/av",
         r"bilibili\.com/(?:(?:video|[a-z]{2}(?:-[A-Za-z0-9]+)?)/)*av(?P<avid>\d{6,})(?:\?p=(?P<page_num>\d{1,3}))?",
     )
+    @retry_on_connection()
     async def _parse_av(self, searched: Match[str]):
         """解析视频信息"""
         avid = int(searched.group("avid"))
@@ -158,30 +230,35 @@ class BilibiliParser(BaseParser):
 
     @handle("/dynamic/", r"bilibili\.com/dynamic/(?P<dynamic_id>\d+)")
     @handle("t.bili", r"t\.bilibili\.com/(?P<dynamic_id>\d+)")
+    @retry_on_connection()
     async def _parse_dynamic(self, searched: Match[str]):
         """解析动态信息"""
         dynamic_id = int(searched.group("dynamic_id"))
         return await self.parse_dynamic(dynamic_id)
 
     @handle("live.bili", r"live\.bilibili\.com/(?P<room_id>\d+)")
+    @retry_on_connection()
     async def _parse_live(self, searched: Match[str]):
         """解析直播信息"""
         room_id = int(searched.group("room_id"))
         return await self.parse_live(room_id)
 
     @handle("/favlist", r"favlist\?fid=(?P<fav_id>\d+)")
+    @retry_on_connection()
     async def _parse_favlist(self, searched: Match[str]):
         """解析收藏夹信息"""
         fav_id = int(searched.group("fav_id"))
         return await self.parse_favlist(fav_id)
 
     @handle("/read/", r"bilibili\.com/read/cv(?P<read_id>\d+)")
+    @retry_on_connection()
     async def _parse_read(self, searched: Match[str]):
         """解析专栏信息"""
         read_id = int(searched.group("read_id"))
         return await self.parse_read_with_opus(read_id)
 
     @handle("/opus/", r"bilibili\.com/opus/(?P<opus_id>\d+)")
+    @retry_on_connection()
     async def _parse_opus(self, searched: Match[str]):
         """解析图文动态信息"""
         opus_id = int(searched.group("opus_id"))
@@ -206,7 +283,10 @@ class BilibiliParser(BaseParser):
 
         video = await self._get_video(bvid=bvid, avid=avid)
         # 转换为 msgspec struct
-        video_info = convert(await video.get_info(), VideoInfo)
+        try:
+            video_info = convert(await video.get_info(), VideoInfo)
+        except ResponseCodeException as exc:
+            raise ParseException(_api_error_text(exc.code, str(exc))) from exc
         # 获取简介
         text = f"简介: {video_info.desc}" if video_info.desc else None
         # up
@@ -534,7 +614,10 @@ class BilibiliParser(BaseParser):
             video = await self._get_video(bvid=bvid, avid=avid)
 
         # 获取下载数据
-        download_url_data = await video.get_download_url(page_index=page_index)
+        try:
+            download_url_data = await video.get_download_url(page_index=page_index)
+        except ResponseCodeException as exc:
+            raise ParseException(_api_error_text(exc.code, str(exc))) from exc
         # Normalize hvc1 streams so bilibili-api can recognize them as HEV.
         for video_data in download_url_data.get("dash", {}).get("video", []):
             codecs = video_data.get("codecs", "")

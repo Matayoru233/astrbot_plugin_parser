@@ -190,6 +190,85 @@ class TestSchemaParserItemAlignment(unittest.TestCase):
         self.assertEqual(missing, set(), f"schema 有字段未在 ParserItem 声明: {missing}")
 
 
+class TestBilibiliApiError(unittest.TestCase):
+    """B 站接口错误码要翻成人话，不能把「啥都木有」原样丢给用户。"""
+
+    def setUp(self):
+        from core.parsers.bilibili import _api_error_text
+
+        self.text = _api_error_text
+
+    def test_404_is_deleted(self):
+        self.assertEqual(
+            self.text(-404, "接口返回错误代码：-404，信息：啥都木有。{'code': -404}"),
+            "B站：该内容不存在或已被删除（错误码 -404）",
+        )
+
+    def test_region_limit(self):
+        self.assertIn("地区限制", self.text(-10403, ""))
+
+    def test_unknown_code_keeps_raw(self):
+        self.assertIn("-9999", self.text(-9999, "未知错误"))
+
+
+class TestBilibiliRetry(unittest.TestCase):
+    """连接被立刻拒绝时重试一次，超时不重试（超时说明链路是通的，只是慢）。"""
+
+    def setUp(self):
+        from core.parsers.bilibili import _is_connection_error, retry_on_connection
+
+        self.is_connection = _is_connection_error
+        self.retry = retry_on_connection
+
+    def test_detects_curl_refused(self):
+        exc = ConnectionError(
+            "Failed to perform, curl: (7) Failed to connect to api.bilibili.com "
+            "port 443 after 1 ms: Could not connect to server."
+        )
+        self.assertTrue(self.is_connection(exc))
+
+    def test_timeout_is_not_connection_error(self):
+        self.assertFalse(self.is_connection(TimeoutError("timed out")))
+        self.assertFalse(self.is_connection(ValueError("unrelated")))
+
+    def test_retries_once_then_succeeds(self):
+        calls = {"n": 0}
+
+        @self.retry(delay=0)
+        async def flaky():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise ConnectionError("Failed to connect to api.bilibili.com")
+            return "ok"
+
+        self.assertEqual(asyncio.run(flaky()), "ok")
+        self.assertEqual(calls["n"], 2)
+
+    def test_gives_up_after_one_retry(self):
+        calls = {"n": 0}
+
+        @self.retry(delay=0)
+        async def always_down():
+            calls["n"] += 1
+            raise ConnectionError("Could not connect to server")
+
+        with self.assertRaises(ConnectionError):
+            asyncio.run(always_down())
+        self.assertEqual(calls["n"], 2)
+
+    def test_timeout_not_retried(self):
+        calls = {"n": 0}
+
+        @self.retry(delay=0)
+        async def slow():
+            calls["n"] += 1
+            raise TimeoutError("timed out")
+
+        with self.assertRaises(TimeoutError):
+            asyncio.run(slow())
+        self.assertEqual(calls["n"], 1)
+
+
 class TestRedactUrlParams(unittest.TestCase):
     """失败提示里回显 URL 时要抹掉查询串，避免 xsec_token 等分享凭证进群。"""
 
