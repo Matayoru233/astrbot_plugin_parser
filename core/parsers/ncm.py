@@ -57,7 +57,9 @@ class NCMParser(BaseParser):
     )
     @handle(
         "music.163.com",
-        r"music\.163\.com/#/song\?(?:[^#]*&)?id=(?P<song_id>\d+)",
+        # 网页版分享有时是 /song?id=xxx（无 #/），也有 /m/song 的移动页，
+        # 与旧版 /#/song 一起覆盖，避免整条链接匹配不上被静默丢弃
+        r"music\.163\.com/(?:#/|m/)?song\?(?:[^#]*&)?id=(?P<song_id>\d+)",
     )
     async def _parse_song(self, searched: Match[str]):
         song_id = searched.group("song_id")
@@ -134,7 +136,8 @@ class NCMParser(BaseParser):
             title=display_title,
             text=f"专辑：{album_name}",
             author=author,
-            contents=[audio],
+            # 歌曲直接发音频，不渲染卡片；MV / 笔记仍走卡片
+            send_groups=[SendGroup(contents=[audio], render_card=False)],
             timestamp=None,
             url=f"https://music.163.com/#/song?id={song_id}",
         )
