@@ -16,10 +16,10 @@ from core.parsers.base import ParseException  # noqa: E402
 from core.parsers.qqmusic import QQMusicParser  # noqa: E402
 
 
-def _parser(quality: str = "320", max_size: int = 90 * 1024 * 1024):
+def _parser(quality: str = "320", max_size: int = 90 * 1024 * 1024, ask: bool = False):
     """跳过 __init__（不需要网络与 Cookie），只装配被测逻辑用到的字段。"""
     obj = object.__new__(QQMusicParser)
-    obj.mycfg = SimpleNamespace(quality=quality)
+    obj.mycfg = SimpleNamespace(quality=quality, ask_quality=ask)
     obj.cfg = SimpleNamespace(max_size=max_size)
     return obj
 
@@ -34,6 +34,11 @@ class TestAudioCandidates(unittest.TestCase):
         keys, names = _parser("flac")._audio_candidates("abc123")
         self.assertEqual(keys, ["flac", "320", "128"])
         self.assertEqual(names[0], "F000abc123abc123.flac")
+
+    def test_hires_degrades_through_flac(self):
+        keys, names = _parser("hires")._audio_candidates("abc123")
+        self.assertEqual(keys, ["hires", "flac", "320", "128"])
+        self.assertEqual(names[0], "AI00abc123abc123.flac")
 
     def test_unknown_quality_falls_back_to_320(self):
         keys, _ = _parser("999")._audio_candidates("abc123")
@@ -265,6 +270,20 @@ class TestSongNoCard(unittest.TestCase):
         result = asyncio.run(obj._parse_mv("vid1"))
         self.assertEqual(result.send_groups, [])
         self.assertEqual(len(result.contents), 1)
+
+    def test_ask_quality_returns_prompt_without_audio(self):
+        """开启询问后先返回选项，不创建音频内容（避免提前下载）。"""
+        import asyncio
+
+        obj = self._stub(self.SONG)
+        obj.mycfg = SimpleNamespace(quality="320", ask_quality=True)
+        result = asyncio.run(obj._parse_song("mid1"))
+        self.assertEqual(result.contents, [])
+        prompt = result.extra["quality_prompt"]
+        self.assertEqual([key for key, _ in prompt["options"]],
+                         ["128", "320", "flac", "hires"])
+        self.assertEqual(prompt["default"], "320")
+        self.assertEqual(prompt["title"], "X - Y")
 
 
 class TestSongidResolve(unittest.TestCase):

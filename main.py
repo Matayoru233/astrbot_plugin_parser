@@ -22,6 +22,11 @@ from .core.debounce import Debouncer
 from .core.download import Downloader
 from .core.exception import ParseException
 from .core.parsers import BaseParser, BilibiliParser
+from .core.quality_prompt import (
+    QualityChoice,
+    QualityPromptManager,
+    match_quality,
+)
 from .core.render import Renderer
 from .core.sender import MessageSender
 from .core.utils import extract_json_url, redact_url_params
@@ -49,6 +54,10 @@ class ParserPlugin(Star):
         self.parser_map: dict[str, BaseParser] = {}
         # 关键词 -> 正则 列表
         self.key_pattern_list: list[tuple[str, re.Pattern[str]]] = []
+        # 解析前询问音质：按 (会话, 发送者) 保存待选状态，30 秒超时
+        self.quality_prompts = QualityPromptManager(
+            timeout=float(self.cfg.quality_prompt_timeout or 30)
+        )
 
     async def initialize(self):
         """加载、重载插件时触发"""
@@ -155,6 +164,10 @@ class ParserPlugin(Star):
         seg1 = chain[0]
         text = event.message_str
 
+        # 音质选择的回复优先处理：只认发起人 + 同会话
+        if await self._handle_quality_reply(event, umo):
+            return
+
         # 指定机制：专门@其他bot的消息不解析
         self_id = event.get_self_id()
         mentioned_ids: set[str] = set()
@@ -260,6 +273,12 @@ class ParserPlugin(Star):
             await self._reply_parse_error(event, self._friendly_error(exc))
             return
 
+        # 需要用户先选音质：发提示并挂起，选完再真正下载
+        prompt = (parse_res.extra or {}).get("quality_prompt") if parse_res else None
+        if prompt:
+            await self._ask_quality(event, umo, prompt)
+            return
+
         # 没抛异常、但也没有任何可发送的内容：同样按失败处理
         # 平台页面结构变化、内容被删除时会走到这里，静默不发送会让用户以为插件没反应
         if parse_res is None or parse_res.is_empty:
@@ -299,6 +318,68 @@ class ParserPlugin(Star):
         if "decode" in low or "encoding" in low or "codec" in low:
             return "解析失败：页面编码异常"
         return f"解析失败：{msg[:200]}"
+
+    async def _ask_quality(
+        self, event: AstrMessageEvent, umo: str, prompt: dict
+    ) -> None:
+        """发一条音质选择提示，并把这次解析挂起。"""
+        options: list[tuple[str, str]] = prompt["options"]
+        default: str = prompt["default"]
+        default_label = dict(options).get(default, options[0][1])
+        wait = int(self.quality_prompts.timeout)
+        lines = [
+            f"🎵 {prompt['title']}",
+            f"请选择音质（{wait} 秒内回复数字或关键词）：",
+        ]
+        lines.extend(
+            f"{index}. {label}" for index, (_, label) in enumerate(options, 1)
+        )
+        lines.append(f"不回复将按默认「{default_label}」发送")
+        try:
+            await event.send(event.chain_result([Plain("\n".join(lines))]))
+        except Exception as exc:  # noqa: BLE001 - 发不出提示就别挂起
+            logger.warning(f"[音质选择] 发送选择提示失败: {exc}")
+            return
+        self.quality_prompts.register(
+            QualityChoice(
+                umo=umo,
+                sender_id=str(event.get_sender_id()),
+                title=prompt["title"],
+                options=options,
+                default=default,
+                rebuild=prompt["rebuild"],
+                event=event,
+                send=self.sender.send_parse_result,
+            )
+        )
+
+    async def _handle_quality_reply(
+        self, event: AstrMessageEvent, umo: str
+    ) -> bool:
+        """处理音质选择回复；返回 True 表示这条消息已被消费。"""
+        sender_id = str(event.get_sender_id())
+        choice = self.quality_prompts.get(umo, sender_id)
+        if not choice:
+            return False
+        quality = match_quality(event.message_str, choice.options)
+        if not quality:
+            # 不是选择：作废待选，继续按普通消息处理（可能又发了新链接）
+            self.quality_prompts.cancel(umo, sender_id)
+            return False
+        try:
+            result = await self.quality_prompts.choose(umo, sender_id, quality)
+        except ParseException as exc:
+            logger.warning(f"[音质选择] 解析失败: {exc.message}")
+            await self._reply_parse_error(event, f"解析失败：{exc.message}")
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.error(f"[音质选择] 按 {quality} 重新解析异常: {exc}", exc_info=True)
+            await self._reply_parse_error(event, self._friendly_error(exc))
+            return True
+        if result is None:
+            return False
+        await self.sender.send_parse_result(event, result)
+        return True
 
     async def _reply_parse_error(self, event: AstrMessageEvent, message: str):
         """解析失败时向会话发送一条提示消息。

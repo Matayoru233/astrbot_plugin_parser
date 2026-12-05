@@ -2,7 +2,7 @@ import json
 import re
 from html import unescape as unquote
 from re import Match
-from typing import ClassVar
+from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlparse
 
 from aiohttp import ClientError
@@ -62,11 +62,20 @@ class NCMParser(BaseParser):
         r"music\.163\.com/(?:#/|m/)?song\?(?:[^#]*&)?id=(?P<song_id>\d+)",
     )
     async def _parse_song(self, searched: Match[str]):
-        song_id = searched.group("song_id")
+        return await self._parse_song_by_id(searched.group("song_id"))
+
+    async def _parse_song_by_id(
+        self,
+        song_id: str,
+        quality: str | None = None,
+        dry_run: bool | None = None,
+    ):
+        if dry_run is None:
+            # 旧配置里没有 ask_quality 字段时按开启处理
+            dry_run = getattr(self.mycfg, "ask_quality", True) is not False
         detail_url = (
             f"https://music.163.com/api/song/detail/?id={song_id}&ids=[{song_id}]"
         )
-        play_url = f"https://music.163.com/api/song/enhance/player/url?ids=[{song_id}]&br=320000"
 
         # 1. 取歌曲元数据
         async with self.session.get(detail_url, headers=self.headers) as resp:
@@ -92,14 +101,23 @@ class NCMParser(BaseParser):
         author_name = " / ".join(ar.get("name", "") for ar in ar_list)
         author_avatar = ar_list[0].get("img1v1Url", "") if ar_list else ""
 
-        # 2. 取播放地址
-        async with self.session.get(play_url, headers=self.headers) as resp:
-            if resp.status >= 400:
-                raise ClientError(f"[NCM] 获取播放地址失败 HTTP {resp.status}")
-            play_json = await resp.json(content_type=None)
-        play_items = play_json.get("data") or []
-        play_info = play_items[0] if play_items else {}
-        audio_url = play_info.get("url") or ""
+        # 2. 取播放地址：按配置音质逐级降级（无损 → 320 → 128）
+        audio_url, quality_label = "", ""
+        for key in self._quality_chain(quality):
+            br, label = self._QUALITY_BR[key]
+            url = (
+                "https://music.163.com/api/song/enhance/player/url"
+                f"?ids=[{song_id}]&br={br}"
+            )
+            async with self.session.get(url, headers=self.headers) as resp:
+                if resp.status >= 400:
+                    raise ClientError(f"[NCM] 获取播放地址失败 HTTP {resp.status}")
+                play_json = await resp.json(content_type=None)
+            play_items = play_json.get("data") or []
+            play_info = play_items[0] if play_items else {}
+            if play_info.get("url"):
+                audio_url, quality_label = play_info["url"], label
+                break
 
         # 3. 组装结果
         author = self.create_author(author_name, author_avatar)
@@ -119,6 +137,10 @@ class NCMParser(BaseParser):
                 url=f"https://music.163.com/#/song?id={song_id}",
             )
 
+        if dry_run:
+            # 只取到歌名就返回：真正下载等用户选完音质
+            return self._quality_prompt_result(display_title, author, song_id)
+
         # 用 AudioContent 而不是 VideoContent：
         # 后者会被送去做「视频音频流转 AAC-LC」的处理，
         # 结果是一个只有音频流的 mp4，客户端会当成黑屏视频播放且时长异常。
@@ -134,13 +156,55 @@ class NCMParser(BaseParser):
         # 4. 返回
         return self.result(
             title=display_title,
-            text=f"专辑：{album_name}",
+            text=f"专辑：{album_name}\n音质：{quality_label}",
             author=author,
             # 歌曲直接发音频，不渲染卡片；MV / 笔记仍走卡片
             send_groups=[SendGroup(contents=[audio], render_card=False)],
             timestamp=None,
             url=f"https://music.163.com/#/song?id={song_id}",
         )
+
+    _QUALITY_BR: ClassVar[dict[str, tuple[int, str]]] = {
+        "128": (128000, "标准 128k"),
+        "192": (192000, "较高 192k"),
+        "320": (320000, "高品质 320k"),
+        "flac": (999000, "无损 FLAC"),
+    }
+    """音质 -> (br 参数, 展示名)。网易云用 br 协商，999000 请求无损。"""
+
+    def _quality_prompt_result(self, title: str, author: Any, song_id: str):
+        """返回「等待用户选音质」的结果，由主流程发提示并挂起。"""
+        options = [(key, self._QUALITY_BR[key][1]) for key in ("128", "192", "320", "flac")]
+        default = (self.mycfg.quality or "320").lower()
+        if default not in {key for key, _ in options}:
+            default = "320"
+        return self.result(
+            title=title,
+            author=author,
+            contents=[],
+            url=f"https://music.163.com/#/song?id={song_id}",
+            extra={
+                "quality_prompt": {
+                    "title": title,
+                    "options": options,
+                    "default": default,
+                    # dry_run=False：选完音质必须真正下载，不能再走询问分支
+                    "rebuild": lambda q: self._parse_song_by_id(
+                        song_id, quality=q, dry_run=False
+                    ),
+                }
+            },
+        )
+
+    def _quality_chain(self, quality: str | None = None) -> list[str]:
+        """按配置生成降级顺序：无损拿不到就退 320，再退 128。"""
+        preferred = (quality or self.mycfg.quality or "320").lower()
+        return {
+            "flac": ["flac", "320", "128"],
+            "320": ["320", "128"],
+            "192": ["192", "128"],
+            "128": ["128"],
+        }.get(preferred, ["320", "128"])
 
     @staticmethod
     def _audio_ext_from_url(url: str) -> str:

@@ -180,6 +180,7 @@ class ParserItem(ConfigNode):
     snowluma_credential_cache_seconds: int | None
     enable_translate: bool | None
     quality: str | None
+    ask_quality: bool | None
 
     @property
     def name(self) -> str:
@@ -234,6 +235,7 @@ class PluginConfig(ConfigNode):
     forward_threshold: int
 
     show_download_fail_tip: bool
+    quality_prompt_timeout: int | None
     download_timeout: int
     download_retry_times: int
     common_timeout: int

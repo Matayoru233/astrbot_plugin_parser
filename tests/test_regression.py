@@ -211,6 +211,37 @@ class TestBilibiliApiError(unittest.TestCase):
         self.assertIn("-9999", self.text(-9999, "未知错误"))
 
 
+class TestNcmQuality(unittest.TestCase):
+    """网易云音质：br 协商 + 降级顺序。"""
+
+    @staticmethod
+    def _parser(quality):
+        from types import SimpleNamespace
+
+        from core.parsers.ncm import NCMParser
+
+        obj = object.__new__(NCMParser)
+        obj.mycfg = SimpleNamespace(quality=quality)
+        return obj
+
+    def test_br_mapping(self):
+        from core.parsers.ncm import NCMParser
+
+        self.assertEqual(NCMParser._QUALITY_BR["128"][0], 128000)
+        self.assertEqual(NCMParser._QUALITY_BR["192"][0], 192000)
+        self.assertEqual(NCMParser._QUALITY_BR["320"][0], 320000)
+        self.assertEqual(NCMParser._QUALITY_BR["flac"][0], 999000)
+
+    def test_flac_degrades_to_320_then_128(self):
+        self.assertEqual(
+            self._parser("flac")._quality_chain(), ["flac", "320", "128"]
+        )
+
+    def test_default_and_unknown_use_320(self):
+        self.assertEqual(self._parser(None)._quality_chain(), ["320", "128"])
+        self.assertEqual(self._parser("xxx")._quality_chain(), ["320", "128"])
+
+
 class TestBilibiliRetry(unittest.TestCase):
     """连接被立刻拒绝时重试一次，超时不重试（超时说明链路是通的，只是慢）。"""
 
