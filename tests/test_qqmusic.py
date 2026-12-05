@@ -1,0 +1,270 @@
+"""QQ 音乐解析器的本地单测（不联网、不读真实 Cookie）。
+
+覆盖音质候选生成、vkey 结果挑选、匿名 uin 提取与 MV 档位选择。
+这些逻辑错了不会抛异常，只会悄悄发出低音质或超过体积上限的文件，因此单独立测。
+"""
+
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from core.parsers.qqmusic import QQMusicParser  # noqa: E402
+
+
+def _parser(quality: str = "320", max_size: int = 90 * 1024 * 1024):
+    """跳过 __init__（不需要网络与 Cookie），只装配被测逻辑用到的字段。"""
+    obj = object.__new__(QQMusicParser)
+    obj.mycfg = SimpleNamespace(quality=quality)
+    obj.cfg = SimpleNamespace(max_size=max_size)
+    return obj
+
+
+class TestAudioCandidates(unittest.TestCase):
+    def test_320_prefers_high_then_standard(self):
+        keys, names = _parser("320")._audio_candidates("abc123")
+        self.assertEqual(keys, ["320", "128"])
+        self.assertEqual(names, ["M800abc123abc123.mp3", "M500abc123abc123.mp3"])
+
+    def test_flac_degrades_to_320_then_128(self):
+        keys, names = _parser("flac")._audio_candidates("abc123")
+        self.assertEqual(keys, ["flac", "320", "128"])
+        self.assertEqual(names[0], "F000abc123abc123.flac")
+
+    def test_unknown_quality_falls_back_to_320(self):
+        keys, _ = _parser("999")._audio_candidates("abc123")
+        self.assertEqual(keys, ["320", "128"])
+
+    def test_empty_quality_falls_back_to_320(self):
+        keys, _ = _parser(None)._audio_candidates("abc123")
+        self.assertEqual(keys, ["320", "128"])
+
+
+class TestPickAudio(unittest.TestCase):
+    def test_skips_empty_flac_and_uses_320(self):
+        data = {
+            "playUrl": {
+                "data": {
+                    "sip": ["http://dl.stream.qqmusic.qq.com/"],
+                    "midurlinfo": [
+                        {"purl": ""},
+                        {"purl": "M800abc.mp3?vkey=1"},
+                        {"purl": "M500abc.mp3?vkey=2"},
+                    ],
+                }
+            }
+        }
+        url, ext, label = _parser()._pick_audio(data, ["flac", "320", "128"])
+        self.assertEqual(url, "http://dl.stream.qqmusic.qq.com/M800abc.mp3?vkey=1")
+        self.assertEqual(ext, "mp3")
+        self.assertEqual(label, "高品质 320k")
+
+    def test_prefers_https_sip(self):
+        data = {
+            "playUrl": {
+                "data": {
+                    "sip": ["http://a/", "https://b/"],
+                    "midurlinfo": [{"purl": "x.mp3"}],
+                }
+            }
+        }
+        url, _, _ = _parser()._pick_audio(data, ["320"])
+        self.assertTrue(url.startswith("https://b/"))
+
+    def test_no_sip_returns_empty(self):
+        url, ext, label = _parser()._pick_audio({"playUrl": {"data": {}}}, ["320"])
+        self.assertEqual((url, ext, label), ("", "mp3", ""))
+
+    def test_matches_by_filename_not_position(self):
+        """接口若把结果乱序返回，按 filename 前缀仍能取到正确音质。"""
+        data = {
+            "playUrl": {
+                "data": {
+                    "sip": ["https://dl/"],
+                    "midurlinfo": [
+                        {"filename": "M500x.mp3", "purl": "m500.mp3"},
+                        {"filename": "F000x.flac", "purl": "f000.flac"},
+                        {"filename": "M800x.mp3", "purl": "m800.mp3"},
+                    ],
+                }
+            }
+        }
+        url, ext, label = _parser()._pick_audio(data, ["flac", "320", "128"])
+        self.assertEqual(url, "https://dl/f000.flac")
+        self.assertEqual((ext, label), ("flac", "无损 FLAC"))
+
+    def test_falls_back_when_flac_has_no_purl(self):
+        data = {
+            "playUrl": {
+                "data": {
+                    "sip": ["https://dl/"],
+                    "midurlinfo": [
+                        {"filename": "F000x.flac", "purl": ""},
+                        {"filename": "M800x.mp3", "purl": "m800.mp3"},
+                    ],
+                }
+            }
+        }
+        url, _, label = _parser()._pick_audio(data, ["flac", "320", "128"])
+        self.assertEqual(url, "https://dl/m800.mp3")
+        self.assertEqual(label, "高品质 320k")
+
+    def test_positional_fallback_without_filename(self):
+        data = {
+            "playUrl": {
+                "data": {
+                    "sip": ["https://dl/"],
+                    "midurlinfo": [{"purl": "m800.mp3"}],
+                }
+            }
+        }
+        url, _, label = _parser()._pick_audio(data, ["320"])
+        self.assertEqual(url, "https://dl/m800.mp3")
+        self.assertEqual(label, "高品质 320k")
+
+
+class TestExtractUin(unittest.TestCase):
+    def test_reads_uin_from_cookie(self):
+        cookie = "ptcz=1; uin=811988956; qm_keyst=abc"
+        self.assertEqual(QQMusicParser._extract_uin(cookie), "811988956")
+
+    def test_uin_at_start_of_string(self):
+        self.assertEqual(QQMusicParser._extract_uin("uin=123456; a=b"), "123456")
+
+    def test_web_uin_with_letter_o_and_leading_zero(self):
+        """网页端复制的 Cookie 是 o0811988956 这种写法。"""
+        self.assertEqual(
+            QQMusicParser._extract_uin("pgv_pvid=1; uin=o0811988956; qm_keyst=x"),
+            "811988956",
+        )
+
+    def test_wechat_p_uin(self):
+        self.assertEqual(
+            QQMusicParser._extract_uin("wxuin=o1; p_uin=o0811988956; uin=0"),
+            "811988956",
+        )
+
+    def test_login_uin_not_confused(self):
+        """ptui_loginuin 是邮箱，不能当成 uin。"""
+        self.assertEqual(
+            QQMusicParser._extract_uin("ptui_loginuin=1@qq.com; uin=o0123"), "123"
+        )
+
+    def test_missing_uin_and_empty_cookie(self):
+        self.assertEqual(QQMusicParser._extract_uin("ptcz=1; a=b"), "0")
+        self.assertEqual(QQMusicParser._extract_uin(""), "0")
+
+
+class TestPickMvUrl(unittest.TestCase):
+    MB = 1024 * 1024
+
+    @classmethod
+    def _streams(cls, *pairs):
+        return {
+            "mp4": [
+                {"code": 0, "fileSize": size * cls.MB, "freeflow_url": [url]}
+                for size, url in pairs
+            ]
+        }
+
+    def test_picks_largest_within_limit(self):
+        streams = self._streams((5, "http://s/5.mp4"), (10, "http://s/10.mp4"),
+                                (30, "http://s/30.mp4"))
+        url = _parser(max_size=20 * self.MB)._pick_mv_url(streams)
+        self.assertEqual(url, "http://s/10.mp4")
+
+    def test_all_exceed_limit_uses_smallest(self):
+        streams = self._streams((50, "http://s/50.mp4"), (80, "http://s/80.mp4"))
+        url = _parser(max_size=20 * self.MB)._pick_mv_url(streams)
+        self.assertEqual(url, "http://s/50.mp4")
+
+    def test_skips_entries_without_url(self):
+        streams = {"mp4": [{"code": 0, "fileSize": 1, "freeflow_url": []},
+                           {"code": 0, "fileSize": 2, "freeflow_url": ["http://s/2.mp4"]}]}
+        self.assertEqual(_parser()._pick_mv_url(streams), "http://s/2.mp4")
+
+    def test_empty_streams(self):
+        self.assertEqual(_parser()._pick_mv_url({}), "")
+
+
+class TestSongNoCard(unittest.TestCase):
+    """歌曲直接发音频，不出卡片；MV 仍走默认（出卡片）。"""
+
+    SONG = {
+        "songinfo": {
+            "data": {
+                "track_info": {
+                    "name": "X",
+                    "singer": [{"name": "Y"}],
+                    "album": {"name": "A", "mid": "m"},
+                    "interval": 100,
+                }
+            }
+        },
+        "playUrl": {
+            "data": {
+                "sip": ["https://dl/"],
+                "midurlinfo": [{"filename": "M800xx.mp3", "purl": "p.mp3"}],
+            }
+        },
+    }
+    MV = {
+        "mvInfo": {
+            "data": {
+                "vid1": {
+                    "name": "MV",
+                    "singers": [{"name": "Y", "picurl": "http://p/1.jpg"}],
+                    "cover_pic": "http://p/c.jpg",
+                    "duration": 100,
+                    "pubdate": 0,
+                }
+            }
+        },
+        "mvUrl": {
+            "data": {
+                "vid1": {
+                    "mp4": [{"code": 0, "fileSize": 1, "freeflow_url": ["http://v/1.mp4"]}]
+                }
+            }
+        },
+    }
+
+    def _stub(self, payload_map):
+        obj = _parser()
+        obj.uin = "0"
+        obj.headers = {}
+        obj.create_author = lambda name, avatar_url=None, **kw: SimpleNamespace(name=name)
+        obj.create_audio_content = lambda url, **kw: SimpleNamespace(url=url)
+        obj.create_video_content = lambda url, **kw: SimpleNamespace(url=url)
+
+        async def fake_post(payload):
+            return payload_map
+
+        obj._post = fake_post
+        return obj
+
+    def test_song_uses_send_group_without_card(self):
+        import asyncio
+
+        obj = self._stub(self.SONG)
+        result = asyncio.run(obj._parse_song("mid1"))
+        self.assertEqual(result.contents, [])
+        self.assertEqual(len(result.send_groups), 1)
+        group = result.send_groups[0]
+        self.assertFalse(group.render_card)
+        self.assertEqual(len(group.contents), 1)
+
+    def test_mv_keeps_default_flow(self):
+        import asyncio
+
+        obj = self._stub(self.MV)
+        result = asyncio.run(obj._parse_mv("vid1"))
+        self.assertEqual(result.send_groups, [])
+        self.assertEqual(len(result.contents), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

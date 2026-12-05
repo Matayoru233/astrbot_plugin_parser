@@ -179,6 +179,7 @@ class ParserItem(ConfigNode):
     snowluma_access_token: str | None
     snowluma_credential_cache_seconds: int | None
     enable_translate: bool | None
+    quality: str | None
 
     @property
     def name(self) -> str:
@@ -195,6 +196,7 @@ class ParserConfig(ConfigNodeContainer):
     metube: ParserItem
     ncm: ParserItem
     nga: ParserItem
+    qqmusic: ParserItem
     tiktok: ParserItem
     twitter: ParserItem
     weibo: ParserItem
