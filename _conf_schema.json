@@ -594,6 +594,43 @@
                     }
                 }
             },
+            "qqmusic": {
+                "name": "QQ音乐解析器",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "选填。填入已登录账号（最好是绿钻）的 Cookie 才能解析会员曲与无损音质。只填 Cookie 串，形如 uin=xxx; qm_keyst=xxx; ...，不要填整段请求头。Cookie 会过期，失效后需重新获取。",
+                        "type": "text",
+                        "default": ""
+                    },
+                    "quality": {
+                        "description": "音质偏好",
+                        "hint": "拿不到所选音质时自动降级（无损 → 高品质 → 标准）",
+                        "type": "string",
+                        "options": [
+                            "128",
+                            "320",
+                            "flac"
+                        ],
+                        "labels": [
+                            "标准 128k",
+                            "高品质 320k",
+                            "无损 FLAC"
+                        ],
+                        "default": "320"
+                    }
+                }
+            },
             "nga": {
                 "name": "NGA解析器",
                 "items": {
