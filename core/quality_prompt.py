@@ -1,0 +1,148 @@
+"""解析前询问音质：待选状态与回复匹配。
+
+用户发来歌曲链接后，插件先问一句「要哪个音质」，把这次解析挂起；
+在超时时间内收到**同一个会话、同一个发送者**的回复，就按选择重新解析并发送。
+超时未选则按配置里的默认音质发送，不影响其他人并发使用。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable
+
+from astrbot.api import logger
+
+from .data import ParseResult
+
+_ALIASES: dict[str, str] = {
+    "标准": "128",
+    "128": "128",
+    "128k": "128",
+    "较高": "192",
+    "192": "192",
+    "192k": "192",
+    "高品质": "320",
+    "320": "320",
+    "320k": "320",
+    "无损": "flac",
+    "flac": "flac",
+    "sq": "flac",
+    "母带": "hires",
+    "hires": "hires",
+    "hi-res": "hires",
+}
+"""关键词 -> 音质 key；只用于识别短回复。"""
+
+_PUNCT_RE = re.compile(r"[\s，。,.!！?？:：、\"'“”‘’()（）]+")
+
+
+def clean_reply(text: str) -> str:
+    return _PUNCT_RE.sub("", text or "").lower()
+
+
+def match_quality(text: str, options: list[tuple[str, str]]) -> str | None:
+    """把用户回复解析成音质 key；认不出返回 None。
+
+    只接受「数字序号」或「音质关键词」这类短回复，避免把普通聊天误判成选择。
+    """
+    cleaned = clean_reply(text)
+    if not cleaned:
+        return None
+    keys = {key for key, _ in options}
+
+    # 纯数字按展示顺序取第 n 项
+    if cleaned.isdigit() and len(cleaned) <= 2:
+        index = int(cleaned)
+        if 1 <= index <= len(options):
+            return options[index - 1][0]
+
+    if len(cleaned) > 8:
+        return None
+    if cleaned in _ALIASES and _ALIASES[cleaned] in keys:
+        return _ALIASES[cleaned]
+    for key, label in options:
+        if cleaned == clean_reply(label):
+            return key
+    return None
+
+
+@dataclass
+class QualityChoice:
+    """一次待选音质的上下文。"""
+
+    umo: str
+    sender_id: str
+    title: str
+    options: list[tuple[str, str]]
+    default: str
+    rebuild: Callable[[str], Awaitable[ParseResult]]
+    event: Any
+    send: Callable[[Any, ParseResult], Awaitable[Any]]
+    task: asyncio.Task | None = None
+
+
+class QualityPromptManager:
+    """按 (会话, 发送者) 保存待选音质，超时自动按默认音质发送。"""
+
+    def __init__(self, timeout: float = 30.0):
+        self.timeout = timeout
+        self._pending: dict[tuple[str, str], QualityChoice] = {}
+
+    @staticmethod
+    def key(umo: str, sender_id: str) -> tuple[str, str]:
+        return umo, str(sender_id)
+
+    def get(self, umo: str, sender_id: str) -> QualityChoice | None:
+        return self._pending.get(self.key(umo, sender_id))
+
+    def register(self, choice: QualityChoice) -> QualityChoice:
+        key = self.key(choice.umo, choice.sender_id)
+        old = self._pending.pop(key, None)
+        if old and old.task:
+            old.task.cancel()
+        self._pending[key] = choice
+        choice.task = asyncio.create_task(self._expire(key, choice))
+        return choice
+
+    def cancel(self, umo: str, sender_id: str) -> QualityChoice | None:
+        key = self.key(umo, sender_id)
+        old = self._pending.pop(key, None)
+        if old and old.task:
+            old.task.cancel()
+        return old
+
+    def cancel_all(self) -> None:
+        for choice in list(self._pending.values()):
+            if choice.task:
+                choice.task.cancel()
+        self._pending.clear()
+
+    async def choose(
+        self, umo: str, sender_id: str, quality: str
+    ) -> ParseResult | None:
+        """取出待选并按指定音质重建结果。"""
+        key = self.key(umo, sender_id)
+        choice = self._pending.pop(key, None)
+        if not choice:
+            return None
+        if choice.task:
+            choice.task.cancel()
+        return await choice.rebuild(quality)
+
+    async def _expire(self, key: tuple[str, str], choice: QualityChoice) -> None:
+        try:
+            await asyncio.sleep(self.timeout)
+        except asyncio.CancelledError:
+            return
+        if self._pending.get(key) is not choice:
+            return
+        self._pending.pop(key, None)
+        try:
+            result = await choice.rebuild(choice.default)
+            await choice.send(choice.event, result)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 超时兜底不能再抛
+            logger.warning(f"[音质选择] 超时按默认音质发送失败: {exc}")

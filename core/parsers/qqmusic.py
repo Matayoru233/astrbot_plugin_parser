@@ -35,6 +35,8 @@ class QQMusicParser(BaseParser):
         "128": ("M500", "mp3", "标准 128k"),
         "320": ("M800", "mp3", "高品质 320k"),
         "flac": ("F000", "flac", "无损 FLAC"),
+        # 母带（Hi-Res）：实测约 6Mbps，单曲 140MB 以上，很吃流量与上传时间
+        "hires": ("AI00", "flac", "母带 Hi-Res"),
     }
     """音质 -> (文件名前缀, 后缀, 展示名)"""
 
@@ -135,12 +137,18 @@ class QQMusicParser(BaseParser):
     # ---------------- 单曲 ----------------
 
     async def _parse_song(
-        self, songmid: str | None = None, songid: str | None = None
+        self,
+        songmid: str | None = None,
+        songid: str | None = None,
+        quality: str | None = None,
+        dry_run: bool | None = None,
     ):
         # 短链与二维码跳转常只带数字 songid，先用它查回 songmid
         if not songmid:
             songmid = await self._songmid_from_id(songid)
-        keys, filenames = self._audio_candidates(songmid)
+        if dry_run is None:
+            dry_run = self._should_ask()
+        keys, filenames = self._audio_candidates(songmid, quality)
         data = await self._post(
             {
                 "comm": self._comm(),
@@ -206,6 +214,10 @@ class QQMusicParser(BaseParser):
                 contents=[],
                 url=page_url,
             )
+
+        if dry_run:
+            # 只问到歌名就返回：真正的下载等用户选完音质再开始
+            return self._quality_prompt_result(title, author, page_url, songmid, songid)
 
         audio = self.create_audio_content(
             audio_url,
@@ -290,6 +302,44 @@ class QQMusicParser(BaseParser):
 
     # ---------------- 内部工具 ----------------
 
+    def _should_ask(self) -> bool:
+        """配置项缺省时按开启处理；旧配置里没有 ask_quality 也走询问。"""
+        return getattr(self.mycfg, "ask_quality", True) is not False
+
+    def _quality_prompt_result(
+        self,
+        title: str,
+        author: Any,
+        page_url: str,
+        songmid: str,
+        songid: str | None,
+    ):
+        """返回一个「等待用户选音质」的结果，由主流程发提示并挂起。"""
+        options = [
+            (key, self._QUALITY_PREFIX[key][2])
+            for key in ("128", "320", "flac", "hires")
+        ]
+        default = (self.mycfg.quality or "320").lower()
+        if default not in {key for key, _ in options}:
+            default = "320"
+        return self.result(
+            title=title,
+            author=author,
+            contents=[],
+            url=page_url,
+            extra={
+                "quality_prompt": {
+                    "title": title,
+                    "options": options,
+                    "default": default,
+                    # dry_run=False：选完音质必须真正下载，不能再走询问分支
+                    "rebuild": lambda q: self._parse_song(
+                        songmid, songid, quality=q, dry_run=False
+                    ),
+                }
+            },
+        )
+
     async def _songmid_from_id(self, songid: str | None) -> str:
         """用数字 songid 查回 songmid。
 
@@ -370,10 +420,13 @@ class QQMusicParser(BaseParser):
                 raise ClientError(f"[QQ音乐] 接口请求失败 HTTP {resp.status}")
             return await resp.json(content_type=None)
 
-    def _audio_candidates(self, songmid: str) -> tuple[list[str], list[str]]:
-        """按配置的音质生成候选，逐级降级（无损拿不到就退高品质，再退标准）。"""
-        preferred = (self.mycfg.quality or "320").lower()
+    def _audio_candidates(
+        self, songmid: str, quality: str | None = None
+    ) -> tuple[list[str], list[str]]:
+        """按音质生成候选，逐级降级（无损拿不到就退高品质，再退标准）。"""
+        preferred = (quality or self.mycfg.quality or "320").lower()
         order = {
+            "hires": ["hires", "flac", "320", "128"],
             "flac": ["flac", "320", "128"],
             "320": ["320", "128"],
             "128": ["128"],

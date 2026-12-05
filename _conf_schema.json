@@ -93,6 +93,17 @@
         "type": "bool",
         "default": true
     },
+    "quality_prompt_timeout": {
+        "description": "音质选择等待秒数",
+        "hint": "询问音质时等待用户回复的时间，超时按默认音质发送",
+        "type": "int",
+        "slider": {
+            "min": 10,
+            "max": 120,
+            "step": 5
+        },
+        "default": 30
+    },
     "download_timeout": {
         "description": "下载请求超时秒数",
         "hint": "下载视频、音频等较大文件时的请求超时时间，单位秒。 建议设置大一点，视频、音频较大时下载耗时较长",
@@ -591,6 +602,30 @@
                         "hint": "选填",
                         "type": "text",
                         "default": ""
+                    },
+                    "quality": {
+                        "description": "音质偏好",
+                        "hint": "拿不到所选音质时自动降级（无损 → 高品质 → 标准）。无损单曲约 45MB，发送较慢",
+                        "type": "string",
+                        "options": [
+                            "128",
+                            "192",
+                            "320",
+                            "flac"
+                        ],
+                        "labels": [
+                            "标准 128k",
+                            "较高 192k",
+                            "高品质 320k",
+                            "无损 FLAC"
+                        ],
+                        "default": "320"
+                    },
+                    "ask_quality": {
+                        "description": "解析前询问音质",
+                        "hint": "开启后先回复音质选项；等待秒数与默认音质见通用设置与音质偏好",
+                        "type": "bool",
+                        "default": true
                     }
                 }
             },
@@ -615,19 +650,27 @@
                     },
                     "quality": {
                         "description": "音质偏好",
-                        "hint": "拿不到所选音质时自动降级（无损 → 高品质 → 标准）",
+                        "hint": "拿不到所选音质时自动降级。母带实测约 6Mbps、单曲 140MB 以上，发送很慢",
                         "type": "string",
                         "options": [
                             "128",
                             "320",
-                            "flac"
+                            "flac",
+                            "hires"
                         ],
                         "labels": [
                             "标准 128k",
                             "高品质 320k",
-                            "无损 FLAC"
+                            "无损 FLAC",
+                            "母带 Hi-Res（单曲 140MB+）"
                         ],
                         "default": "320"
+                    },
+                    "ask_quality": {
+                        "description": "解析前询问音质",
+                        "hint": "开启后先回复音质选项；等待秒数与默认音质见通用设置与音质偏好",
+                        "type": "bool",
+                        "default": true
                     }
                 }
             },
