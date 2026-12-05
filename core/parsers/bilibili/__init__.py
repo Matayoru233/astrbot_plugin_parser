@@ -196,6 +196,15 @@ class BilibiliParser(BaseParser):
         url = f"https://{searched.group(0)}"
         return await self.parse_with_redirect(url)
 
+    @handle("mall.bilibili.com", r"mall\.bilibili\.com/[A-Za-z\d\._?%&+\-=/#]*")
+    async def _parse_mall(self, searched: Match[str]):
+        """会员购商品页：不是视频。
+
+        群友分享的 b23 短链有时会跳到会员购（mall）商品页，
+        原来会落到通用分支抛「无法匹配 <长链接>」，既难看又让人以为插件坏了。
+        """
+        raise ParseException("这是 B 站会员购商品页，不是视频，暂不支持解析")
+
     @handle("BV", r"^(?P<bvid>BV[0-9a-zA-Z]{10})(?:\s)?(?P<page_num>\d{1,3})?$")
     @handle(
         "/BV",
