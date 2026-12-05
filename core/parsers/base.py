@@ -189,6 +189,20 @@ class BaseParser:
             return f"（本条{noun}没有文字，仅含视频）"
         return f"（本条{noun}没有文字）"
 
+    def card_text_or_placeholder(
+        self, text: str | None, contents: list[Any], noun: str = "动态"
+    ) -> str:
+        """卡片正文：优先用原文，没有正文但有媒体才补占位。
+
+        contents 为空时返回空串，让 ParseResult.is_empty 照常拦下
+        「既没正文也没媒体」的异常结果，不要伪造出一张空卡片。
+        """
+        if text:
+            return text
+        if not contents:
+            return ""
+        return self.media_placeholder(contents, noun)
+
     async def get_redirect_url(
         self,
         url: str,

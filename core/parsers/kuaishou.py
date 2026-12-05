@@ -86,7 +86,7 @@ class KuaiShouParser(BaseParser):
 
         # 文案走卡片总览，媒体（视频或图片）单独成组。
         # 视频作品同样发卡片，与其它平台保持一致。
-        card_text = photo.caption or self.media_placeholder(contents, "作品")
+        card_text = self.card_text_or_placeholder(photo.caption, contents, "作品")
         send_groups: list[SendGroup] = []
         if card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))

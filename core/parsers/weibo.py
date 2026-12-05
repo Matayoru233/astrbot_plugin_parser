@@ -218,7 +218,7 @@ class WeiBoParser(BaseParser):
         timestamp = data.get("real_date")
 
         # 视频微博：正文卡片总览 + 视频单独发送
-        card_text = text or self.media_placeholder(contents, "微博")
+        card_text = self.card_text_or_placeholder(text, contents, "微博")
         send_groups: list[SendGroup] = []
         if card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))
@@ -300,7 +300,7 @@ class WeiBoParser(BaseParser):
         # 单图/单视频直接发原文件，多图由 sender 自动合并转发。
         card_text = data.text_content or data.title
         if not card_text:
-            card_text = self.media_placeholder(contents, "微博")
+            card_text = self.card_text_or_placeholder(None, contents, "微博")
         send_groups: list[SendGroup] = []
         if card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))

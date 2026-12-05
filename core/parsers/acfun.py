@@ -98,7 +98,7 @@ class AcfunParser(BaseParser):
             else []
         )
 
-        card_text = text or self.media_placeholder(contents, "动态")
+        card_text = self.card_text_or_placeholder(text, contents, "动态")
         send_groups = []
         if card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))

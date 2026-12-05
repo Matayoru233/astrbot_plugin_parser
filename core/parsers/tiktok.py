@@ -50,8 +50,8 @@ class TikTokParser(BaseParser):
                                 )
                                 contents.append(ImageContent(img_task))
 
-                            card_text = title or self.media_placeholder(
-                                contents, "视频"
+                            card_text = self.card_text_or_placeholder(
+                                title, contents, "视频"
                             )
                             return self.result(
                                 title=card_text,
@@ -112,8 +112,8 @@ class TikTokParser(BaseParser):
             # TikTok 的图片 CDN 对非浏览器请求一律 403（头像/封面都拿不到），
             # 因此这里不传头像，卡片会以无头像形式渲染。
             author = Author(name=video_info.channel or "TikTok")
-            card_text = video_info.title or self.media_placeholder(
-                [video_content], "视频"
+            card_text = self.card_text_or_placeholder(
+                video_info.title, [video_content], "视频"
             )
             return self.result(
                 title=card_text,

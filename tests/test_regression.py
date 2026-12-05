@@ -268,8 +268,16 @@ class TestMediaPlaceholder(unittest.TestCase):
             self._call(images=2, videos=1), "（本条动态没有文字，共 2 张图片、1 个视频）"
         )
 
-    def test_no_media(self):
+    def test_no_media_returns_placeholder(self):
         self.assertEqual(self._call(), "（本条动态没有文字）")
+
+    def test_card_text_skips_placeholder_when_empty(self):
+        """既没正文也没媒体时返回空串，交给 is_empty 走失败提示。"""
+        from core.parsers.base import BaseParser
+
+        parser = object.__new__(BaseParser)
+        self.assertEqual(parser.card_text_or_placeholder(None, [], "作品"), "")
+        self.assertEqual(parser.card_text_or_placeholder("", [], "作品"), "")
 
 
 class TestNoTextCardCoverage(unittest.TestCase):
@@ -291,11 +299,58 @@ class TestNoTextCardCoverage(unittest.TestCase):
 
     def test_platforms_use_placeholder(self):
         root = Path(__file__).resolve().parent.parent / "core" / "parsers"
-        missing = [
-            name for name in self.FILES
-            if "media_placeholder" not in (root / name).read_text(encoding="utf-8")
-        ]
+        missing = []
+        for name in self.FILES:
+            content = (root / name).read_text(encoding="utf-8")
+            if "card_text_or_placeholder" not in content:
+                missing.append(name)
         self.assertEqual(missing, [])
+
+
+class TestQualityReplyFlow(unittest.TestCase):
+    """选音质期间说别的话，不能把待选任务和超时兜底一起取消。"""
+
+    def _manager_with_pending(self):
+        from core.quality_prompt import QualityChoice, QualityPromptManager
+
+        async def rebuild(quality):
+            return SimpleNamespace(quality=quality)
+
+        async def send(event, result):
+            return None
+
+        manager = QualityPromptManager(timeout=5)
+        manager.register(
+            QualityChoice(
+                umo="g1",
+                sender_id="u1",
+                title="t",
+                options=[("128", "标准 128k"), ("320", "高品质 320k")],
+                default="128",
+                rebuild=rebuild,
+                event=None,
+                send=send,
+            )
+        )
+        return manager
+
+    def test_unrelated_message_keeps_pending(self):
+        async def run():
+            manager = self._manager_with_pending()
+            assert manager.match_reply("g1", "u1", "这首超好听") is None
+            assert manager.get("g1", "u1") is not None
+            manager.cancel_all()
+
+        asyncio.run(run())
+
+    def test_number_still_matches(self):
+        async def run():
+            manager = self._manager_with_pending()
+            quality = manager.match_reply("g1", "u1", "2")
+            manager.cancel_all()
+            return quality
+
+        self.assertEqual(asyncio.run(run()), "320")
 
 
 class TestTwitterNoTextCard(unittest.TestCase):
