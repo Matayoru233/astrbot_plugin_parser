@@ -24,7 +24,7 @@ from .core.exception import ParseException
 from .core.parsers import BaseParser, BilibiliParser
 from .core.render import Renderer
 from .core.sender import MessageSender
-from .core.utils import extract_json_url
+from .core.utils import extract_json_url, redact_url_params
 
 
 class ParserPlugin(Star):
@@ -304,7 +304,8 @@ class ParserPlugin(Star):
             logger.info(f"失败提示开关已关闭，跳过发送: {message}")
             return
         try:
-            await event.send(event.chain_result([Plain(message)]))
+            # 提示里若回显了 URL，去掉查询串（xsec_token 等分享凭证不应进群）
+            await event.send(event.chain_result([Plain(redact_url_params(message))]))
         except Exception as exc:
             logger.warning(f"发送解析失败提示失败: {exc}")
 
