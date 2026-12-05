@@ -98,8 +98,9 @@ class AcfunParser(BaseParser):
             else []
         )
 
+        card_text = text or self.media_placeholder(contents, "动态")
         send_groups = []
-        if text:
+        if card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))
         if contents:
             send_groups.append(SendGroup(contents=list(contents)))
@@ -107,7 +108,7 @@ class AcfunParser(BaseParser):
         return self.result(
             # 动态没有独立标题，不显示标题行（卡片直接以正文开始）
             title=None,
-            text=text or None,
+            text=card_text,
             author=author,
             timestamp=timestamp,
             contents=contents,
