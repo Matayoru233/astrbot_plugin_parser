@@ -146,7 +146,7 @@ class XHSParser(BaseParser):
         # 正文卡片总览 + 媒体（图片/视频）：多内容时由 sender 自动合并转发
         card_text = self._clean_topic_marks(note_detail.desc)
         if not (note_detail.title or card_text):
-            card_text = self.media_placeholder(contents, "笔记")
+            card_text = self.card_text_or_placeholder(None, contents, "笔记")
         send_groups: list[SendGroup] = []
         if note_detail.title or card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))
@@ -233,7 +233,7 @@ class XHSParser(BaseParser):
         # 正文卡片总览 + 媒体（图片/视频）：多内容时由 sender 自动合并转发
         card_text = self._clean_topic_marks(note_data.desc)
         if not (note_data.title or card_text):
-            card_text = self.media_placeholder(contents, "笔记")
+            card_text = self.card_text_or_placeholder(None, contents, "笔记")
         send_groups: list[SendGroup] = []
         if note_data.title or card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))

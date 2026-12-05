@@ -106,6 +106,13 @@ class QualityPromptManager:
         choice.task = asyncio.create_task(self._expire(key, choice))
         return choice
 
+    def match_reply(self, umo: str, sender_id: str, text: str) -> str | None:
+        """判断这条回复是不是音质选择；不是则返回 None，且不动待选状态。"""
+        choice = self.get(umo, sender_id)
+        if not choice:
+            return None
+        return match_quality(text, choice.options)
+
     def cancel(self, umo: str, sender_id: str) -> QualityChoice | None:
         key = self.key(umo, sender_id)
         old = self._pending.pop(key, None)

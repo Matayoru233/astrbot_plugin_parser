@@ -25,7 +25,6 @@ from .core.parsers import BaseParser, BilibiliParser
 from .core.quality_prompt import (
     QualityChoice,
     QualityPromptManager,
-    match_quality,
 )
 from .core.render import Renderer
 from .core.sender import MessageSender
@@ -74,6 +73,8 @@ class ParserPlugin(Star):
         unique_parsers = set(self.parser_map.values())
         for parser in unique_parsers:
             await parser.close_session()
+        # 取消所有待选音质任务，避免重载后旧任务还去发消息
+        self.quality_prompts.cancel_all()
         # 关缓存清理器
         await self.cleaner.stop()
 
@@ -358,13 +359,14 @@ class ParserPlugin(Star):
     ) -> bool:
         """处理音质选择回复；返回 True 表示这条消息已被消费。"""
         sender_id = str(event.get_sender_id())
-        choice = self.quality_prompts.get(umo, sender_id)
-        if not choice:
+        if not self.quality_prompts.get(umo, sender_id):
             return False
-        quality = match_quality(event.message_str, choice.options)
+        quality = self.quality_prompts.match_reply(
+            umo, sender_id, event.message_str
+        )
         if not quality:
-            # 不是选择：作废待选，继续按普通消息处理（可能又发了新链接）
-            self.quality_prompts.cancel(umo, sender_id)
+            # 不是选择：放行普通消息，保留待选状态与超时兜底。
+            # 只有发起人再发歌曲链接、触发 register() 时才顶掉旧任务。
             return False
         try:
             result = await self.quality_prompts.choose(umo, sender_id, quality)

@@ -289,7 +289,7 @@ class NCMParser(BaseParser):
         title = song.get("name") or "网易云笔记"
 
         # 文案走卡片、图片单独成组（多图自动合并转发）
-        card_text = text or self.media_placeholder(contents, "笔记")
+        card_text = self.card_text_or_placeholder(text, contents, "笔记")
         send_groups: list[SendGroup] = []
         if card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))

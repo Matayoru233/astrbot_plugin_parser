@@ -1299,7 +1299,7 @@ class QZoneParser(BaseParser):
         )
         # 卡片单独成组，媒体另一组（与其它平台一致）。
         # 纯文字说说没有媒体，但只要正文非空也必须发卡片，否则只剩裸文字。
-        card_text = post.text or self.media_placeholder(contents, "说说")
+        card_text = self.card_text_or_placeholder(post.text, contents, "说说")
         send_groups: list[SendGroup] = []
         if card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))

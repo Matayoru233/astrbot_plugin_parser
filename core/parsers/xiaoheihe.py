@@ -220,7 +220,9 @@ class XiaoheiheParser(BaseParser):
 
         card_text = title or body_text
         if not card_text:
-            card_text = body_text = self.media_placeholder(contents, "帖子")
+            card_text = body_text = self.card_text_or_placeholder(
+                None, contents, "帖子"
+            )
         send_groups: list[SendGroup] = []
         if card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))

@@ -524,7 +524,7 @@ class TwitterParser(BaseParser):
         if not text:
             # 纯媒体推文（只发图的账号很常见）：没有正文也得出卡片，
             # 否则群里只看到几张图，不知道来源和作者
-            text = self.media_placeholder(media_contents, "推文")
+            text = self.card_text_or_placeholder("", media_contents, "推文")
 
         author_name = data.get("user_name")
         screen_name = data.get("user_screen_name")
