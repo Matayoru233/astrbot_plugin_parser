@@ -15,6 +15,8 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from core.utils import redact_url_params  # noqa: E402
+
 
 def _extract_tweet_id(url: str) -> str | None:
     """直接测真实实现，避免测试里复制一份正则在旁边自娱自乐。"""
@@ -186,6 +188,37 @@ class TestSchemaParserItemAlignment(unittest.TestCase):
 
         missing = all_item_keys - declared
         self.assertEqual(missing, set(), f"schema 有字段未在 ParserItem 声明: {missing}")
+
+
+class TestRedactUrlParams(unittest.TestCase):
+    """失败提示里回显 URL 时要抹掉查询串，避免 xsec_token 等分享凭证进群。"""
+
+    def test_query_is_stripped(self):
+        text = (
+            "解析失败 [xhslink.com]: 无法匹配 "
+            "https://www.xiaohongshu.com/user/profile/69c4?xsec_token=SECRET&xhsshare=QQ"
+        )
+        self.assertEqual(
+            redact_url_params(text),
+            "解析失败 [xhslink.com]: 无法匹配 "
+            "https://www.xiaohongshu.com/user/profile/69c4",
+        )
+
+    def test_chinese_punctuation_kept(self):
+        """查询串只吃掉 ASCII 部分，紧跟的中文标点要留下。"""
+        text = "无法匹配 https://www.xiaohongshu.com/explore/abc?x=1，请稍后再试"
+        self.assertEqual(
+            redact_url_params(text),
+            "无法匹配 https://www.xiaohongshu.com/explore/abc，请稍后再试",
+        )
+
+    def test_url_without_query_untouched(self):
+        text = "解析失败：https://y.qq.com/n/ryqq/songDetail/abc"
+        self.assertEqual(redact_url_params(text), text)
+
+    def test_multiple_urls(self):
+        text = "a https://x.com/1?t=1 b https://y.com/2?t=2"
+        self.assertEqual(redact_url_params(text), "a https://x.com/1 b https://y.com/2")
 
 
 if __name__ == "__main__":
