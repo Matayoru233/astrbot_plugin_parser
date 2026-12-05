@@ -178,11 +178,13 @@ class ParserPlugin(Star):
             return
 
         # 卡片解析：扫描整条消息链，兼容 @ + JSON 卡片等组合消息。
+        card_data: dict | None = None
         for seg in chain:
             if not isinstance(seg, Json):
                 continue
             parsed_url = extract_json_url(seg.data)
             logger.debug(f"解析Json组件: {parsed_url}")
+            card_data = seg.data
             if parsed_url:
                 text = parsed_url
                 break
@@ -202,6 +204,8 @@ class ParserPlugin(Star):
                     text = reply_text
 
         if not text:
+            if card_data is not None:
+                logger.debug(f"[卡片诊断] 未能从卡片中提取到链接，原始内容: {card_data}")
             return
 
         # 核心匹配逻辑 ：关键词 + 正则双重判定，汇集了所有解析器的正则对。
@@ -214,6 +218,8 @@ class ParserPlugin(Star):
                 keyword, searched = kw, m
                 break
         if searched is None:
+            if card_data is not None:
+                logger.debug(f"[卡片诊断] 卡片链接未被任何解析器认领: {text}")
             return
         logger.debug(f"匹配结果: {keyword}, {searched}")
 

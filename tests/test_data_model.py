@@ -14,6 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from core.utils import extract_json_url  # noqa: E402
+
 from core.data import (  # noqa: E402
     Author,
     ParseResult,
@@ -73,6 +75,55 @@ class TestResourceId(unittest.TestCase):
     def test_cached(self):
         result = make(url="https://example.com/1")
         self.assertEqual(result.get_resource_id(), result.get_resource_id())
+
+
+class TestExtractCardUrl(unittest.TestCase):
+    """QQ 卡片取链接：优先命中已知字段，兜底时不能把封面/头像当成内容链接。"""
+
+    def test_music_card_uses_music_url(self):
+        card = {
+            "app": "com.tencent.music.lua",
+            "meta": {
+                "music": {
+                    "preview": "http://thirdqq.qlogo.cn/g?b=sdk&uin=1&s=140",
+                    "musicUrl": "https://c6.y.qq.com/base/fcgi-bin/u?__=abc123",
+                }
+            },
+        }
+        self.assertEqual(
+            extract_json_url(card), "https://c6.y.qq.com/base/fcgi-bin/u?__=abc123"
+        )
+
+    def test_fallback_scan_finds_mobile_page(self):
+        card = {
+            "meta": {
+                "news": {
+                    "preview": "https://a.com/cover.jpg",
+                    "jumpUrl": "https://i2.y.qq.com/n3/other/pages/playsong/index.html?songmid=004DEfKg0ATnBG",
+                }
+            }
+        }
+        self.assertIn("songmid=004DEfKg0ATnBG", extract_json_url(card))
+
+    def test_image_does_not_beat_real_link(self):
+        card = {
+            "meta": {
+                "other": {
+                    "img": "https://picsum.photos/200.jpg",
+                    "link": "https://c6.y.qq.com/base/fcgi-bin/u?__=xyz",
+                }
+            }
+        }
+        self.assertEqual(
+            extract_json_url(card), "https://c6.y.qq.com/base/fcgi-bin/u?__=xyz"
+        )
+
+    def test_only_image_still_returned(self):
+        card = {"meta": {"x": {"img": "https://picsum.photos/200.jpg"}}}
+        self.assertEqual(extract_json_url(card), "https://picsum.photos/200.jpg")
+
+    def test_no_url_returns_none(self):
+        self.assertIsNone(extract_json_url({"meta": {"x": {"text": "无链接"}}}))
 
 
 if __name__ == "__main__":
