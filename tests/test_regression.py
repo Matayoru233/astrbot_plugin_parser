@@ -242,6 +242,119 @@ class TestNcmQuality(unittest.TestCase):
         self.assertEqual(self._parser("xxx")._quality_chain(), ["320", "128"])
 
 
+class TestMediaPlaceholder(unittest.TestCase):
+    """无文案时给卡片的占位说明。"""
+
+    @staticmethod
+    def _call(images=0, videos=0, noun="动态"):
+        from core.parsers.base import BaseParser
+
+        contents = [SimpleNamespace() for _ in range(images)]
+        # 用真实类型判断，桩对象无法通过 isinstance
+        from core.data import ImageContent, VideoContent
+
+        contents = [object.__new__(ImageContent) for _ in range(images)]
+        contents += [object.__new__(VideoContent) for _ in range(videos)]
+        return BaseParser.media_placeholder(contents, noun)
+
+    def test_images_only(self):
+        self.assertEqual(self._call(images=3), "（本条动态没有文字，共 3 张图片）")
+
+    def test_video_only(self):
+        self.assertEqual(self._call(videos=1), "（本条动态没有文字，仅含视频）")
+
+    def test_mixed(self):
+        self.assertEqual(
+            self._call(images=2, videos=1), "（本条动态没有文字，共 2 张图片、1 个视频）"
+        )
+
+    def test_no_media(self):
+        self.assertEqual(self._call(), "（本条动态没有文字）")
+
+
+class TestNoTextCardCoverage(unittest.TestCase):
+    """容易漏改的平台：确保「无正文也出卡」仍走统一占位。"""
+
+    FILES = [
+        "douyin/__init__.py",
+        "kuaishou.py",
+        "xhs.py",
+        "weibo.py",
+        "shipinhao.py",
+        "xiaoheihe.py",
+        "qzone.py",
+        "acfun.py",
+        "tiktok.py",
+        "ncm.py",
+        "twitter.py",
+    ]
+
+    def test_platforms_use_placeholder(self):
+        root = Path(__file__).resolve().parent.parent / "core" / "parsers"
+        missing = [
+            name for name in self.FILES
+            if "media_placeholder" not in (root / name).read_text(encoding="utf-8")
+        ]
+        self.assertEqual(missing, [])
+
+
+class TestTwitterNoTextCard(unittest.TestCase):
+    """纯图片推文没有正文，也要出卡片，不能只剩几张图。"""
+
+    def _parser(self):
+        from typing import Any
+
+        from core.parsers.twitter import TwitterParser
+
+        obj = object.__new__(TwitterParser)
+        obj.media_headers = {}
+        from core.data import ImageContent, VideoContent
+
+        obj.create_author = lambda *a, **k: SimpleNamespace(name="作者")
+        obj.create_image_contents = lambda urls, **k: [
+            object.__new__(ImageContent) for _ in urls
+        ]
+        obj.create_video_content = lambda *a, **k: object.__new__(VideoContent)
+
+        async def no_translate(text):
+            return None
+
+        obj._translate = no_translate
+        return obj
+
+    def test_image_only_tweet_gets_card(self):
+        obj = self._parser()
+        data = {
+            "text": "",
+            "media_extended": [
+                {"type": "image", "url": "https://p/1.jpg"},
+                {"type": "image", "url": "https://p/2.jpg"},
+            ],
+            "user_name": "作者",
+            "user_screen_name": "a",
+            "date_epoch": 0,
+            "user_profile_image_url": "",
+        }
+        result = asyncio.run(obj._build_from_vx(data, "https://x.com/a/status/1"))
+        self.assertTrue(result.send_groups)
+        self.assertTrue(result.send_groups[0].render_card)
+        self.assertIn("2 张图片", result.text)
+        self.assertEqual(len(result.contents), 2)
+
+    def test_video_only_tweet_gets_card(self):
+        obj = self._parser()
+        data = {
+            "text": "",
+            "media_extended": [{"type": "video", "url": "https://p/v.mp4"}],
+            "user_name": "作者",
+            "date_epoch": 0,
+            "user_profile_image_url": "",
+        }
+        result = asyncio.run(obj._build_from_vx(data, "https://x.com/a/status/2"))
+        self.assertTrue(result.send_groups[0].render_card)
+        self.assertIn("仅含视频", result.text)
+
+
 class TestBilibiliRetry(unittest.TestCase):
     """连接被立刻拒绝时重试一次，超时不重试（超时说明链路是通的，只是慢）。"""
 

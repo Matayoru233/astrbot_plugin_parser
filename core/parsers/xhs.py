@@ -144,15 +144,18 @@ class XHSParser(BaseParser):
         author = self.create_author(note_detail.nickname, note_detail.avatar_url)
 
         # 正文卡片总览 + 媒体（图片/视频）：多内容时由 sender 自动合并转发
+        card_text = self._clean_topic_marks(note_detail.desc)
+        if not (note_detail.title or card_text):
+            card_text = self.media_placeholder(contents, "笔记")
         send_groups: list[SendGroup] = []
-        if note_detail.title or note_detail.desc:
+        if note_detail.title or card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))
         if contents:
             send_groups.append(SendGroup(contents=list(contents)))
 
         return self.result(
             title=note_detail.title,
-            text=self._clean_topic_marks(note_detail.desc),
+            text=card_text or None,
             author=author,
             contents=contents,
             send_groups=send_groups,
@@ -228,8 +231,11 @@ class XHSParser(BaseParser):
             contents.extend(self.create_image_contents(img_urls))
 
         # 正文卡片总览 + 媒体（图片/视频）：多内容时由 sender 自动合并转发
+        card_text = self._clean_topic_marks(note_data.desc)
+        if not (note_data.title or card_text):
+            card_text = self.media_placeholder(contents, "笔记")
         send_groups: list[SendGroup] = []
-        if note_data.title or note_data.desc:
+        if note_data.title or card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))
         if contents:
             send_groups.append(SendGroup(contents=list(contents)))
@@ -238,7 +244,7 @@ class XHSParser(BaseParser):
             title=note_data.title,
             author=self.create_author(note_data.user.nickName, note_data.user.avatar),
             contents=contents,
-            text=self._clean_topic_marks(note_data.desc),
+            text=card_text or None,
             send_groups=send_groups,
             timestamp=note_data.time // 1000,
             url=url,

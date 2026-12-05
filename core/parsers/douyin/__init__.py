@@ -272,14 +272,15 @@ class DouyinParser(BaseParser):
 
         # 文案走卡片总览，媒体（视频或图片）单独成组。
         # 视频作品同样发卡片，与 B 站、AcFun 等平台保持一致。
+        card_text = video_data.desc or self.media_placeholder(contents, "作品")
         send_groups: list[SendGroup] = []
-        if video_data.desc:
+        if card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))
         if contents:
             send_groups.append(SendGroup(contents=list(contents)))
 
         return self.result(
-            title=video_data.desc,
+            title=card_text,
             author=author,
             contents=contents,
             send_groups=send_groups,
@@ -396,14 +397,15 @@ class DouyinParser(BaseParser):
 
         # 文案走卡片总览，图片作为独立分组：
         # 单图直接发原图，多图由 sender 自动合并转发。
+        card_text = slides_data.desc or self.media_placeholder(contents, "作品")
         send_groups: list[SendGroup] = []
-        if slides_data.desc:
+        if card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))
         if contents:
             send_groups.append(SendGroup(contents=list(contents)))
 
         return self.result(
-            title=slides_data.desc,
+            title=card_text,
             author=author,
             contents=contents,
             send_groups=send_groups,

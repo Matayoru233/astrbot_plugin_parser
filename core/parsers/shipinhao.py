@@ -202,14 +202,15 @@ class ShipinhaoParser(BaseParser):
         )
 
         # 文案走卡片总览，媒体单独成组
+        card_text = feed_info.get("description") or self.media_placeholder(contents, "视频")
         send_groups: list[SendGroup] = []
-        if feed_info.get("description"):
+        if card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))
         if contents:
             send_groups.append(SendGroup(contents=list(contents)))
 
         return self.result(
-            title=feed_info.get("description") or None,
+            title=card_text,
             author=author,
             contents=contents,
             send_groups=send_groups,

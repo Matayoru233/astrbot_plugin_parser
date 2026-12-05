@@ -172,6 +172,23 @@ class BaseParser:
         """构建解析结果"""
         return ParseResult(platform=cls.platform, **kwargs)
 
+    @staticmethod
+    def media_placeholder(contents: list[Any], noun: str = "动态") -> str:
+        """正文为空但有媒体时，给卡片补一句说明。
+
+        纯图/纯视频的作品（写真号、画师号很常见）没有文案，
+        不给一句话的话卡片只有头像和时间，甚至有的平台直接不出卡。
+        """
+        images = sum(isinstance(item, ImageContent) for item in contents)
+        videos = sum(isinstance(item, VideoContent) for item in contents)
+        if images and videos:
+            return f"（本条{noun}没有文字，共 {images} 张图片、{videos} 个视频）"
+        if images:
+            return f"（本条{noun}没有文字，共 {images} 张图片）"
+        if videos:
+            return f"（本条{noun}没有文字，仅含视频）"
+        return f"（本条{noun}没有文字）"
+
     async def get_redirect_url(
         self,
         url: str,

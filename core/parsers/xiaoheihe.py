@@ -218,8 +218,11 @@ class XiaoheiheParser(BaseParser):
                 if kind == "video":
                     contents.append(self._build_video_content_from_url(value))
 
+        card_text = title or body_text
+        if not card_text:
+            card_text = body_text = self.media_placeholder(contents, "帖子")
         send_groups: list[SendGroup] = []
-        if title or body_text:
+        if card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))
         primary_contents = [
             cont for cont in contents if not isinstance(cont, VideoContent)
