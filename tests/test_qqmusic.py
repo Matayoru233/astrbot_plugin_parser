@@ -12,6 +12,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from core.parsers.base import ParseException  # noqa: E402
 from core.parsers.qqmusic import QQMusicParser  # noqa: E402
 
 
@@ -264,6 +265,54 @@ class TestSongNoCard(unittest.TestCase):
         result = asyncio.run(obj._parse_mv("vid1"))
         self.assertEqual(result.send_groups, [])
         self.assertEqual(len(result.contents), 1)
+
+
+class TestSongidResolve(unittest.TestCase):
+    """短链跳转后常只带数字 songid，要先换成 songmid 才能取 vkey。"""
+
+    def _stub(self, responses):
+        obj = _parser()
+        obj.uin = "0"
+        calls = {"n": 0}
+
+        async def fake_post(payload):
+            calls["n"] += 1
+            return responses[min(calls["n"] - 1, len(responses) - 1)]
+
+        obj._post = fake_post
+        obj.calls = calls
+        return obj
+
+    def test_songid_maps_to_mid(self):
+        import asyncio
+
+        obj = self._stub(
+            [{"songinfo": {"data": {"track_info": {"mid": "003vyyfT1dEdS9"}}}}]
+        )
+        self.assertEqual(asyncio.run(obj._songmid_from_id("740258344")), "003vyyfT1dEdS9")
+
+    def test_songid_not_found_raises(self):
+        import asyncio
+
+        obj = self._stub([{"songinfo": {"data": {}}}])
+        with self.assertRaises(ParseException):
+            asyncio.run(obj._songmid_from_id("740258344"))
+
+    def test_parse_song_by_songid_makes_two_calls(self):
+        import asyncio
+
+        obj = self._stub(
+            [
+                {"songinfo": {"data": {"track_info": {"mid": "003vyyfT1dEdS9"}}}},
+                TestSongNoCard.SONG,
+            ]
+        )
+        obj.headers = {}
+        obj.create_author = lambda name, avatar_url=None, **kw: SimpleNamespace(name=name)
+        obj.create_audio_content = lambda url, **kw: SimpleNamespace(url=url)
+        result = asyncio.run(obj._parse_song(None, "740258344"))
+        self.assertEqual(obj.calls["n"], 2)
+        self.assertEqual(len(result.send_groups), 1)
 
 
 if __name__ == "__main__":

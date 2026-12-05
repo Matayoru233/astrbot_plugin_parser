@@ -100,19 +100,27 @@ class QQMusicParser(BaseParser):
 
     @handle(
         "i2.y.qq.com",
-        r"i2\.y\.qq\.com/[^#]*?(?:songmid=(?P<songmid>[A-Za-z0-9]+)|vid=(?P<vid>[A-Za-z0-9]+))",
+        r"i2\.y\.qq\.com/[^#]*?(?:songmid=(?P<songmid>[A-Za-z0-9]+)|songid=(?P<songid>\d+)|vid=(?P<vid>[A-Za-z0-9]+))",
     )
     async def _parse_mobile_page(self, searched: re.Match[str]):
-        """移动端分享页：playsong/index.html?songmid=... 或 details/mv.html?vid=..."""
+        """移动端分享页：playsong/index.html?songmid=... / ?songid=... 或 mv.html?vid=..."""
         songmid = searched.group("songmid")
-        if songmid:
-            return await self._parse_song(songmid)
+        songid = searched.group("songid")
+        if songmid or songid:
+            return await self._parse_song(songmid, songid)
         return await self._parse_mv(searched.group("vid"))
 
-    @handle("i.y.qq.com", r"i\.y\.qq\.com/[^#]*?songmid=(?P<songmid>[A-Za-z0-9]+)")
+    @handle(
+        "i.y.qq.com",
+        r"i\.y\.qq\.com/[^#]*?(?:songmid=(?P<songmid>[A-Za-z0-9]+)|songid=(?P<songid>\d+))",
+    )
     async def _parse_old_mobile_page(self, searched: re.Match[str]):
-        """旧版移动页：i.y.qq.com/v8/playsong.html?songmid=..."""
-        return await self._parse_song(searched.group("songmid"))
+        """旧版移动页：i.y.qq.com/v8/playsong.html?...
+
+        二维码与短链跳转后常只带数字 songid（如 `songid=740258344`），
+        没有 songmid，需要先用 songid 查回 mid。
+        """
+        return await self._parse_song(searched.group("songmid"), searched.group("songid"))
 
     @handle(
         "y.qq.com/n/ryqq",
@@ -126,7 +134,12 @@ class QQMusicParser(BaseParser):
 
     # ---------------- 单曲 ----------------
 
-    async def _parse_song(self, songmid: str):
+    async def _parse_song(
+        self, songmid: str | None = None, songid: str | None = None
+    ):
+        # 短链与二维码跳转常只带数字 songid，先用它查回 songmid
+        if not songmid:
+            songmid = await self._songmid_from_id(songid)
         keys, filenames = self._audio_candidates(songmid)
         data = await self._post(
             {
@@ -276,6 +289,32 @@ class QQMusicParser(BaseParser):
         )
 
     # ---------------- 内部工具 ----------------
+
+    async def _songmid_from_id(self, songid: str | None) -> str:
+        """用数字 songid 查回 songmid。
+
+        二维码 / 短链跳转后的页面常常只给 `songid=740258344`，
+        而 vkey 接口要的是字母数字的 songmid，这里先换一次。
+        """
+        if not songid:
+            raise ParseException("QQ音乐：链接里没有找到歌曲标识")
+        data = await self._post(
+            {
+                "comm": self._comm(),
+                "songinfo": {
+                    "module": "music.pf_song_detail_svr",
+                    "method": "get_song_detail_yqq",
+                    "param": {"song_mid": "", "song_id": int(songid)},
+                },
+            }
+        )
+        track = (
+            ((data.get("songinfo") or {}).get("data") or {}).get("track_info") or {}
+        )
+        mid = track.get("mid") or ""
+        if not mid:
+            raise ParseException(f"QQ音乐：未找到该歌曲（songid={songid}），可能已下架")
+        return mid
 
     @staticmethod
     def _mv_author(info: dict[str, Any]) -> tuple[str, str | None]:

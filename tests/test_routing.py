@@ -83,6 +83,12 @@ CASES = [
     (QQMusicParser,
      "https://i.y.qq.com/v8/playsong.html?songmid=004DEfKg0ATnBG",
      "i.y.qq.com"),
+    (QQMusicParser,
+     "https://i.y.qq.com/v8/playsong.html?songid=740258344#webchat_redirect",
+     "i.y.qq.com"),
+    (QQMusicParser,
+     "https://i.y.qq.com/v8/playsong.html?ADTAG=erweimashare&channelId=10036163&songid=740258344&songtype=0",
+     "i.y.qq.com"),
     (YouTubeParser, "https://youtu.be/dQw4w9WgXcQ", "youtu"),
     (ZhihuParser, "https://zhuanlan.zhihu.com/p/123456", "zhuanlan.zhihu.com/p/"),
 ]
