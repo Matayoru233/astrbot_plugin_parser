@@ -66,6 +66,16 @@ class XHSParser(BaseParser):
             )
             return await self.parse_discovery(f"{xhs_domain}/discovery/item/{query}")
 
+    # 主页分享卡片：https://www.xiaohongshu.com/user/profile/69c4b6c8...?xhsshare=QQ
+    # 短链跳到主页时也会落到这里（关键词按长度倒序，故优先于 xiaohongshu.com）。
+    # 主页与合集不在支持范围，给出明确提示，避免把带 token 的原始 URL 发给用户。
+    @handle(
+        "xiaohongshu.com/user/profile",
+        r"user/profile/(?P<uid>[0-9a-zA-Z]+)",
+    )
+    async def _parse_profile(self, searched: re.Match[str]):
+        raise ParseException("暂不支持解析小红书个人主页，请分享单篇笔记")
+
     async def parse_explore(self, url: str, xhs_id: str):
         async with self.session.get(url, headers=self.headers) as resp:
             html = await resp.text()
