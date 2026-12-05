@@ -342,20 +342,38 @@ class Renderer:
     DEFAULT_VIDEO_BUTTON_PATH: ClassVar[Path] = RESOURCES_DIR / _BUTTON_FILENAME
 
     # 回退字体链：先插件自带的 Noto Sans（覆盖 ᴖ 等音标扩展字符），
-    # 再退到系统 Arial Unicode（覆盖更杂的符号）
+    # 再退到系统字体（覆盖更杂的符号）。
     SYMBOL_FONT_PATH: ClassVar[Path] = RESOURCES_DIR / "NotoSans-Regular.ttf"
-    FALLBACK_FONT_PATH: ClassVar[Path] = Path("C:/Windows/Fonts/ARIALUNI.TTF")
-    """默认视频按钮路径"""
+    FALLBACK_FONT_PATHS: ClassVar[tuple[Path, ...]] = (
+        Path("C:/Windows/Fonts/ARIALUNI.TTF"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"),
+        Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+    )
+    """系统回退字体候选：Windows / Linux(Docker) / macOS，逐个尝试，都不可用则放弃回退"""
+
+    resources_ready: ClassVar[bool] = False
+    """卡片渲染资源是否就绪；字体缺失时降级为「不渲染卡片」，不影响解析与发送"""
 
     def __init__(self, config: PluginConfig):
         self.cfg = config
 
     @classmethod
     def load_resources(cls):
-        """加载资源"""
-        cls._load_fonts()
-        cls._load_video_button()
+        """加载卡片渲染资源。
+
+        字体与视频按钮缺失时（打包漏带资源、路径不对）直接抛异常会让插件整体
+        初始化失败，这里降级为「不渲染卡片」：解析、下载、发送照常工作。
+        """
+        try:
+            cls._load_fonts()
+            cls._load_video_button()
+        except Exception as exc:
+            cls.resources_ready = False
+            logger.error(f"卡片渲染资源加载失败，将跳过卡片渲染: {exc!r}")
+            return
         cls._load_platform_logos()
+        cls.resources_ready = True
 
     @classmethod
     def _load_fonts(cls):
@@ -391,7 +409,7 @@ class Renderer:
         """
         if size in cls._fallback_fonts:
             return cls._fallback_fonts[size]
-        for path in (cls.SYMBOL_FONT_PATH, cls.FALLBACK_FONT_PATH):
+        for path in (cls.SYMBOL_FONT_PATH, *cls.FALLBACK_FONT_PATHS):
             try:
                 font = ImageFont.truetype(str(path), size)
                 cls._fallback_fonts[size] = font
@@ -927,6 +945,9 @@ class Renderer:
 
     async def render_card(self, result: ParseResult) -> Path | None:
         """渲染卡片并落盘，失败返回 None"""
+        if not self.resources_ready:
+            logger.debug("卡片渲染资源未就绪，跳过卡片")
+            return None
         cache = self.cfg.cache_dir / f"card_{uuid.uuid4().hex}.jpg"
         try:
             img = await self._create_card_image(result)

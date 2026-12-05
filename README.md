@@ -224,6 +224,7 @@ PYTHONPATH=. python -m unittest tests.test_routing
 |---|---|
 | `test_routing.py` | 各平台典型链接能否被分到对应解析器、关键词优先级 |
 | `test_data_model.py` | 空结果判定（是否该报「未解析到内容」）、资源指纹稳定性 |
+| `test_render_resources.py` | 卡片资源缺失时是否优雅降级、回退字体候选 |
 | `test_regression.py` | 推文 ID 提取、文件名截断、翻译开关、配置字段对齐 |
 | `test_zhihu_card_limit.py` | 知乎卡片字数上限、正文分片、合并转发分组 |
 
