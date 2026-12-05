@@ -128,25 +128,36 @@ def _is_connection_error(exc: BaseException) -> bool:
     )
 
 
-def retry_on_connection(max_retries: int = 1, delay: float = 1.0):
-    """连接类错误自动重试，默认一次。
+def retry_on_connection(max_retries: int | None = None, delay: float = 1.0):
+    """连接类错误自动重试。
 
-    移动宽带下 B 站接口偶发 1ms 内被拒（12-03 至 12-05 共 6 次，全部集中在
-    api.bilibili.com），隔一秒重新建连通常就能恢复，不必把一次抖动报给用户。
+    次数默认取全局「下载失败重试次数」（download_retry_times），最多 3 次——
+    连接类错误每次只隔 1 秒，配置得太大只会让用户干等。
     """
 
     def decorator(func):
         @wraps(func)
         async def wrapper(*args, **kwargs):
-            for attempt in range(max_retries + 1):
+            retries = max_retries
+            if retries is None:
+                owner = args[0] if args and hasattr(args[0], "cfg") else None
+                configured = getattr(
+                    getattr(owner, "cfg", None), "download_retry_times", 1
+                )
+                try:
+                    retries = int(configured if configured is not None else 1)
+                except (TypeError, ValueError):
+                    retries = 1
+                retries = max(0, min(retries, 3))
+            for attempt in range(retries + 1):
                 try:
                     return await func(*args, **kwargs)
                 except Exception as exc:
-                    if attempt >= max_retries or not _is_connection_error(exc):
+                    if attempt >= retries or not _is_connection_error(exc):
                         raise
                     logger.warning(
                         f"[B站] 连接失败，{delay:g} 秒后重试"
-                        f"({attempt + 1}/{max_retries}): {exc}"
+                        f"({attempt + 1}/{retries}): {exc}"
                     )
                     await asyncio.sleep(delay)
 

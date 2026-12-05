@@ -262,6 +262,54 @@ class TestBilibiliRetry(unittest.TestCase):
         self.assertFalse(self.is_connection(TimeoutError("timed out")))
         self.assertFalse(self.is_connection(ValueError("unrelated")))
 
+    def test_reads_retry_times_from_config(self):
+        """次数改为跟随全局「下载失败重试次数」。"""
+
+        class Owner:
+            cfg = SimpleNamespace(download_retry_times=2)
+
+        calls = {"n": 0}
+
+        @self.retry(delay=0)
+        async def flaky(_self):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise ConnectionError("Failed to connect to api.bilibili.com")
+            return "ok"
+
+        self.assertEqual(asyncio.run(flaky(Owner())), "ok")
+        self.assertEqual(calls["n"], 3)
+
+    def test_zero_in_config_disables_retry(self):
+        class Owner:
+            cfg = SimpleNamespace(download_retry_times=0)
+
+        calls = {"n": 0}
+
+        @self.retry(delay=0)
+        async def always_down(_self):
+            calls["n"] += 1
+            raise ConnectionError("Could not connect to server")
+
+        with self.assertRaises(ConnectionError):
+            asyncio.run(always_down(Owner()))
+        self.assertEqual(calls["n"], 1)
+
+    def test_retry_capped_at_three(self):
+        class Owner:
+            cfg = SimpleNamespace(download_retry_times=10)
+
+        calls = {"n": 0}
+
+        @self.retry(delay=0)
+        async def always_down(_self):
+            calls["n"] += 1
+            raise ConnectionError("Could not connect to server")
+
+        with self.assertRaises(ConnectionError):
+            asyncio.run(always_down(Owner()))
+        self.assertEqual(calls["n"], 4)
+
     def test_retries_once_then_succeeds(self):
         calls = {"n": 0}
 
