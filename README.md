@@ -36,6 +36,7 @@ _✨ 链接解析器 ✨_
 | Twitter / X | `twitter.com` / `x.com` 状态链接 | ✅ | ✅ | ❌ | 通过 fxtwitter 等源提取视频、图片和引用内容；含外文的推文（含中英混杂）自动调用已配置的大模型翻译并解释外文词（会消耗 Token，可在配置中关闭） |
 | AcFun | `ac` 号、稿件链接、`communityCircle/moment` 动态 | ✅ | ✅ | ❌ | 视频以 3 路并发下载并合并 HLS 流；动态支持图文；Cookie 为可选项 |
 | 网易云音乐 | 歌曲链接、`/mv`、`/event`、`163cn.tv` 短链、`fn.music.163.com` 分享页 | ✅ | ✅ | ✅ | 支持歌曲、MV、Mlog、笔记；音频以文件形式发送；部分资源受版权或登录态限制 |
+| QQ 音乐 | `c6.y.qq.com` 分享短链、`songDetail` / `playsong` 歌曲页、`mv` MV 页 | ✅ | ❌ | ✅ | 歌曲与 MV；音质可选标准 / 高品质 / 无损，拿不到时自动降级；会员曲与无损音质需在配置中填入已开通绿钻的 Cookie |
 | NGA | `ngabbs.com` / `nga.178.com` / `bbs.nga.cn` 主题链接 | ❌ | ✅ | ❌ | 返回主题首帖文本与图片；登录可见内容需要 Cookie |
 | CPP 无差别同人站 | `icp.red` 短链、展品 `/d/`、图文 `/w/` 链接 | ❌ | ✅ | ❌ | 未登录时展品试阅会退化为仅封面；正文显示长度可配置 |
 
@@ -44,7 +45,7 @@ _✨ 链接解析器 ✨_
 > **本分支说明**
 >
 > 这是基于上游最新提交（v1.6.2）的个人修改版，已同步上游全部 PR。
-> 相对上游补充了：网易云 MV / Mlog / 笔记、AcFun 动态、推特 fxtwitter 数据源与翻译、知乎文章及专栏解析方式；
+> 相对上游补充了：QQ 音乐歌曲与 MV、网易云 MV / Mlog / 笔记、AcFun 动态、推特 fxtwitter 数据源与翻译、知乎文章及专栏解析方式；
 > 并为 12 个平台补上卡片输出（上游原有 3 个：B 站、QQ 空间、知乎）。
 >
 > 已实测可用的卡片平台共 15 个：小黑盒、B 站、CPP、QQ 空间、AcFun、抖音、快手、网易云、NGA、TikTok、推特、微博、小红书、微信视频号、知乎。
@@ -58,7 +59,7 @@ _✨ 链接解析器 ✨_
 > - 上游仓库：[Zhalstar/astrbot_plugin_parser](https://github.com/Zhalstar/astrbot_plugin_parser)
 > - 本分支：[astrbot_plugin_parser-dev](https://github.com/Matayoru233/astrbot_plugin_parser/tree/astrbot_plugin_parser-dev)
 >
-> 分支内的版本号标记为 v1.6.22，仅用于区分个人改动，不代表上游发行版本。
+> 分支内的版本号标记为 v1.6.23，仅用于区分个人改动，不代表上游发行版本。
 
 ---
 
@@ -111,12 +112,25 @@ git clone -b astrbot_plugin_parser-dev \
 
 | 平台 | 是否必需 | 说明 | 获取方式 |
 |---|---|---|---|
+| B 站 | 视内容而定 | 公开视频不需要；大会员画质（1080P+ / 4K / HDR）与登录可见内容需要 | 登录 bilibili.com → F12 → Application → Cookies → 复制 `SESSDATA` |
+| 抖音 | 提升成功率 | 公开作品多数可直接解析，风控或私密内容需要登录态 | 登录 douyin.com → F12 → Application → Cookies → 复制整串 |
+| 快手 | 提升成功率 | 部分作品未登录会返回空结果 | 登录 kuaishou.com → F12 → Application → Cookies → 复制整串 |
+| 小红书 | 建议配置 | 未登录常被要求登录，笔记详情可能缺失 | 登录 xiaohongshu.com → F12 → Application → Cookies → 复制 `web_session` |
+| 微博 | 视内容而定 | 受限内容与登录态页面需要 | 登录 weibo.com → F12 → Application → Cookies → 复制 `SUB` |
+| 知乎 | 视内容而定 | 公开内容不需；登录可见内容、风控拦截时需要 | 登录 zhihu.com → F12 → Application → Cookies → 复制 `z_c0` |
+| 小黑盒 | 可选 | 部分帖子需要登录态才能看到完整内容 | 登录 xiaoheihe.cn → F12 → Network → 复制请求头里的 Cookie 整行 |
+| NGA | 视内容而定 | 登录可见版面需要 | 登录 bbs.nga.cn → F12 → Network → 复制请求头里的 Cookie 整行 |
+| CPP 无差别同人站 | 部分需要 | 公开展品可直接看，完整内容需登录 | 登录 allcpp.cn → F12 → Network → 复制 Request Headers 里的 `Cookie` 整行 |
+| TikTok | 提升成功率 | 部分地区与内容需要登录态 | 登录 tiktok.com → F12 → Application → Cookies → 复制 `sessionid` |
+| YouTube | 强烈建议 | 会员视频、年龄限制、地区限制需要 | 登录 youtube.com → 用 EditThisCookie 等插件导出，或 F12 复制整串 |
 | Instagram | 强烈建议 | 不配只能解析极少数公开内容 | 登录 instagram.com → F12 → Application → Cookies → 复制 `sessionid`（通常还需 `csrftoken`、`ds_user_id`） |
-| 知乎 | 公开内容不需 | 登录可见内容、风控拦截时需要 | 登录 zhihu.com → F12 → Application → Cookies → 复制 `z_c0` |
-| CPP 无差别同人站 | 部分需要 | 公开展品可直接看，完整内容需登录 | 登录 allcpp.cn → F12 → Network → 任一请求 → 复制 Request Headers 里的 `Cookie` 整行 |
+| Twitter / X | 一般不需要 | 走 fxtwitter 等公开源；仅下载服务 `xdown.app` 会用到 | 需要时登录 xdown.app 复制整串 |
+| AcFun | 可选 | 未登录多数内容可看，登录态更稳定 | 登录 acfun.cn → F12 → Application → Cookies → 复制整串 |
+| 网易云音乐 | 视内容而定 | 免费曲不需要；VIP / 版权曲与高音质需要 | 登录 music.163.com → F12 → Application → Cookies → 复制 `MUSIC_U` 与 `__csrf` |
+| QQ 音乐 | 视内容而定 | 免费曲不需要；会员曲与无损音质需要绿钻账号，`uin=o0811988956` 这种写法也认 | 登录 y.qq.com → F12 → Application → Cookies → 复制整串（须包含 `uin` 与 `qm_keyst`） |
 | QQ 空间 | 必需（默认关闭） | 需要 QQ 登录态 | 推荐用 SnowLuma 自动凭证（扫码登录）；手动则在登录 h5.qzone.qq.com 后复制 `uin`、`skey`、`p_skey` |
 | 微信视频号 | 短链必需 | 短链必须带元宝 Cookie；预览长链自带凭证时不需要 | 登录 yuanbao.tencent.com → F12 → Application → Cookies → 复制整串 |
-| YouTube | 公开内容不需 | 会员视频、年龄限制、地区限制时需要 | 登录 youtube.com → 用 EditThisCookie 等插件导出，或 F12 复制 |
+| Metube | 不需要 | 视频下载交给外部 Metube 服务，插件侧不保存 Cookie | — |
 
 > ⚠️ **Instagram / YouTube  Cookie 风险**
 > 这两个平台风控较严，使用主账号 Cookie 可能触发异常登录检测。
@@ -223,9 +237,10 @@ PYTHONPATH=. python -m unittest tests.test_routing
 | 测试文件 | 覆盖内容 |
 |---|---|
 | `test_routing.py` | 各平台典型链接能否被分到对应解析器、关键词优先级 |
-| `test_data_model.py` | 空结果判定（是否该报「未解析到内容」）、资源指纹稳定性 |
+| `test_data_model.py` | 空结果判定（是否该报「未解析到内容」）、资源指纹稳定性、卡片取链时图片不抢占 |
 | `test_render_resources.py` | 卡片资源缺失时是否优雅降级、回退字体候选 |
-| `test_regression.py` | 推文 ID 提取、文件名截断、翻译开关、配置字段对齐 |
+| `test_regression.py` | 推文 ID 提取、文件名截断、翻译开关、配置字段对齐、失败提示脱敏、B 站连接重试与错误码翻译 |
+| `test_qqmusic.py` | QQ 音乐音质降级顺序、按 `filename` 挑 vkey 直链、Cookie 中 uin 提取、MV 档位选择 |
 | `test_zhihu_card_limit.py` | 知乎卡片字数上限、正文分片、合并转发分组 |
 
 > 运行前需已安装 AstrBot 及插件依赖（测试会 `import` 插件包）。
