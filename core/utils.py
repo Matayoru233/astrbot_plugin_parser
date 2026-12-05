@@ -294,6 +294,14 @@ def redact_url_params(text: str) -> str:
     return URL_WITH_QUERY_RE.sub(r"\1", text)
 
 
+_IMAGE_URL_RE = re.compile(r"\.(?:jpe?g|png|gif|webp|bmp|heic)(?:$|[?#])", re.I)
+"""卡片里的封面、头像多为图片地址，不能当成待解析的内容链接。"""
+
+
+def _looks_like_image(url: str) -> bool:
+    return bool(_IMAGE_URL_RE.search(url))
+
+
 def _iter_json_string_values(obj: Any):
     if isinstance(obj, dict):
         for value in obj.values():
@@ -358,15 +366,23 @@ def extract_json_url(data: dict | str) -> str | None:
 
     # 部分 OneBot/QQ 卡片会把真实 URL 藏在更深层字段中。
     candidates: list[str] = []
+    image_candidates: list[str] = []
     for value in _iter_json_string_values(data):
         cleaned = _clean_embedded_url(value)
-        candidates.extend(match.group(0) for match in URL_RE.finditer(cleaned))
+        for match in URL_RE.finditer(cleaned):
+            url = match.group(0)
+            # 封面、头像也是 URL，混进来会把真实内容链接挤到后面
+            (image_candidates if _looks_like_image(url) else candidates).append(url)
 
-    if not candidates:
+    if not candidates and not image_candidates:
         return None
 
-    # QZone 分享卡优先，之后保持常见分享短链优先级。
+    # QZone / 各平台分享短链优先，之后保持常见分享短链优先级。
     preferred_keywords = (
+        "c6.y.qq.com/base/fcgi-bin/u",
+        "y.qq.com/n/ryqq",
+        "i2.y.qq.com",
+        "i.y.qq.com",
         "mobile.qzone.qq.com/l",
         "h5.qzone.qq.com/ugc/share",
         "m.qzone.qq.com",
@@ -384,4 +400,6 @@ def extract_json_url(data: dict | str) -> str | None:
             if keyword in url:
                 return url
 
-    return candidates[0]
+    if candidates:
+        return candidates[0]
+    return image_candidates[0]
