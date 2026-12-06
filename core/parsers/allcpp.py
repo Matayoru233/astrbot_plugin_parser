@@ -9,14 +9,14 @@ from urllib.parse import urljoin, urlsplit
 from aiohttp import ClientError
 
 from ..config import PluginConfig
-from ..cookie import CookieJar
-from ..data import MediaContent, Platform, SendGroup, TextContent
-from ..download import Downloader
+from ..constants import COMMON_HEADER
+from ..downloaders import AiohttpDownloader
+from ..models import Author, Content, ImageContent, Platform, TextContent
+from ..utils.cookie import CookieJar
 from .base import BaseParser, ParseException, handle
 
 # 图片 CDN，与页面 `getLookWebPicUrl()` 对应
 PIC_CDN = "https://imagecdn3.allcpp.cn"
-SITE_BASE = "https://www.allcpp.cn/"
 
 
 class AllcppParser(BaseParser):
@@ -30,12 +30,12 @@ class AllcppParser(BaseParser):
     ``works.allcpp.cn/rest/works/<id>`` 接口异步加载，这里直接请求该接口。
     """
 
-    platform: ClassVar[Platform] = Platform(
-        name="allcpp", display_name="CPP无差别同人站"
-    )
+    platform: ClassVar[Platform] = Platform(name="allcpp", display_name="CPP")
+    BASE_URL: ClassVar[str] = "https://www.allcpp.cn"
 
-    def __init__(self, config: PluginConfig, downloader: Downloader):
-        super().__init__(config, downloader)
+    def __init__(self, config: PluginConfig):
+        super().__init__(config)
+        self.headers = COMMON_HEADER.copy()
         self.mycfg = config.parser.allcpp
         self.headers.update(
             {
@@ -43,7 +43,7 @@ class AllcppParser(BaseParser):
                     "text/html,application/xhtml+xml,application/xml;q=0.9,"
                     "image/avif,image/webp,*/*;q=0.8"
                 ),
-                "referer": "https://www.allcpp.cn/",
+                "referer": f"{self.BASE_URL}/",
             }
         )
         # 公开资源不携带 Cookie，避免把登录态暴露给不需要鉴权的请求。
@@ -51,23 +51,27 @@ class AllcppParser(BaseParser):
         self.cookiejar = CookieJar(config, self.mycfg, domain="allcpp.cn")
         if self.cookiejar.cookies_str:
             self.auth_headers["cookie"] = self.cookiejar.cookies_str
+        self.downloader = AiohttpDownloader(
+            config, headers=self.headers, proxy=self.proxy
+        )
+        self._resources.push_async_callback(self.downloader.close)
 
     # https://icp.red/WmBvrs8XK （短链，重定向到 allcpp 展品页）
     @handle("icp.red", r"icp\.red/(?P<short_code>[A-Za-z0-9]+)")
     async def _parse_short_link(self, searched: Match[str]):
         url = f"https://icp.red/{searched.group('short_code')}"
-        return await self.parse_with_redirect(url)
+        return await self.parse_with_redirect(url, headers=self.headers)
 
     @handle("allcpp.cn", r"allcpp\.cn/d/(?P<did>\d+)")
     async def _parse(self, searched: Match[str]):
         did = searched.group("did")
-        page_url = f"https://www.allcpp.cn/d/{did}.do"
+        page_url = f"{self.BASE_URL}/d/{did}.do"
 
         html_text = await self._fetch_page(page_url)
         info = self._parse_page(html_text)
 
         title = info["title"] or f"展品 {did}"
-        author = self.create_author(info["author_name"]) if info["author_name"] else None
+        author = Author(info["author_name"]) if info["author_name"] else None
 
         # 图集（试阅）需要登录，未登录时退化为仅封面；样图同样并入
         gallery, external_links = self._extract_gallery_content(
@@ -85,46 +89,31 @@ class AllcppParser(BaseParser):
             if url.split("?", 1)[0] not in public_keys
         ]
 
-        image_contents: list[MediaContent] = []
+        image_contents: list[ImageContent] = []
         if public_image_urls:
+            image_headers = self._image_headers(page_url)
             image_contents.extend(
-                self.create_image_contents(
-                    public_image_urls,
-                    headers=self._image_headers(page_url),
-                )
+                ImageContent(self.downloader.download_img(url, headers=image_headers))
+                for url in public_image_urls
             )
         if protected_image_urls:
+            image_headers = self._image_headers(page_url, use_auth=True)
             image_contents.extend(
-                self.create_image_contents(
-                    protected_image_urls,
-                    headers=self._image_headers(page_url, use_auth=True),
-                )
+                ImageContent(self.downloader.download_img(url, headers=image_headers))
+                for url in protected_image_urls
             )
 
         text = self._build_text(info, title)
-        contents: list[MediaContent] = []
+        contents: list[Content] = []
         if text:
             contents.append(TextContent(text))
         contents.extend(image_contents)
 
-        send_groups: list[SendGroup] = []
-        if len(contents) >= self.cfg.forward_threshold:
-            # 达到阈值：整体一个 group，不设 force_merge，交由 sender 合并转发
-            send_groups.append(SendGroup(contents=contents))
-        else:
-            if text:
-                send_groups.append(
-                    SendGroup(contents=[TextContent(text)], force_merge=False)
-                )
-            for img in image_contents:
-                send_groups.append(SendGroup(contents=[img], force_merge=False))
-
         return self.result(
             title=title,
-            text=text,
+            text=text or "",
             author=author,
             contents=contents,
-            send_groups=send_groups,
             url=page_url,
         )
 
@@ -132,28 +121,28 @@ class AllcppParser(BaseParser):
     @handle("allcpp.cn/w/", r"allcpp\.cn/w/(?P<wid>\d+)")
     async def _parse_work(self, searched: Match[str]):
         wid = searched.group("wid")
-        page_url = f"https://www.allcpp.cn/w/{wid}.do"
+        page_url = f"{self.BASE_URL}/w/{wid}.do"
 
         info = self._parse_work_data(await self._fetch_work(wid))
 
         title = info["title"] or f"图文 {wid}"
         image_headers = self._image_headers(page_url)
         author = (
-            self.create_author(
+            Author(
                 info["author_name"],
-                avatar_url=info["author_avatar"],
-                headers=image_headers,
+                avatar=self.downloader.download_img(avatar_url, headers=image_headers)
+                if (avatar_url := info["author_avatar"])
+                else None,
             )
             if info["author_name"]
             else None
         )
 
         image_urls = self._collect_images(None, info["pics"])
-        image_contents: list[MediaContent] = (
-            self.create_image_contents(image_urls, headers=image_headers)
-            if image_urls
-            else []
-        )
+        image_contents = [
+            ImageContent(self.downloader.download_img(url, headers=image_headers))
+            for url in image_urls
+        ]
 
         show_work_content = bool(getattr(self.mycfg, "show_work_content", False))
         max_length = int(getattr(self.mycfg, "text_max_length", 100) or 100)
@@ -164,28 +153,16 @@ class AllcppParser(BaseParser):
             show_work_content=show_work_content,
             max_length=max_length,
         )
-        contents: list[MediaContent] = []
+        contents: list[Content] = []
         if text:
             contents.append(TextContent(text))
         contents.extend(image_contents)
 
-        send_groups: list[SendGroup] = []
-        if len(contents) >= self.cfg.forward_threshold:
-            send_groups.append(SendGroup(contents=contents))
-        else:
-            if text:
-                send_groups.append(
-                    SendGroup(contents=[TextContent(text)], force_merge=False)
-                )
-            for img in image_contents:
-                send_groups.append(SendGroup(contents=[img], force_merge=False))
-
         return self.result(
             title=title,
-            text=text,
+            text=text or "",
             author=author,
             contents=contents,
-            send_groups=send_groups,
             url=page_url,
         )
 
@@ -205,7 +182,7 @@ class AllcppParser(BaseParser):
 
     async def _fetch_gallery(self, did: str) -> list[dict[str, Any]]:
         """拉取展品试阅（图集）内容，失败或未登录时返回空列表"""
-        url = "https://www.allcpp.cn/allcpp/doujinshi/contribute/getList.do"
+        url = f"{self.BASE_URL}/allcpp/doujinshi/contribute/getList.do"
         params = {"pageindex": 1, "pagesize": 20, "id": did, "_plat": "web"}
         try:
             async with self.session.get(
@@ -257,9 +234,7 @@ class AllcppParser(BaseParser):
             info["is_logged_in"] = m.group(1).lower() == "true"
 
         # 展品级试阅外链（登录后页面脚本中的 shiyueUrl / otherUrl）。
-        info["external_links"].extend(
-            self._extract_trial_url_variables(html_text)
-        )
+        info["external_links"].extend(self._extract_trial_url_variables(html_text))
 
         # 封面（取原图 href，不含 OSS 压缩样式）
         if m := search(r'<a class="djs-info-cover"[^>]*href="([^"]+)"', html_text):
@@ -287,7 +262,9 @@ class AllcppParser(BaseParser):
             uploader_block = m.group(1)
             if title_m := search(r'title="([^"]+)"', uploader_block):
                 info["author_name"] = title_m.group(1).strip()
-            elif label_m := search(r"<label[^>]*>(.*?)</label>", uploader_block, DOTALL):
+            elif label_m := search(
+                r"<label[^>]*>(.*?)</label>", uploader_block, DOTALL
+            ):
                 info["author_name"] = self._clean_text(label_m.group(1))
 
         # 展品详情（登录后才有）：文字描述 + 图集样图
@@ -304,9 +281,7 @@ class AllcppParser(BaseParser):
                 for u in findall(r'<img[^>]*src="([^"]+)"', detail_block)
                 if (url := self._build_content_pic_url(u))
             ]
-            info["external_links"].extend(
-                self._extract_external_links(detail_block)
-            )
+            info["external_links"].extend(self._extract_external_links(detail_block))
 
         info["external_links"] = self._deduplicate_links(info["external_links"])
         return info
@@ -337,9 +312,7 @@ class AllcppParser(BaseParser):
         tags = work.get("tags")
         if isinstance(tags, list):
             info["tags"] = [
-                t.get("tag")
-                for t in tags
-                if isinstance(t, dict) and t.get("tag")
+                t.get("tag") for t in tags if isinstance(t, dict) and t.get("tag")
             ]
 
         foreword = work.get("foreword")
@@ -536,21 +509,19 @@ class AllcppParser(BaseParser):
             return f"https:{raw}"
         return f"{PIC_CDN}/{raw.lstrip('/')}"
 
-    @staticmethod
-    def _normalize_page_url(raw: str) -> str | None:
+    @classmethod
+    def _normalize_page_url(cls, raw: str) -> str | None:
         """将详情页里引用的封面地址统一为可下载的绝对 HTTP(S) URL。"""
         value = unescape(raw or "").strip()
         if not value:
             return None
-        url = urljoin(SITE_BASE, value)
+        url = urljoin(f"{cls.BASE_URL}/", value)
         return url if url.startswith(("http://", "https://")) else None
 
     @staticmethod
     def _extract_external_links(content: str) -> list[str]:
         """提取试阅 HTML 中的外部 HTTP(S) 链接，忽略 AllCPP 站内地址。"""
-        raw_links = findall(
-            r"(?:https?:)?//[^\s<>\"']+", unescape(content or "")
-        )
+        raw_links = findall(r"(?:https?:)?//[^\s<>\"']+", unescape(content or ""))
         raw_links = [
             f"https:{url}" if url.startswith("//") else url for url in raw_links
         ]
@@ -563,9 +534,7 @@ class AllcppParser(BaseParser):
             r"(?:shiyueUrl|otherUrl)\s*[:=]\s*[\"']([^\"']+)[\"']",
             unescape(content or ""),
         )
-        values = [
-            f"https:{url}" if url.startswith("//") else url for url in values
-        ]
+        values = [f"https:{url}" if url.startswith("//") else url for url in values]
         return AllcppParser._deduplicate_links(values)
 
     @staticmethod

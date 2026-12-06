@@ -1,3 +1,5 @@
+"""Define shared constants for the plugin."""
+
 from typing import Final
 
 COMMON_HEADER: Final[dict[str, str]] = {

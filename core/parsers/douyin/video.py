@@ -16,6 +16,13 @@ class Author(Struct):
     avatar_thumb: Avatar | None = None
     avatar_medium: Avatar | None = None
 
+    @property
+    def avatar_url(self) -> str | None:
+        for avatar in (self.avatar_thumb, self.avatar_medium):
+            if avatar and avatar.url_list:
+                return choice(avatar.url_list)
+        return None
+
 
 class PlayAddr(Struct):
     uri: str | None = None
@@ -28,13 +35,16 @@ class Cover(Struct):
 
 class Video(Struct):
     play_addr: PlayAddr
-    cover: Cover
-    duration: int
+    cover: Cover | None = None
+    duration: int = 0
 
 
 class Image(Struct):
     video: Video | None = None
     url_list: list[str] = field(default_factory=list)
+    width: int | None = None
+    height: int | None = None
+    alt: str | None = None
 
 
 class VideoData(Struct):
@@ -43,10 +53,6 @@ class VideoData(Struct):
     desc: str
     images: list[Image] | None = None
     video: Video | None = None
-
-    @property
-    def image_urls(self) -> list[str]:
-        return [choice(image.url_list) for image in self.images] if self.images else []
 
     @property
     def video_url(self) -> str | None:
@@ -71,14 +77,8 @@ class VideoData(Struct):
 
     @property
     def cover_url(self) -> str | None:
-        return choice(self.video.cover.url_list) if self.video else None
-
-    @property
-    def avatar_url(self) -> str | None:
-        if avatar := self.author.avatar_thumb:
-            return choice(avatar.url_list)
-        elif avatar := self.author.avatar_medium:
-            return choice(avatar.url_list)
+        if self.video and self.video.cover and self.video.cover.url_list:
+            return choice(self.video.cover.url_list)
         return None
 
 

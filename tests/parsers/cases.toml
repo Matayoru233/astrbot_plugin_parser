@@ -1,0 +1,304 @@
+# Raw parser inputs and optional expected outcomes.
+# Set live = true on a public URL to include it in opt-in smoke tests.
+# Set webui = false to hide a case from the sample menu.
+
+
+[acfun.video]
+desc = "从稿件页提取视频播放列表。"
+url = "https://www.acfun.cn/v/ac39477926"
+
+[acfun.moment]
+desc = "社区动态正文和图片解析，重复图片只保留一张。"
+url = "https://m.acfun.cn/communityCircle/moment/5149844"
+
+[allcpp.exhibit]
+desc = "试阅接口拒绝访问时仍能解析展品封面。"
+url = "https://www.allcpp.cn/d/1749197.do"
+
+[allcpp.short_link]
+desc = "识别 icp.red 展品短链。"
+url = "https://icp.red/WmBvrs8XK"
+webui = false
+
+[bilibili.regular_video]
+desc = "普通视频"
+url = "https://www.bilibili.com/video/BV1uukYzeEHo"
+expected_part = 1
+live = true
+media = "video"
+
+[bilibili.bare_bv]
+desc = "识别裸 BV 号，默认选择第 1 P。"
+url = "BV1584y167sD"
+expected_part = 1
+webui = false
+
+[bilibili.bare_av_with_part]
+desc = "从裸 AV 号后的空格分隔参数提取第 3 P。"
+url = "av605821754 3"
+expected_part = 3
+webui = false
+
+[bilibili.direct_part]
+desc = "从标准视频链接提取并选中第 2 P。"
+url = "https://www.bilibili.com/video/BV1584y167sD?p=2"
+expected_part = 2
+webui = false
+
+[bilibili.shared_part]
+desc = "视频分享链接（第 2 P）"
+url = "https://www.bilibili.com/video/BV1584y167sD/?share_source=copy_web&p=2"
+expected_part = 2
+live = true
+media = "video"
+
+[bilibili.trailing_slash]
+desc = "视频 ID 后有尾斜杠时仍能提取分 P。"
+url = "https://www.bilibili.com/video/BV1584y167sD/?p=2"
+expected_part = 2
+webui = false
+
+[bilibili.part_between_parameters]
+desc = "从多个查询参数中间提取 p。"
+url = "https://www.bilibili.com/video/BV1584y167sD?share_source=web&p=2&foo=1"
+expected_part = 2
+webui = false
+
+[bilibili.av_share_with_fragment]
+desc = "AV 分享链接带片段标识时仍能提取第 3 P。"
+url = "https://www.bilibili.com/video/av605821754/?from=share&p=3#comments"
+expected_part = 3
+webui = false
+
+[bilibili.localized_video]
+desc = "带语言路径前缀的视频链接仍能识别 BV 号和分 P。"
+url = "https://www.bilibili.com/zh-Hans/video/BV1584y167sD?p=3"
+expected_part = 3
+webui = false
+
+[bilibili.part_like_key_and_fragment]
+desc = "忽略相似参数 sp 和片段中的 p。"
+url = "https://www.bilibili.com/video/BV1584y167sD?sp=2#comments&p=3"
+expected_part = 1
+webui = false
+
+[bilibili.part_outside_supported_length]
+desc = "忽略超过三位的分 P 参数，保留 AV 号。"
+url = "https://www.bilibili.com/video/av605821754?p=1234"
+expected_part = 1
+webui = false
+
+[bilibili.part_on_another_link]
+desc = "同一消息有两条链接时，首条链接不读取第二条的分 P。"
+url = "https://www.bilibili.com/video/BV1VLk9YDEzB?from=share https://www.bilibili.com/video/BV1584y167sD?p=2"
+expected_part = 1
+webui = false
+
+[bilibili.live_room]
+desc = "直播间"
+url = "https://live.bilibili.com/23585383"
+
+[douyin.bare_id]
+desc = "拒绝纯数字输入。"
+url = "7521023890996514083"
+reject = true
+
+[douyin.unrelated_number]
+desc = "拒绝普通聊天消息里的长数字。"
+url = "编号是 123456789012345678，请核对。"
+reject = true
+
+[douyin.explicit_id]
+desc = "识别显式标注的抖音作品 ID。"
+url = "aweme_id:7521023890996514083"
+
+[douyin.video]
+desc = "普通视频探测失败时回退到页面播放地址。"
+url = "https://www.douyin.com/video/7521023890996514083"
+
+[douyin.note]
+desc = "识别普通笔记页。"
+url = "https://www.douyin.com/note/7469411074119322899"
+webui = false
+
+[douyin.short_link]
+desc = "识别 v.douyin.com 分享短链。"
+url = "https://v.douyin.com/_2ljF4AmKL8"
+webui = false
+
+[douyin.jingxuan_video]
+desc = "识别精选视频详情链接。"
+url = "https://jingxuan.douyin.com/m/video/7574300896016862490?app=yumme&utm_source=copy_link"
+webui = false
+
+[douyin.slides]
+desc = "解析同时包含静态图片和动态图片的图集。"
+url = "https://www.iesdouyin.com/share/slides/7450744229229235491/"
+
+[douyin.unrelated_status]
+desc = "拒绝 X 帖子链接中的长数字 ID。"
+url = "https://x.com/i/status/1870484479980052921"
+reject = true
+
+[instagram.carousel]
+desc = "保留轮播帖中图片和视频的原始顺序。"
+url = "https://www.instagram.com/p/BtOvDOfhvRr/?img_index=2"
+
+[kuaishou.short_link]
+desc = "短链跳到长视频路径后按作品页解析。"
+url = "https://v.kuaishou.com/2yAnzeZ"
+
+[kuaishou.web_video]
+desc = "识别快手网页作品链接。"
+url = "https://www.kuaishou.com/short-video/3xhjgcmir24m4nm"
+webui = false
+
+[kuaishou.mobile_photo]
+desc = "识别快手移动分享域名链接。"
+url = "https://v.m.chenzhongtech.com/fw/photo/3xburnkmj3auazc"
+webui = false
+
+[metube.video]
+desc = "解析 YouTube 短链接并验证视频时长限制。"
+url = "https://youtu.be/EKkzbbLYPuI"
+
+[metube.youtube_watch]
+desc = "识别 youtube.com/watch 链接。"
+url = "https://www.youtube.com/watch?v=EKkzbbLYPuI"
+webui = false
+
+[nga.thread]
+desc = "带页码的主题链接仍能提取主题 ID，解析首帖和图片。"
+url = "https://nga.178.com/read.php?tid=45263995&page=2"
+
+[nga.ngabbs_domain]
+desc = "识别 ngabbs.com 主题链接。"
+url = "https://ngabbs.com/read.php?tid=45263995"
+webui = false
+
+[nga.bbs_domain]
+desc = "识别 bbs.nga.cn 主题链接。"
+url = "https://bbs.nga.cn/read.php?tid=45263995"
+webui = false
+
+[pixiv.novel]
+desc = "识别小说链接并将正文转换为文本文件。"
+url = "https://www.pixiv.net/novel/show.php?id=29789175"
+
+[pixiv.illustration]
+desc = "公开插画"
+url = "https://www.pixiv.net/artworks/100000000"
+
+# Source: insolitude610/astrbot_plugin_qzone_reader, commit 5fd202e.
+[qzone.public_share]
+desc = "识别公开动态分享页并提取作者、正文和图片。"
+url = "https://mobile.qzone.qq.com/l?g=100&g_f=2000000034&res_uin=3150645611&appid=311&cellid=6b09cbbb7d94cf6a3e260700&source_g=84"
+
+[shipinhao.short_link]
+desc = "识别视频号分享短链，获取预览参数后解析视频。"
+url = "https://weixin.qq.com/sph/AuCZlx1A3C"
+
+[shipinhao.browser_link]
+desc = "识别浏览器复制的视频号长链接。"
+url = "https://channels.weixin.qq.com/finder-preview/pages/sph?id=AuCZlx1A3C"
+webui = false
+
+[tiktok.video]
+desc = "短视频（H.264）"
+url = "https://www.tiktok.com/@pokemonlife22/video/7059698374567611694"
+
+# Source: yt-dlp/yt-dlp#15469.
+[tiktok.photo_short_link]
+desc = "短链跳到照片集后使用图文接口。"
+url = "https://vt.tiktok.com/ZS5BPSg49/"
+
+[x.status]
+desc = "识别带分享参数的 X 帖子链接并提取视频和封面。"
+url = "https://x.com/fortnitegame/status/1870484479980052921?s=46"
+
+[x.legacy_mobile_status]
+desc = "旧域名帖子链接"
+url = "https://mobile.twitter.com/fortnitegame/status/1870484479980052921?s=46"
+
+[x.unrelated_domain]
+desc = "拒绝域名包含 x.com 但并非 X 的链接。"
+url = "https://not-x.com/fortnitegame/status/1870484479980052921"
+reject = true
+
+[weibo.status]
+desc = "移动端博文与转发原文。"
+url = "https://m.weibo.cn/detail/5234367615996775"
+
+[weibo.web_status]
+desc = "识别桌面端微博正文链接。"
+url = "https://weibo.com/7207262816/P5kWdcfDe"
+webui = false
+
+[weibo.tv]
+desc = "识别微博电视视频链接。"
+url = "https://weibo.com/tv/show/1034:5007449447661594?mid=5007452630158934"
+webui = false
+
+[weibo.app_share]
+desc = "识别微博 App 分享页链接。"
+url = "https://mapp.api.weibo.cn/fx/233911ddcc6bffea835a55e725fb0ebc.html"
+webui = false
+
+[weibo.video]
+desc = "通过 fid 解析视频，覆盖清晰度选择和视频流回退。"
+url = "https://video.weibo.com/show?fid=1034:5145615399845897"
+
+[weibo.card_article]
+desc = "从卡片入口解析文章并保留图文顺序。"
+url = "https://card.weibo.com/article/m/show/id/2309404962180771742222"
+
+[weibo.web_article]
+desc = "从网页入口解析文章并保留图文顺序。"
+url = "https://weibo.com/ttarticle/p/show?id=2309404962180771742222"
+
+[xiaohongshu.explore]
+desc = "视频笔记网页。"
+url = "https://www.xiaohongshu.com/explore/69ca6c4f000000001a020ca9?xsec_token=CBYDbUYJ2XiyYP1PiUgexCZq9G2moOzzH3P_K7f6iBRPc%3D&xsec_source=app_share"
+
+[xiaohongshu.short_com]
+desc = "图文笔记分享短链（.com）。"
+url = "看看这篇笔记 https://xhslink.com/o/8PkGCH285Sa"
+
+[xiaohongshu.short_cn]
+desc = "从分享文案识别 .cn 短链并验证笔记页回退。"
+url = "看看这篇笔记 https://xhslink.cn/o/8FKGfNCXZpB"
+
+# Source: LC9999216/Clip-to-Markdown, commit 8c3004b.
+[xiaoheihe.post]
+desc = "解析帖子并保留正文图片的插入位置。"
+url = "https://www.xiaoheihe.cn/app/bbs/link/187550351"
+
+[youtube.video]
+desc = "带播放列表参数的视频链接。"
+url = "https://www.youtube.com/watch?v=wH65b_4kTHA&list=RDwH65b_4kTHA&start_radio=1"
+
+[youtube.audio]
+desc = "识别带 ym 前缀的音频解析链接。"
+url = "ymhttps://youtu.be/EKkzbbLYPuI"
+webui = false
+
+[youtube.audio_http]
+desc = "识别以 HTTP 开头的 ym 音频解析链接。"
+url = "ymhttp://youtu.be/EKkzbbLYPuI"
+webui = false
+
+[zhihu.article]
+desc = "解析带分享参数的专栏，覆盖长文按图文顺序转发和 API 兜底。"
+url = "https://zhuanlan.zhihu.com/p/2042634867461051063?utm_source=share"
+
+[zhihu.question]
+desc = "问题页首条回答被截断时重新获取完整正文。"
+url = "https://www.zhihu.com/question/22164041"
+
+[zhihu.answer]
+desc = "回答页访问失败时从 API 获取回答和问题信息。"
+url = "https://www.zhihu.com/question/22164041/answer/148128347"
+
+[zhihu.pin]
+desc = "从想法 API 提取正文和图片。"
+url = "https://www.zhihu.com/pin/2064649194275714554"

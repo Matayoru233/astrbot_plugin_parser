@@ -1,34 +1,37 @@
-import asyncio
+from contextlib import suppress
 from re import Match
+from sys import platform as sys_platform
 from typing import ClassVar
 from urllib.parse import urlparse
 
-from bilibili_api import request_settings, select_client
+from bilibili_api import get_selected_client, request_settings, select_client
+from bilibili_api.exceptions import ApiException
 from bilibili_api.opus import Opus
 from bilibili_api.video import Video, VideoCodecs, VideoQuality
-from msgspec import convert
+from msgspec import ValidationError, convert
 
 from astrbot.api import logger
 
 from ...config import PluginConfig
-from ...data import ImageContent, MediaContent, Platform, SendGroup
+from ...constants import COMMON_HEADER
+from ...downloaders import AiohttpDownloader
 from ...exception import DownloadException, DurationLimitException
-from ..base import (
-    BaseParser,
-    Downloader,
-    ParseException,
-    handle,
+from ...models import (
+    AudioContent,
+    Author,
+    Content,
+    GraphicsContent,
+    ImageContent,
+    MediaSource,
+    ParseResult,
+    Platform,
+    SendGroup,
+    VideoContent,
 )
+from ..base import BaseParser, ParseException, handle
+from .common import VIDEO_BASE_URL, WEB_BASE_URL
+from .dynamic import DynamicData, DynamicInfo
 from .login import BilibiliLogin
-
-try:
-    select_client("curl_cffi")
-    request_settings.set("impersonate", "chrome131")
-except Exception as e:
-    raise ModuleNotFoundError(
-        f"curl_cffi is required by bilibili parser but not installed: {e}"
-    ) from e
-
 
 BLOCKED_PCDN_DOMAINS = (
     "mcdn.bilivideo.com",
@@ -37,6 +40,11 @@ BLOCKED_PCDN_DOMAINS = (
     "mountaintoys.cn",
     "nexusedgeio.com",
     "ahdohpiechei.com",
+)
+
+_VIDEO_PAGE_QUERY = (
+    r"/?(?:\?(?:[^&#\s<>\"'()\[\]，。；！？）】》」』]*&)*?"
+    r"p=(?P<page_num>[0-9]{1,3})(?=$|[&#\s<>\"'()\[\]，。；！？）】》」』]))?"
 )
 
 
@@ -61,16 +69,24 @@ def _select_stream_url(stream, filter_pcdn: bool) -> str:
 
 
 class BilibiliParser(BaseParser):
-    # 平台信息
+    """Bilibli 解析器"""
+
     platform: ClassVar[Platform] = Platform(name="bilibili", display_name="B站")
 
-    def __init__(self, config: PluginConfig, downloader: Downloader):
-        super().__init__(config, downloader)
+    def __init__(self, config: PluginConfig):
+        super().__init__(config)
+        if get_selected_client()[0] == "curl_cffi":
+            # On Windows curl_cffi can miss reachable IPv4 records for Bilibili.
+            if sys_platform == "win32":
+                select_client("aiohttp")
+            else:
+                request_settings.set("impersonate", "chrome131")
+        self.headers = COMMON_HEADER.copy()
         self.mycfg = config.parser.bilibili
         self.headers.update(
             {
-                "Referer": "https://www.bilibili.com/",
-                "Origin": "https://www.bilibili.com",
+                "Referer": f"{WEB_BASE_URL}/",
+                "Origin": WEB_BASE_URL,
             }
         )
 
@@ -82,18 +98,24 @@ class BilibiliParser(BaseParser):
             for c in (self.mycfg.video_codec_list or ["AVC"])
         ]
         self.login = BilibiliLogin(config)
+        self.login_flow = self.login.run
+        self.downloader = AiohttpDownloader(
+            config, headers=self.headers, proxy=self.proxy
+        )
+        self._resources.push_async_callback(self.downloader.close)
 
     @handle("b23.tv", r"b23\.tv/[A-Za-z\d\._?%&+\-=/#]+")
     @handle("bili2233", r"bili2233\.cn/[A-Za-z\d\._?%&+\-=/#]+")
     async def _parse_short_link(self, searched: Match[str]):
         """解析短链"""
         url = f"https://{searched.group(0)}"
-        return await self.parse_with_redirect(url)
+        return await self.parse_with_redirect(url, headers=self.headers)
 
     @handle("BV", r"^(?P<bvid>BV[0-9a-zA-Z]{10})(?:\s)?(?P<page_num>\d{1,3})?$")
     @handle(
         "/BV",
-        r"bilibili\.com/(?:(?:video|[a-z]{2}(?:-[A-Za-z0-9]+)?)/)*(?P<bvid>BV[0-9a-zA-Z]{10})(?:\?p=(?P<page_num>\d{1,3}))?",
+        r"bilibili\.com/(?:(?:video|[a-z]{2}(?:-[A-Za-z0-9]+)?)/)*"
+        r"(?P<bvid>BV[0-9a-zA-Z]{10})" + _VIDEO_PAGE_QUERY,
     )
     async def _parse_bv(self, searched: Match[str]):
         """解析视频信息"""
@@ -109,7 +131,7 @@ class BilibiliParser(BaseParser):
         _, a_url = await self.extract_download_urls(bvid=bvid, page_index=page - 1)
         if not a_url:
             raise ParseException("未找到音频链接")
-        audio = self.create_audio_content(a_url)
+        audio = AudioContent(self.downloader.download_audio(a_url))
         return self.result(
             title=f"BiliBili_audio_{bvid}",
             contents=[audio],
@@ -119,7 +141,8 @@ class BilibiliParser(BaseParser):
     @handle("av", r"^av(?P<avid>\d{6,})(?:\s)?(?P<page_num>\d{1,3})?$")
     @handle(
         "/av",
-        r"bilibili\.com/(?:(?:video|[a-z]{2}(?:-[A-Za-z0-9]+)?)/)*av(?P<avid>\d{6,})(?:\?p=(?P<page_num>\d{1,3}))?",
+        r"bilibili\.com/(?:(?:video|[a-z]{2}(?:-[A-Za-z0-9]+)?)/)*"
+        r"av(?P<avid>\d{6,})" + _VIDEO_PAGE_QUERY,
     )
     async def _parse_av(self, searched: Match[str]):
         """解析视频信息"""
@@ -180,29 +203,31 @@ class BilibiliParser(BaseParser):
         # 转换为 msgspec struct
         video_info = convert(await video.get_info(), VideoInfo)
         # 获取简介
-        text = f"简介: {video_info.desc}" if video_info.desc else None
+        text = f"简介: {video_info.desc}" if video_info.desc else ""
         # up
-        author = self.create_author(video_info.owner.name, video_info.owner.face)
+        author = Author(
+            video_info.owner.name,
+            avatar=self.downloader.download_img(video_info.owner.face)
+            if video_info.owner.face
+            else None,
+        )
         # 处理分 p
         page_info = video_info.extract_info_with_page(page_num)
 
-        # 获取 AI 总结（默认提示）
         ai_summary = ""
         if self.login._credential:
-            try:
+            with suppress(Exception):
                 cid = await video.get_cid(page_info.index)
                 ai_conclusion = await video.get_ai_conclusion(cid)
                 ai_conclusion = convert(ai_conclusion, AIConclusion)
                 ai_summary = ai_conclusion.summary
-            except Exception:
-                ai_summary = "哔哩哔哩 cookie 未配置或失效, 无法使用 AI 总结"
 
-        url = f"https://bilibili.com/{video_info.bvid}"
+        url = f"{VIDEO_BASE_URL}/{video_info.bvid}"
         url += f"?p={page_info.index + 1}" if page_info.index > 0 else ""
 
         # 视频下载 task
         async def download_video():
-            output_path = self.cfg.cache_dir / f"{video_info.bvid}-{page_num}.mp4"
+            output_path = self.cfg.temp_dir / f"{video_info.bvid}-{page_num}.mp4"
             if output_path.exists():
                 return output_path
             v_url, a_url = await self.extract_download_urls(
@@ -212,25 +237,26 @@ class BilibiliParser(BaseParser):
                 raise DurationLimitException
             if a_url is not None:
                 return await self.downloader.download_av_and_merge(
-                    v_url,
-                    a_url,
-                    output_path=output_path,
-                    headers=self.headers,
-                    proxy=self.proxy,
+                    v_url, a_url, output_path=output_path
                 )
             else:
-                return await self.downloader.streamd(
-                    v_url,
-                    file_name=output_path.name,
-                    headers=self.headers,
-                    proxy=self.proxy,
-                )
+                source.url = v_url
+                return await self.downloader.streamd(v_url, file_name=output_path.name)
 
-        video_task = asyncio.create_task(download_video())
-        video_content = self.create_video_content(
-            video_task,
-            page_info.cover,
-            page_info.duration,
+        source = MediaSource(download_video)
+        dimensions = None
+        if (dimension := page_info.dimension) is not None:
+            width, height = dimension.width, dimension.height
+            if width is not None and height is not None and min(width, height) > 0:
+                dimensions = (width, height)
+        video_content = VideoContent(
+            source,
+            cover=self.downloader.download_img(page_info.cover)
+            if page_info.cover
+            else None,
+            duration=page_info.duration,
+            title=page_info.part_title or "",
+            dimensions=dimensions,
         )
 
         return self.result(
@@ -240,38 +266,96 @@ class BilibiliParser(BaseParser):
             text=text,
             author=author,
             contents=[video_content],
-            extra={"info": ai_summary},
+            extra={"info": ai_summary} if ai_summary else {},
         )
 
-    async def parse_dynamic(self, dynamic_id: int):
-        """解析动态信息
+    async def parse_dynamic(self, dynamic_id: int) -> ParseResult:
+        """Fetch a Bilibili dynamic post and resolve its content.
 
         Args:
-            url (str): 动态链接
+            dynamic_id: Identifier of the dynamic post.
+
+        Returns:
+            The parsed dynamic post.
         """
         from bilibili_api.dynamic import Dynamic
 
-        from .dynamic import DynamicData
+        dynamic = Dynamic(dynamic_id, await self.login.credential)
+        if await dynamic.is_article():
+            result = await self._parse_opus_obj(dynamic.turn_to_opus())
+            result.url = f"https://t.bilibili.com/{dynamic_id}"
+            return result
+        dynamic_info = convert(await dynamic.get_info(), DynamicData).item
+        return await self._parse_dynamic_info(dynamic_info)
 
-        dynamic_ = Dynamic(dynamic_id, await self.login.credential)
+    async def _parse_dynamic_info(self, dynamic_info: DynamicInfo) -> ParseResult:
+        """Resolve a dynamic post and any embedded original post.
 
-        dynamic_info = convert(await dynamic_.get_info(), DynamicData).item
-        author = self.create_author(dynamic_info.name, dynamic_info.avatar)
+        Args:
+            dynamic_info: Details of the post to render.
 
-        # 下载图片
-        contents: list[MediaContent] = []
-        for image_url in dynamic_info.image_urls:
-            img_task = self.downloader.download_img(
-                image_url, headers=self.headers, proxy=self.proxy
-            )
-            contents.append(ImageContent(img_task))
+        Returns:
+            The post with lazy media and its original post, if available.
+        """
+        author = Author(
+            dynamic_info.name,
+            avatar=self.downloader.download_img(dynamic_info.avatar)
+            if dynamic_info.avatar
+            else None,
+        )
+
+        contents: list[Content] = []
+        extra = {}
+        major = dynamic_info.modules.major
+        if major and major.type == "MAJOR_TYPE_ARCHIVE" and major.archive:
+            if bvid := major.archive.bvid:
+                try:
+                    video = await self.parse_video(bvid=bvid)
+                    contents.extend(video.video_contents)
+                    extra = video.extra
+                except (ApiException, OSError, ValidationError, ParseException) as exc:
+                    logger.warning(
+                        f"Could not resolve video {bvid} in a dynamic post: {exc}"
+                    )
+
+        if not contents:
+            for image in dynamic_info.images:
+                width, height = image.width, image.height
+                contents.append(
+                    ImageContent(
+                        self.downloader.download_img(image.url),
+                        dimensions=(width, height)
+                        if width and height and min(width, height) > 0
+                        else None,
+                    )
+                )
+
+        repost = None
+        if (
+            dynamic_info.type == "DYNAMIC_TYPE_FORWARD"
+            and (original := dynamic_info.orig)
+            and original.get("visible", True)
+            and original.get("type") != "DYNAMIC_TYPE_NONE"
+        ):
+            repost = await self._parse_dynamic_info(convert(original, DynamicInfo))
+
+        text = dynamic_info.text or ""
+        send_groups = []
+        if repost or (text and contents):
+            media = contents + (repost.contents if repost else [])
+            if media:
+                send_groups.append(SendGroup(contents=media))
 
         return self.result(
-            title=dynamic_info.title,
-            text=dynamic_info.text,
+            url=f"https://t.bilibili.com/{dynamic_info.id_str}",
+            title=dynamic_info.title or "",
+            text=text,
             timestamp=dynamic_info.timestamp,
             author=author,
             contents=contents,
+            send_groups=send_groups,
+            extra=extra,
+            repost=repost,
         )
 
     async def parse_opus(self, opus_id: int):
@@ -308,33 +392,43 @@ class BilibiliParser(BaseParser):
         # 转换为结构体
         opus_data = convert(opus_info, OpusItem)
         logger.debug(f"opus_data: {opus_data}")
-        author = self.create_author(*opus_data.name_avatar)
+        name, avatar_url = opus_data.name_avatar
+        author = Author(
+            name,
+            avatar=self.downloader.download_img(avatar_url) if avatar_url else None,
+        )
         # 按顺序处理图文内容（参考 parse_read 的逻辑）
-        contents: list[MediaContent] = []
+        contents: list[Content] = []
         current_text = ""
         for node in opus_data.gen_text_img():
             if isinstance(node, ImageNode):
+                width, height = node.width, node.height
+                dimensions = (
+                    (width, height)
+                    if width is not None
+                    and height is not None
+                    and min(width, height) > 0
+                    else None
+                )
                 contents.append(
-                    self.create_graphics_content(
-                        node.url, current_text.strip(), node.alt
+                    GraphicsContent(
+                        self.downloader.download_img(node.url),
+                        text=current_text.strip(),
+                        alt=node.alt or "",
+                        dimensions=dimensions,
                     )
                 )
                 current_text = ""
             elif isinstance(node, TextNode):
                 current_text += node.text
         return self.result(
-            title=opus_data.title,
+            title=opus_data.title or "",
             author=author,
             timestamp=opus_data.timestamp,
             contents=contents,
             text=current_text.strip(),
-            # 图文动态全是轻媒体，默认发送计划不会渲染卡片，
-            # 显式要求先发一张"文字+图片"合一的媒体卡片
-            send_groups=(
-                [SendGroup(contents=contents, render_card=True, force_merge=False)]
-                if contents
-                else []
-            ),
+            # Keep text and images in their parsed order.
+            send_groups=([SendGroup(contents=contents)] if contents else []),
         )
 
     async def parse_live(self, room_id: int):
@@ -354,24 +448,25 @@ class BilibiliParser(BaseParser):
         info_dict = await room.get_room_info()
 
         room_data = convert(info_dict, RoomData)
-        contents: list[MediaContent] = []
+        contents: list[Content] = []
         # 下载封面
         if cover := room_data.cover:
-            cover_task = self.downloader.download_img(
-                cover, headers=self.headers, proxy=self.proxy
-            )
+            cover_task = self.downloader.download_img(cover)
             contents.append(ImageContent(cover_task))
 
         # 下载关键帧
         if keyframe := room_data.keyframe:
-            keyframe_task = self.downloader.download_img(
-                keyframe, headers=self.headers, proxy=self.proxy
-            )
+            keyframe_task = self.downloader.download_img(keyframe)
             contents.append(ImageContent(keyframe_task))
 
-        author = self.create_author(room_data.name, room_data.avatar)
+        author = Author(
+            room_data.name,
+            avatar=self.downloader.download_img(room_data.avatar)
+            if room_data.avatar
+            else None,
+        )
 
-        url = f"https://www.bilibili.com/blackboard/live/live-activity-player.html?enterTheRoom=0&cid={room_id}"
+        url = f"{WEB_BASE_URL}/blackboard/live/live-activity-player.html?enterTheRoom=0&cid={room_id}"
         return self.result(
             url=url,
             title=room_data.title,
@@ -404,9 +499,17 @@ class BilibiliParser(BaseParser):
         return self.result(
             title=favdata.title,
             timestamp=favdata.timestamp,
-            author=self.create_author(favdata.info.upper.name, favdata.info.upper.face),
+            author=Author(
+                favdata.info.upper.name,
+                avatar=self.downloader.download_img(favdata.info.upper.face)
+                if favdata.info.upper.face
+                else None,
+            ),
             contents=[
-                self.create_graphics_content(fav.cover, fav.desc)
+                GraphicsContent(
+                    self.downloader.download_img(fav.cover),
+                    text=fav.desc,
+                )
                 for fav in favdata.medias
             ],
         )
@@ -467,7 +570,6 @@ class BilibiliParser(BaseParser):
             no_dolby_video=True,
             no_hdr=True,
         )
-        dash_data = download_url_data.get("dash") or {}
         if not streams:
             raise DownloadException("未找到可下载的视频流（可能是所选编码无对应流）")
         video_stream = streams[0]

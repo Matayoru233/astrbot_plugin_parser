@@ -6,25 +6,31 @@ import msgspec
 from msgspec import Struct, field
 
 from ..config import PluginConfig
-from ..cookie import CookieJar
-from ..data import Platform
-from ..download import Downloader
+from ..constants import IOS_HEADER
+from ..downloaders import AiohttpDownloader
+from ..models import Author, ImageContent, Platform, VideoContent
+from ..utils.cookie import CookieJar
+from ..utils.redirect import resolve_redirect
 from .base import BaseParser, ParseException, handle
 
 
 class KuaiShouParser(BaseParser):
     """快手解析器"""
 
-    # 平台信息
     platform: ClassVar[Platform] = Platform(name="kuaishou", display_name="快手")
 
-    def __init__(self, config: PluginConfig, downloader: Downloader):
-        super().__init__(config, downloader)
+    def __init__(self, config: PluginConfig):
+        super().__init__(config)
+        self.ios_headers = IOS_HEADER.copy()
         self.mycfg = config.parser.kuaishou
         self.ios_headers.update({"Referer": "https://v.kuaishou.com/"})
         self.cookiejar = CookieJar(config, self.mycfg, domain="kuaishou.com")
         if self.cookiejar.cookies_str:
             self.ios_headers["cookie"] = self.cookiejar.cookies_str
+        self.downloader = AiohttpDownloader(
+            config, headers=self.ios_headers, proxy=self.proxy
+        )
+        self._resources.push_async_callback(self.downloader.close)
 
     # https://v.kuaishou.com/2yAnzeZ
     @handle("v.kuaishou", r"v\.kuaishou\.com/[A-Za-z\d._?%&+\-=/#]+")
@@ -35,7 +41,13 @@ class KuaiShouParser(BaseParser):
     async def _parse_v_kuaishou(self, searched: re.Match[str]):
         # 从匹配对象中获取原始URL
         url = f"https://{searched.group(0)}"
-        real_url = await self.get_redirect_url(url, headers=self.ios_headers)
+        real_url = await resolve_redirect(
+            self.session,
+            url,
+            headers=self.ios_headers,
+            proxy=self.proxy,
+            retries=self.cfg.network.download_retry_times,
+        )
 
         if len(real_url) <= 0:
             raise ParseException("failed to get location url from url")
@@ -68,20 +80,38 @@ class KuaiShouParser(BaseParser):
         # 添加视频内容
         if video_url := photo.video_url:
             contents.append(
-                self.create_video_content(
-                    video_url, photo.cover_url, photo.duration, headers=self.ios_headers
+                VideoContent(
+                    self.downloader.download_video(video_url),
+                    cover=self.downloader.download_img(photo.cover_url)
+                    if photo.cover_url
+                    else None,
+                    duration=photo.duration,
                 )
             )
 
         # 添加图片内容
         if img_urls := photo.img_urls:
-            contents.extend(
-                self.create_image_contents(img_urls, headers=self.ios_headers)
-            )
+            sizes = photo.ext_params.atlas.size
+            for index, url in enumerate(img_urls):
+                image_size = sizes[index] if len(sizes) == len(img_urls) else {}
+                width, height = image_size.get("width"), image_size.get("height")
+                contents.append(
+                    ImageContent(
+                        self.downloader.download_img(url),
+                        dimensions=(width, height)
+                        if isinstance(width, int)
+                        and isinstance(height, int)
+                        and min(width, height) > 0
+                        else None,
+                    )
+                )
 
         # 构建作者
-        author = self.create_author(
-            photo.name, photo.head_url, headers=self.ios_headers
+        author = Author(
+            photo.name,
+            avatar=self.downloader.download_img(photo.head_url)
+            if photo.head_url
+            else None,
         )
 
         return self.result(

@@ -1,4 +1,4 @@
-# Astrbot已规定的依赖此处不再填写
+# Astrbot has specified dependencies that are no longer filled in here
 
 tqdm>=4.67.1,<5.0.0
 curl_cffi>=0.13.0,<0.15.0

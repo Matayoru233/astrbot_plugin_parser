@@ -2,6 +2,7 @@ import asyncio
 import html as html_module
 import re
 import zipfile
+from collections.abc import Awaitable
 from datetime import datetime
 from pathlib import Path
 from re import Match
@@ -12,23 +13,24 @@ from PIL import Image
 
 from ..config import PluginConfig
 from ..constants import COMMON_HEADER
-from ..cookie import CookieJar
-from ..data import (
+from ..downloaders import AiohttpDownloader
+from ..exception import ParseException
+from ..models import (
     Author,
+    Content,
     FileContent,
     ImageContent,
-    MediaContent,
+    MediaSource,
     ParseResult,
     Platform,
     SendGroup,
 )
-from ..download import Downloader
-from ..exception import ParseException
+from ..utils.cookie import CookieJar
 from .base import BaseParser, handle
 
 PIXIV_BASE = "https://www.pixiv.net"
 PIXIV_IMG_HEADERS: dict[str, str] = {
-    "Referer": "https://www.pixiv.net/",
+    "Referer": f"{PIXIV_BASE}/",
     "User-Agent": COMMON_HEADER["User-Agent"],
 }
 
@@ -45,7 +47,7 @@ class PixivAPI:
         self._proxy = proxy
         self._timeout = timeout
         self._headers: dict[str, str] = {
-            "Referer": "https://www.pixiv.net/",
+            "Referer": f"{PIXIV_BASE}/",
             "User-Agent": COMMON_HEADER["User-Agent"],
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         }
@@ -258,29 +260,31 @@ class PixivHelper:
 
 
 class PixivParser(BaseParser):
+    """Pixiv 解析器"""
+
     platform: ClassVar[Platform] = Platform(name="pixiv", display_name="Pixiv")
 
-    def __init__(self, config: PluginConfig, downloader: Downloader):
-        super().__init__(config, downloader)
+    def __init__(self, config: PluginConfig):
+        super().__init__(config)
+        self.downloader = AiohttpDownloader(
+            config, headers=PIXIV_IMG_HEADERS, proxy=self.proxy
+        )
+        self._resources.push_async_callback(self.downloader.close)
         self.mycfg = config.parser.pixiv
         self.cookiejar = CookieJar(config, self.mycfg, domain="pixiv.net")
         self.api = PixivAPI(
             cookiejar=self.cookiejar,
             proxy=self.proxy,
-            timeout=self.cfg.common_timeout,
+            timeout=self.cfg.network.common_timeout,
         )
 
-    async def close_session(self) -> None:
-        await self.api.close()
-        await super().close_session()
+        self._resources.push_async_callback(self.api.close)
 
-    async def _build_pdf(
-        self, img_paths_task: asyncio.Task[list[Path]], pid: str
-    ) -> Path:
+    async def _build_pdf(self, img_paths_task: Awaitable[list[Path]], pid: str) -> Path:
         paths = await img_paths_task
         if not paths:
             raise ParseException("漫画图片下载失败")
-        pdf_path = self.cfg.cache_dir / f"pixiv_{pid}.pdf"
+        pdf_path = self.cfg.temp_dir / f"pixiv_{pid}.pdf"
         await asyncio.to_thread(PixivHelper.imgs_to_pdf, paths, pdf_path)
         return pdf_path
 
@@ -293,12 +297,9 @@ class PixivParser(BaseParser):
             raise ParseException("动图帧数据为空")
 
         zip_path = await self.downloader.download_file(
-            zip_url,
-            file_name=f"ugoira_{pid}.zip",
-            headers=PIXIV_IMG_HEADERS,
-            proxy=self.proxy,
+            zip_url, file_name=f"ugoira_{pid}.zip"
         )
-        gif_path = self.cfg.cache_dir / f"pixiv_{pid}.gif"
+        gif_path = self.cfg.temp_dir / f"pixiv_{pid}.gif"
         await asyncio.to_thread(PixivHelper.build_gif_sync, zip_path, frames, gif_path)
         return gif_path
 
@@ -323,27 +324,23 @@ class PixivParser(BaseParser):
         body = await self.api.get_user_detail(uid)
         name = body.get("name", "未知作者")
         avatar_url = body.get("imageBig") or body.get("image")
-        return self.create_author(
-            name=name,
-            avatar_url=avatar_url,
-            headers=PIXIV_IMG_HEADERS,
+        return Author(
+            name,
+            avatar=self.downloader.download_img(avatar_url) if avatar_url else None,
         )
 
-    async def _download_cover(self, cover_url: str) -> list[MediaContent]:
-        """Download a cover image for unrestricted Pixiv content.
+    def _cover_contents(self, cover_url: str) -> list[Content]:
+        """Describe a cover image for unrestricted Pixiv content.
 
         Args:
             cover_url: URL of the cover image.
 
         Returns:
-            Downloaded cover content, or an empty list when unavailable.
+            Cover content, or an empty list when unavailable.
         """
         if not cover_url:
             return []
-        cover_path = await self.downloader.download_img(
-            cover_url, headers=PIXIV_IMG_HEADERS, proxy=self.proxy
-        )
-        return [ImageContent(cover_path)]
+        return [ImageContent(self.downloader.download_img(cover_url))]
 
     async def _get_series_info(self, body: dict[str, Any], user_id: str) -> str:
         """从 seriesNavData 提取系列进度信息"""
@@ -421,29 +418,32 @@ class PixivParser(BaseParser):
         user_id = body.get("userId", "")
         author = await self._get_author(user_id)
 
-        title = body.get("title", "")
+        title = body.get("title") or ""
         text = PixivHelper.build_text(body)
         character_count = int(body.get("characterCount", 0))
 
         # 封面
-        cover_contents = await self._download_cover(body.get("coverUrl", ""))
+        cover_contents = self._cover_contents(body.get("coverUrl", ""))
 
         # 小说正文：直接从 API 的 content 字段获取
         novel_text = body.get("content", "")
         if not novel_text:
             raise ParseException("小说正文为空")
         novel_text = PixivHelper.clean_novel_text(novel_text)
-        txt_path = self.cfg.cache_dir / f"pixiv_{nid}.txt"
+        txt_path = self.cfg.temp_dir / f"pixiv_{nid}.txt"
         await asyncio.to_thread(
             lambda: txt_path.write_text(novel_text, encoding="utf-8")
         )
 
         send_groups: list[SendGroup] = [
-            SendGroup(contents=[], render_card=True, force_merge=False),
             SendGroup(
-                contents=[FileContent(txt_path, name=f"pixiv_{nid}.txt")],
-                render_card=False,
-                force_merge=False,
+                contents=[
+                    FileContent(
+                        MediaSource.from_path(txt_path),
+                        name=txt_path.name,
+                        size=txt_path.stat().st_size,
+                    )
+                ]
             ),
         ]
 
@@ -468,14 +468,14 @@ class PixivParser(BaseParser):
         user_id = body.get("userId", "")
         author = await self._get_author(user_id)
 
-        title = body.get("title", "")
+        title = body.get("title") or ""
         text = PixivHelper.build_text(body)
         page_count = int(body.get("pageCount", 1))
         illust_type = int(body.get("illustType", 0))
         cover_url = body.get("urls", {}).get("regular", "")
         create_date = body.get("createDate", "")
 
-        cover_contents = await self._download_cover(cover_url)
+        cover_contents = self._cover_contents(cover_url)
 
         # 动图：尝试获取 ugoira meta，失败时回退为普通插画
         ugoira_meta: dict[str, Any] | None = None
@@ -484,30 +484,39 @@ class PixivParser(BaseParser):
             if ugoira_meta is None:
                 illust_type = 0  # 回退为普通插画处理
 
-        send_groups: list[SendGroup] = [
-            SendGroup(contents=[], render_card=True, force_merge=False),
-        ]
+        send_groups: list[SendGroup] = []
 
-        content_contents: list[MediaContent] = []
-        if illust_type == 2:
-            gif_path = await self._build_gif(pid, ugoira_meta)  # type: ignore[arg-type]
-            content_contents.append(ImageContent(gif_path))
+        content_contents: list[Content] = []
+        if illust_type == 2 and ugoira_meta is not None:
+            content_contents.append(
+                ImageContent(
+                    MediaSource(lambda: self._build_gif(pid, ugoira_meta)),
+                    format="gif",
+                )
+            )
         else:
             pages = await self.api.get_pages(pid)
-            img_urls = [p.get("urls", {}).get("original", "") for p in pages]
-            img_urls = [u for u in img_urls if u]
-            if not img_urls:
+            for page in pages:
+                url = page.get("urls", {}).get("original")
+                if not url:
+                    continue
+                width, height = page.get("width"), page.get("height")
+                dimensions = (
+                    (width, height)
+                    if isinstance(width, int)
+                    and isinstance(height, int)
+                    and min(width, height) > 0
+                    else None
+                )
+                content_contents.append(
+                    ImageContent(
+                        self.downloader.download_img(url),
+                        dimensions=dimensions,
+                    )
+                )
+            if not content_contents:
                 raise ParseException("未找到插画图片")
-            content_contents.extend(
-                self.create_image_contents(img_urls, headers=PIXIV_IMG_HEADERS)
-            )
-        send_groups.append(
-            SendGroup(
-                contents=content_contents,
-                render_card=False,
-                force_merge=False,
-            )
-        )
+        send_groups.append(SendGroup(contents=content_contents))
 
         extra: dict[str, Any] = {}
         if page_count > 1:
@@ -538,7 +547,7 @@ class PixivParser(BaseParser):
         user_id = body.get("userId", "")
         author = await self._get_author(user_id)
 
-        title = body.get("title", "")
+        title = body.get("title") or ""
         text = PixivHelper.build_text(body)
         page_count = int(body.get("pageCount", 1))
         cover_url = body.get("urls", {}).get("regular", "")
@@ -550,7 +559,7 @@ class PixivParser(BaseParser):
         # max_page 限制
         max_page = self.mycfg.max_page or 0
         if max_page > 0 and page_count > max_page:
-            cover_contents = await self._download_cover(cover_url)
+            cover_contents = self._cover_contents(cover_url)
             max_page_msg = (
                 f"漫画共 {page_count} 页，超过最大页数 {max_page}，跳过下载。"
             )
@@ -565,18 +574,15 @@ class PixivParser(BaseParser):
                 text=text,
                 url=f"{PIXIV_BASE}/artworks/{pid}",
                 contents=cover_contents,
-                send_groups=[  # 如果只构建卡片会再发一次纯文本，不确定是不是sender的bug，先用发送封面图缓解
-                    SendGroup(contents=[], render_card=True, force_merge=False),
-                    SendGroup(
-                        contents=cover_contents, render_card=False, force_merge=False
-                    ),
+                send_groups=[
+                    SendGroup(contents=cover_contents),
                 ],
                 timestamp=PixivHelper.parse_timestamp(create_date),
                 extra=extra,
             )
 
         # 封面
-        cover_contents = await self._download_cover(cover_url)
+        cover_contents = self._cover_contents(cover_url)
 
         # 下载漫画页并构建 PDF
         pages = await self.api.get_pages(pid)
@@ -585,20 +591,15 @@ class PixivParser(BaseParser):
         if not img_urls:
             raise ParseException("未找到漫画图片")
 
-        img_paths_task = asyncio.create_task(
-            self.downloader.download_imgs_without_raise(
-                img_urls, headers=PIXIV_IMG_HEADERS, proxy=self.proxy
+        pdf_source = MediaSource(
+            lambda: self._build_pdf(
+                self.downloader.download_imgs_without_raise(img_urls),
+                pid,
             )
         )
-        pdf_task = asyncio.create_task(self._build_pdf(img_paths_task, pid))
 
         send_groups: list[SendGroup] = [
-            SendGroup(contents=[], render_card=True, force_merge=False),
-            SendGroup(
-                contents=[FileContent(pdf_task, name=f"pixiv_{pid}.pdf")],
-                render_card=False,
-                force_merge=False,
-            ),
+            SendGroup(contents=[FileContent(pdf_source, name=f"pixiv_{pid}.pdf")]),
         ]
 
         extra: dict[str, Any] = {}
