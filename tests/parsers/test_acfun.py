@@ -1,0 +1,232 @@
+"""Test AcFun videos and community posts."""
+
+import asyncio
+import json
+import socket
+import subprocess
+from shutil import which
+from urllib.parse import urlsplit
+
+import pytest
+from aiohttp import web
+
+from data.plugins.astrbot_plugin_parser.core.downloaders import YtDlpDownloader
+from data.plugins.astrbot_plugin_parser.core.exception import (
+    ParseException,
+    SizeLimitException,
+)
+from data.plugins.astrbot_plugin_parser.core.models import MediaSource
+from data.plugins.astrbot_plugin_parser.core.parsers.acfun import AcfunParser
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+
+MOMENT = CASES["acfun"]["moment"]
+
+
+@pytest.mark.asyncio
+async def test_moment_extracts_text_and_uses_each_image_once(
+    make_parser, http, response, downloader
+):
+    parser = make_parser(AcfunParser)
+    image = "https://cdn.example/photo.jpg"
+    http.get.side_effect = [
+        response(
+            {
+                "moment": {
+                    "text": "Community post",
+                    "user": {"name": "Alice"},
+                    "imgs": [{"expandedUrl": image}, {"originUrl": image}],
+                }
+            }
+        )
+    ]
+
+    result = await parser.parse(*parser.search_url(MOMENT.url))
+
+    assert result.url == MOMENT.url
+    assert result.text == "Community post"
+    assert result.author and result.author.name == "Alice"
+    assert len(result.img_contents) == 1
+    assert result.send_groups[0].contents == result.img_contents
+    assert http.get.call_args.kwargs["params"] == {
+        "momentId": urlsplit(MOMENT.url).path.rstrip("/").rsplit("/", 1)[-1]
+    }
+    assert downloader.download_img.call_args.args == (image,)
+
+
+@pytest.mark.asyncio
+async def test_moment_rejects_deleted_post(make_parser, http, response):
+    parser = make_parser(AcfunParser)
+    http.get.side_effect = [response({})]
+
+    with pytest.raises(ParseException):
+        await parser.parse(*parser.search_url(MOMENT.url))
+
+
+@pytest.mark.asyncio
+async def test_video_extracts_playlist_and_separates_preview_card(
+    make_parser, http, response, tmp_path, ytdlp_downloader
+):
+    parser = make_parser(AcfunParser)
+    playlist = "https://cdn.example/playlist.m3u8"
+    metadata = {
+        "title": "Sample video",
+        "description": "Video description",
+        "user": {"name": "Alice"},
+        "currentVideoInfo": {
+            "ksPlayJson": json.dumps(
+                {
+                    "adaptationSet": [
+                        {
+                            "representation": [
+                                {"url": playlist, "width": 1280, "height": 720}
+                            ]
+                        }
+                    ]
+                }
+            )
+        },
+    }
+    # Ajaxpipe embeds the JSON in an escaped script fragment.
+    script_data = json.dumps(json.dumps(metadata))[1:-1]
+    http.get.side_effect = [
+        response(html=f"<script>window.videoInfo = {script_data}</script>")
+    ]
+    case = CASES["acfun"]["video"]
+    acid = int(urlsplit(case.url).path.rstrip("/").rsplit("/ac", 1)[-1])
+    destination = tmp_path / f"ac{acid}.mp4"
+
+    async def load_video():
+        return destination
+
+    download = ytdlp_downloader.download_hls_video
+    download.return_value = MediaSource.from_url(playlist, load_video)
+    result = await parser.parse(*parser.search_url(case.url))
+
+    (video,) = result.video_contents
+    assert video.url == playlist
+    assert video.dimensions == (1280, 720)
+    assert await video.source.get_path() == destination
+    download.assert_called_once_with(
+        playlist,
+        video_name=f"acfun_{acid}_remuxed.mp4",
+        legacy_cache_name=f"acfun_{acid}.mp4",
+    )
+    assert result.title == "Sample video"
+    assert result.text == "Video description"
+    assert result.author and result.author.name == "Alice"
+    (media_group,) = result.send_groups
+    assert media_group.contents == [video]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["fresh", "legacy-cache", "over-limit"])
+@pytest.mark.skipif(
+    not which("ffmpeg") or not which("ffprobe"), reason="Requires FFmpeg"
+)
+async def test_video_packages_transport_stream_as_mp4(
+    mode, make_parser_config, tmp_path
+):
+    config = make_parser_config("acfun")
+    headers = {"referer": "https://www.acfun.cn/", "cookie": "example=test"}
+    downloader = YtDlpDownloader(config, headers=headers)
+    legacy_cache_name = "acfun_39477926.mp4"
+    video_name = "acfun_39477926_remuxed.mp4"
+    cached = mode == "legacy-cache"
+    transport_stream = tmp_path / (legacy_cache_name if cached else "sample.ts")
+    await asyncio.to_thread(
+        subprocess.run,
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=size=32x32",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine",
+            "-t",
+            "1",
+            "-c:v",
+            "mpeg2video",
+            "-c:a",
+            "mp2",
+            "-f",
+            "mpegts",
+            str(transport_stream),
+        ],
+        check=True,
+    )
+
+    segment_requests = []
+
+    async def manifest(request):
+        assert request.headers["Referer"] == headers["referer"]
+        assert request.cookies.get("example") == "test"
+        return web.Response(
+            text="#EXTM3U\n#EXT-X-TARGETDURATION:1\n"
+            "#EXTINF:1,\nsegment0.ts\n#EXTINF:1,\nsegment1.ts\n#EXT-X-ENDLIST\n"
+        )
+
+    async def segment(request):
+        assert request.headers["Referer"] == headers["referer"]
+        assert request.cookies.get("example") == "test"
+        segment_requests.append(request.path)
+        return web.FileResponse(transport_stream)
+
+    app = web.Application()
+    app.router.add_get("/playlist.m3u8", manifest)
+    app.router.add_get("/segment{index}.ts", segment)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            await web.SockSite(runner, listener).start()
+            playlist = f"http://127.0.0.1:{port}/playlist.m3u8"
+            source = downloader.download_hls_video(
+                playlist, video_name=video_name, legacy_cache_name=legacy_cache_name
+            )
+            assert source.url == playlist
+            if mode == "over-limit":
+                config.max_size = transport_stream.stat().st_size + 1
+                with pytest.raises(SizeLimitException):
+                    await source.get_path()
+                assert list(tmp_path.iterdir()) == [transport_stream]
+                return
+            result = await source.get_path()
+    finally:
+        await runner.cleanup()
+
+    probe = await asyncio.to_thread(
+        subprocess.run,
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=format_name:stream=codec_name,profile",
+            "-of",
+            "json",
+            str(result),
+        ],
+        capture_output=True,
+        check=True,
+    )
+    media = json.loads(probe.stdout)
+    assert "mp4" in media["format"]["format_name"].split(",")
+    assert media["streams"][0]["codec_name"] == "mpeg2video"
+    assert (media["streams"][1]["codec_name"], media["streams"][1]["profile"]) == (
+        "aac",
+        "LC",
+    )
+    assert result != transport_stream
+    assert (
+        await downloader.download_hls_video(playlist, video_name=video_name) == result
+    )
+    assert sorted(segment_requests) == (
+        [] if cached else ["/segment0.ts", "/segment1.ts"]
+    )

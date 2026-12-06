@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass
+from random import choice
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlparse
 
@@ -9,17 +10,22 @@ from aiohttp import ClientError
 from astrbot.api import logger
 
 from ...config import PluginConfig
-from ...cookie import CookieJar
-from ..base import (
-    BaseParser,
-    Downloader,
-    ParseException,
-    Platform,
-    handle,
+from ...constants import ANDROID_HEADER, IOS_HEADER
+from ...downloaders import AiohttpDownloader
+from ...models import (
+    Author,
+    Content,
+    DynamicContent,
+    ImageContent,
+    SendGroup,
+    VideoContent,
 )
+from ...utils.cookie import CookieJar
+from ..base import BaseParser, ParseException, Platform, handle
 
 if TYPE_CHECKING:
-    from ...data import ParseResult
+    from ...models import ParseResult
+    from .video import Image
 
 
 @dataclass(slots=True)
@@ -30,18 +36,24 @@ class ProbedVideo:
 
 
 class DouyinParser(BaseParser):
-    # 平台信息
+    """抖音解析器"""
+
     platform: ClassVar[Platform] = Platform(name="douyin", display_name="抖音")
+    SHARE_BASE_URL: ClassVar[str] = "https://www.iesdouyin.com"
     PLAY_RATIOS: ClassVar[tuple[str, ...]] = ("1080p", "720p", "540p", "360p")
     TTWID_REGISTER_URL: ClassVar[str] = (
         "https://ttwid.bytedance.com/ttwid/union/register/"
     )
 
-    def __init__(self, config: PluginConfig, downloader: Downloader):
-        super().__init__(config, downloader)
+    def __init__(self, config: PluginConfig):
+        super().__init__(config)
+        self.ios_headers = IOS_HEADER.copy()
+        self.android_headers = ANDROID_HEADER.copy()
         self.mycfg = config.parser.douyin
         self.cookiejar = CookieJar(config, self.mycfg, domain="douyin.com")
         self._set_cookies()
+        self.downloader = AiohttpDownloader(config, proxy=self.proxy)
+        self._resources.push_async_callback(self.downloader.close)
 
     def _set_cookies(self, cookies_str: str = ""):
         """设置cookie到请求头"""
@@ -78,7 +90,6 @@ class DouyinParser(BaseParser):
 
     # https://www.douyin.com/video/7521023890996514083
     # https://www.douyin.com/note/7469411074119322899
-    @handle("", r"(?<![A-Za-z0-9_/=:%?&.-])(?P<vid>\d{18,20})(?!\d)")
     @handle("aweme_id", r"aweme_id[=:/\s]+(?P<vid>\d{10,})")
     @handle("aweme", r"aweme/(?P<vid>\d{10,})")
     @handle("douyin", r"douyin\.com/(?P<ty>video|note)/(?P<vid>\d+)")
@@ -106,9 +117,9 @@ class DouyinParser(BaseParser):
             logger.warning(f"[抖音] canonical share 页解析失败 {share_url}, 错误: {e}")
             raise ParseException("分享已删除或资源直链提取失败, 请稍后再试") from e
 
-    @staticmethod
-    def _build_iesdouyin_url(ty: str, vid: str) -> str:
-        return f"https://www.iesdouyin.com/share/{ty}/{vid}/"
+    @classmethod
+    def _build_iesdouyin_url(cls, ty: str, vid: str) -> str:
+        return f"{cls.SHARE_BASE_URL}/share/{ty}/{vid}/"
 
     @staticmethod
     def _build_m_douyin_url(ty: str, vid: str) -> str:
@@ -123,7 +134,7 @@ class DouyinParser(BaseParser):
         headers.update(
             {
                 "Content-Type": "application/json",
-                "Referer": "https://www.iesdouyin.com/",
+                "Referer": f"{self.SHARE_BASE_URL}/",
             }
         )
         payload = {
@@ -154,7 +165,7 @@ class DouyinParser(BaseParser):
 
         if callback_url := body.get("redirect_url"):
             callback_headers = self._sync_headers_for_url(callback_url)
-            callback_headers["Referer"] = "https://www.iesdouyin.com/"
+            callback_headers["Referer"] = f"{self.SHARE_BASE_URL}/"
             try:
                 async with self.session.get(
                     callback_url,
@@ -172,11 +183,15 @@ class DouyinParser(BaseParser):
         if not self._has_ttwid():
             raise ParseException("ttwid register returned no cookie")
 
-    async def parse_with_redirect(self, url: str) -> "ParseResult":
-        """先重定向再解析，并更新 cookies"""
+    async def parse_with_redirect(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+    ) -> "ParseResult":
+        """Resolve a short link, update cookies, and parse the destination"""
         logger.debug(f"[抖音] 短链重定向请求: {url}")
         async with self.session.get(
-            url, headers=self.ios_headers, allow_redirects=False
+            url, headers=headers or self.ios_headers, allow_redirects=False
         ) as resp:
             logger.debug(f"[抖音] 短链重定向响应状态码: {resp.status}")
             # 从响应中提取 Set-Cookie 并更新
@@ -229,28 +244,28 @@ class DouyinParser(BaseParser):
         logger.debug(
             f"[抖音] 解析成功 - 作者: {video_data.author.nickname}, 描述: {video_data.desc[:50]}..."
         )
-        # 使用新的简洁构建方式
-        contents = []
+        contents: list[Content] = []
+        send_groups: list[SendGroup] = []
 
-        # 添加图片内容
-        if image_urls := video_data.image_urls:
-            logger.debug(f"[抖音] 检测到图文内容，图片数量: {len(image_urls)}")
-            contents.extend(
-                self.create_image_contents(image_urls, headers=self.ios_headers)
+        if video_data.images:
+            contents, send_groups = self._build_gallery(
+                video_data.images, self.ios_headers
             )
 
         # 添加视频内容
-        elif video_data.video:
+        if not contents and video_data.video:
             cover_url = video_data.cover_url
             duration = video_data.video.duration if video_data.video else 0
             logger.debug(f"[抖音] 检测到视频内容，时长: {duration}秒")
             video_headers = self._build_media_headers(url)
             video_url = None
+            size = 0
             if play_token := video_data.play_token:
                 try:
                     probed = await self.probe_video_url(play_token, url)
                     video_url = probed.url
                     video_headers = probed.headers
+                    size = probed.size
                     logger.debug(
                         f"[抖音] play 端点探测成功，文件大小: {probed.size} 字节"
                     )
@@ -259,20 +274,34 @@ class DouyinParser(BaseParser):
             video_url = video_url or video_data.video_url
             if video_url:
                 contents.append(
-                    self.create_video_content(
-                        video_url, cover_url, duration, headers=video_headers
+                    VideoContent(
+                        self.downloader.download_video(
+                            video_url, headers=video_headers
+                        ),
+                        cover=self.downloader.download_img(
+                            cover_url, headers=video_headers
+                        )
+                        if cover_url
+                        else None,
+                        duration=duration,
+                        size=size,
                     )
                 )
 
         # 构建作者
-        author = self.create_author(
-            video_data.author.nickname, video_data.avatar_url, headers=self.ios_headers
+        avatar_url = video_data.author.avatar_url
+        author = Author(
+            video_data.author.nickname,
+            avatar=self.downloader.download_img(avatar_url, headers=self.ios_headers)
+            if avatar_url
+            else None,
         )
 
         return self.result(
             title=video_data.desc,
             author=author,
             contents=contents,
+            send_groups=send_groups,
             timestamp=video_data.create_time,
         )
 
@@ -337,7 +366,7 @@ class DouyinParser(BaseParser):
         return 0
 
     async def parse_slides(self, video_id: str):
-        url = "https://www.iesdouyin.com/web/api/v2/aweme/slidesinfo/"
+        url = f"{self.SHARE_BASE_URL}/web/api/v2/aweme/slidesinfo/"
         params = {
             "aweme_ids": f"[{video_id}]",
             "request_source": "200",
@@ -360,33 +389,68 @@ class DouyinParser(BaseParser):
             slides_data = msgspec.json.decode(
                 response_text, type=SlidesInfo
             ).aweme_details[0]
-        logger.debug(
-            f"[抖音] 幻灯片解析成功 - 作者: {slides_data.name}, 描述: {slides_data.desc[:50]}..."
+        contents, send_groups = self._build_gallery(
+            slides_data.images, self.android_headers
         )
-        contents = []
 
-        # 添加图片内容
-        if image_urls := slides_data.image_urls:
-            logger.debug(f"[抖音] 检测到幻灯片图片，数量: {len(image_urls)}")
-            contents.extend(
-                self.create_image_contents(image_urls, headers=self.android_headers)
+        avatar_url = slides_data.author.avatar_url
+        author = Author(
+            slides_data.author.nickname,
+            avatar=self.downloader.download_img(
+                avatar_url, headers=self.android_headers
             )
-
-        # 添加动态内容
-        if dynamic_urls := slides_data.dynamic_urls:
-            logger.debug(f"[抖音] 检测到幻灯片动态效果，数量: {len(dynamic_urls)}")
-            contents.extend(
-                self.create_dynamic_contents(dynamic_urls, headers=self.android_headers)
-            )
-
-        # 构建作者
-        author = self.create_author(
-            slides_data.name, slides_data.avatar_url, headers=self.android_headers
+            if avatar_url
+            else None,
         )
 
         return self.result(
             title=slides_data.desc,
             author=author,
             contents=contents,
+            send_groups=send_groups,
             timestamp=slides_data.create_time,
         )
+
+    def _build_gallery(
+        self, images: list["Image"], headers: dict[str, str]
+    ) -> tuple[list[Content], list[SendGroup]]:
+        """Build gallery items in page order and retain their chat attachments.
+
+        Args:
+            images: Gallery entries from the page or slides API.
+            headers: Headers to use for media downloads.
+
+        Returns:
+            The ordered gallery and its optional chat send group.
+        """
+        contents: list[Content] = []
+        stills: list[ImageContent] = []
+        clips: list[DynamicContent] = []
+        for image in images:
+            preview = None
+            if image.url_list:
+                width, height = image.width, image.height
+                preview = ImageContent(
+                    self.downloader.download_img(
+                        choice(image.url_list), headers=headers
+                    ),
+                    dimensions=(width, height)
+                    if width and height and min(width, height) > 0
+                    else None,
+                    alt=image.alt or "",
+                )
+                stills.append(preview)
+            if image.video and image.video.play_addr.url_list:
+                clip = DynamicContent(
+                    self.downloader.download_video(
+                        choice(image.video.play_addr.url_list), headers=headers
+                    ),
+                    preview=preview,
+                )
+                clips.append(clip)
+                contents.append(clip)
+            elif preview is not None:
+                contents.append(preview)
+
+        groups = [SendGroup(contents=[*stills, *clips])] if clips else []
+        return contents, groups

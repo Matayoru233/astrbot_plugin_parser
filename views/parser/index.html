@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>万能解析器</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <main class="workspace">
+    <nav class="platform-bar" data-label="platforms">
+      <div class="platform-rail">
+        <button id="platforms-left" class="icon-button scroll-button" type="button"
+          data-icon="chevron-left" data-label="scrollLeft" aria-controls="platform-picker" hidden></button>
+        <div id="platform-picker" class="platform-picker" role="group" data-label="platforms"></div>
+        <button id="platforms-right" class="icon-button scroll-button" type="button"
+          data-icon="chevron-right" data-label="scrollRight" aria-controls="platform-picker" hidden></button>
+      </div>
+      <button id="platforms-button" class="icon-button platform-login" type="button"
+        data-icon="log-in" data-label="login" aria-haspopup="dialog" aria-controls="platforms-dialog"></button>
+    </nav>
+    <form id="parse-form" class="parse-form">
+      <div class="input-controls">
+        <div class="input-row">
+          <span class="input-icon" data-icon="link"></span>
+          <textarea id="source" rows="1" maxlength="8000" data-label="sourceLabel"
+            enterkeyhint="go" spellcheck="false" placeholder="粘贴链接、分享文案或作品编号"></textarea>
+          <button class="icon-button search-button" type="submit" data-icon="search" data-label="Search"></button>
+        </div>
+        <div id="samples" class="sample-picker">
+          <button id="samples-button" class="icon-button" type="button" data-icon="chevron-down"
+            data-label="testLinks" aria-expanded="false" aria-controls="sample-dropdown" disabled></button>
+          <div id="sample-dropdown" class="sample-dropdown" hidden>
+            <ul id="sample-list" class="sample-list"></ul>
+          </div>
+        </div>
+      </div>
+    </form>
+    <section id="results" class="results" data-label="result">
+      <p id="status" class="status result-status" role="status" hidden></p>
+      <div id="result-content"></div>
+    </section>
+    <p id="toast" class="toast" role="status" hidden></p>
+  </main>
+  <dialog id="platforms-dialog" aria-labelledby="platforms-title">
+    <div class="dialog-heading">
+      <h2 id="platforms-title" data-i18n="platforms">解析平台</h2>
+      <button class="icon-button" type="button" data-close="platforms-dialog" data-label="close" data-icon="x"></button>
+    </div>
+    <div id="platform-list"></div>
+  </dialog>
+  <dialog id="login-dialog" aria-labelledby="login-title">
+    <div class="dialog-heading">
+      <h2 id="login-title" data-i18n="login">扫码登录</h2>
+      <button class="icon-button" type="button" data-close="login-dialog" data-label="close" data-icon="x"></button>
+    </div>
+    <div class="login-body">
+      <img id="qr" width="224" height="224" data-label="qrLabel" hidden>
+      <p id="login-status" role="status"></p>
+      <button id="retry-login" class="button secondary" type="button" data-i18n="retry" hidden>重试</button>
+    </div>
+  </dialog>
+  <dialog id="image-dialog" class="image-dialog" aria-label="图片预览" data-label="preview">
+    <button class="icon-button image-close" type="button" data-close="image-dialog" data-label="close" data-icon="x"></button>
+    <img id="expanded-image" alt="">
+  </dialog>
+</body>
+</html>

@@ -1,6 +1,6 @@
 from typing import Any
 
-from msgspec import Struct, convert
+from msgspec import Struct
 
 
 class AuthorInfo(Struct):
@@ -36,8 +36,8 @@ class OpusImage(Struct):
     """图文动态图片信息"""
 
     url: str
-    # width: int
-    # height: int
+    width: int | None = None
+    height: int | None = None
     # size: float
     # aigc: dict[str, Any] | None = None
     # live_url: str | None = None
@@ -69,9 +69,11 @@ class DynamicMajor(Struct):
 
     @property
     def title(self) -> str | None:
-        """获取标题"""
+        """Return the title of the linked video or image post."""
         if self.type == "MAJOR_TYPE_ARCHIVE" and self.archive:
             return self.archive.title
+        if self.type == "MAJOR_TYPE_OPUS" and self.opus:
+            return self.opus.title
         return None
 
     @property
@@ -84,12 +86,12 @@ class DynamicMajor(Struct):
         return None
 
     @property
-    def image_urls(self) -> list[str]:
-        """获取图片URL列表"""
+    def images(self) -> list[OpusImage]:
+        """Return the images in the dynamic post."""
         if self.type == "MAJOR_TYPE_OPUS" and self.opus:
-            return [pic.url for pic in self.opus.pics]
+            return self.opus.pics
         elif self.type == "MAJOR_TYPE_ARCHIVE" and self.archive and self.archive.cover:
-            return [self.archive.cover]
+            return [OpusImage(self.archive.cover)]
         return []
 
     @property
@@ -100,11 +102,18 @@ class DynamicMajor(Struct):
         return None
 
 
+class DynamicBody(Struct):
+    """Separate the author's post text from embedded content metadata."""
+
+    desc: OpusSummary | None = None
+    major: DynamicMajor | None = None
+
+
 class DynamicModule(Struct):
     """动态模块"""
 
     module_author: AuthorInfo
-    module_dynamic: dict[str, Any] | None = None
+    module_dynamic: DynamicBody | None = None
     module_stat: dict[str, Any] | None = None
 
     @property
@@ -126,11 +135,9 @@ class DynamicModule(Struct):
             return 0
 
     @property
-    def major_info(self) -> dict[str, Any] | None:
-        """获取主要内容信息"""
-        if self.module_dynamic:
-            return self.module_dynamic.get("major")
-        return None
+    def major(self) -> DynamicMajor | None:
+        """Return the embedded content of the post, if present."""
+        return self.module_dynamic.major if self.module_dynamic else None
 
 
 class DynamicInfo(Struct):
@@ -141,6 +148,7 @@ class DynamicInfo(Struct):
     visible: bool
     modules: DynamicModule
     basic: dict[str, Any] | None = None
+    orig: dict[str, Any] | None = None
 
     @property
     def name(self) -> str:
@@ -162,39 +170,26 @@ class DynamicInfo(Struct):
 
     @property
     def title(self) -> str | None:
-        """获取标题"""
-        major_info = self.modules.major_info
-        if major_info:
-            major = convert(major_info, DynamicMajor)
-            return major.title
-        return None
+        """Return the title of the embedded content."""
+        return major.title if (major := self.modules.major) else None
 
     @property
     def text(self) -> str | None:
-        """获取文本内容"""
-        major_info = self.modules.major_info
-        if major_info:
-            major = convert(major_info, DynamicMajor)
-            return major.text
-        return None
+        """Prefer the author's post text and fall back to the embedded summary."""
+        body = self.modules.module_dynamic
+        if body and body.desc and body.desc.text:
+            return body.desc.text
+        return major.text if (major := self.modules.major) else None
 
     @property
-    def image_urls(self) -> list[str]:
-        """获取图片URL列表"""
-        major_info = self.modules.major_info
-        if major_info:
-            major = convert(major_info, DynamicMajor)
-            return major.image_urls
-        return []
+    def images(self) -> list[OpusImage]:
+        """Return the images from the main module."""
+        return major.images if (major := self.modules.major) else []
 
     @property
     def cover_url(self) -> str | None:
         """获取封面URL"""
-        major_info = self.modules.major_info
-        if major_info:
-            major = convert(major_info, DynamicMajor)
-            return major.cover_url
-        return None
+        return major.cover_url if (major := self.modules.major) else None
 
 
 class DynamicData(Struct):

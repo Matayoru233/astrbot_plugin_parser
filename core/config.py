@@ -1,11 +1,13 @@
+"""Load and expose the plugin's configuration."""
+
 from __future__ import annotations
 
 import json
 import zoneinfo
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
-from types import MappingProxyType, UnionType
-from typing import Any, Union, get_args, get_origin, get_type_hints
+from types import MappingProxyType
+from typing import Any, get_type_hints
 
 from astrbot.api import logger
 from astrbot.core.config.astrbot_config import AstrBotConfig
@@ -13,20 +15,11 @@ from astrbot.core.star.context import Context
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_plugin_data_path,
     get_astrbot_plugin_path,
+    get_astrbot_temp_path,
 )
 
 
 class ConfigNode:
-    """
-    配置节点, 把 dict 变成强类型对象。
-
-    规则：
-    - schema 来自子类类型注解
-    - 声明字段：读写，写回底层 dict
-    - 未声明字段和下划线字段：仅挂载属性，不写回
-    - 支持 ConfigNode 多层嵌套（lazy + cache）
-    """
-
     _SCHEMA_CACHE: dict[type, dict[str, type]] = {}
     _FIELDS_CACHE: dict[type, set[str]] = {}
 
@@ -38,51 +31,33 @@ class ConfigNode:
     def _fields(cls) -> set[str]:
         return cls._FIELDS_CACHE.setdefault(
             cls,
-            {k for k in cls._schema() if not k.startswith("_")},
+            {key for key in cls._schema() if not key.startswith("_")},
         )
-
-    @staticmethod
-    def _is_optional(tp: type) -> bool:
-        if get_origin(tp) in (Union, UnionType):
-            return type(None) in get_args(tp)
-        return False
 
     def __init__(self, data: MutableMapping[str, Any]):
         object.__setattr__(self, "_data", data)
         object.__setattr__(self, "_children", {})
-        for key, tp in self._schema().items():
-            if key.startswith("_"):
-                continue
-            if key in data:
-                continue
-            if hasattr(self.__class__, key):
-                continue
-            if self._is_optional(tp):
-                continue
-            logger.warning(f"[config:{self.__class__.__name__}] 缺少字段: {key}")
+        for key in self._fields():
+            if key not in data:
+                logger.warning(f"[{self.__class__.__name__}] miss key: {key}")
 
     def __getattr__(self, key: str) -> Any:
-        if key in self._fields():
-            value = self._data.get(key)
-            tp = self._schema().get(key)
+        if key not in self._fields():
+            raise AttributeError(key)
 
-            if isinstance(tp, type) and issubclass(tp, ConfigNode):
-                children: dict[str, ConfigNode] = self.__dict__["_children"]
-                if key not in children:
-                    if not isinstance(value, MutableMapping):
-                        raise TypeError(
-                            f"[config:{self.__class__.__name__}] "
-                            f"字段 {key} 期望 dict，实际是 {type(value).__name__}"
-                        )
-                    children[key] = tp(value)
-                return children[key]
-
-            return value
-
-        if key in self.__dict__:
-            return self.__dict__[key]
-
-        raise AttributeError(key)
+        value = self._data.get(key)
+        field_type = self._schema()[key]
+        if isinstance(field_type, type) and issubclass(field_type, ConfigNode):
+            children: dict[str, ConfigNode] = self.__dict__["_children"]
+            if key not in children:
+                if not isinstance(value, MutableMapping):
+                    raise TypeError(
+                        f"[{self.__class__.__name__}] "
+                        f"key {key} requires a mapping, got {type(value).__name__}"
+                    )
+                children[key] = field_type(value)
+            return children[key]
+        return value
 
     def __setattr__(self, key: str, value: Any) -> None:
         if key in self._fields():
@@ -91,31 +66,17 @@ class ConfigNode:
         object.__setattr__(self, key, value)
 
     def raw_data(self) -> Mapping[str, Any]:
-        """
-        底层配置 dict 的只读视图
-        """
         return MappingProxyType(self._data)
 
     def save_config(self) -> None:
-        """
-        保存配置到磁盘（仅允许在根节点调用）
-        """
         if not isinstance(self._data, AstrBotConfig):
             raise RuntimeError(
-                f"{self.__class__.__name__}.save_config() 只能在根配置节点上调用"
+                f"{self.__class__.__name__}.save_config() requires AstrBotConfig"
             )
         self._data.save_config()
 
 
 class ConfigNodeContainer:
-    """
-    配置节点容器, 把 list 的 dict 变成 dict 的对象集合。
-
-    - nodes: list[dict[str, Any]]
-    - item_cls 用于包装 dict 成强类型节点
-    - key_name 作为属性名访问, 默认为 "__template_key"
-    """
-
     def __init__(
         self,
         nodes: list[dict[str, Any]],
@@ -126,10 +87,10 @@ class ConfigNodeContainer:
         for node in nodes:
             key = node.get(key_name)
             if not key:
-                logger.warning(f"[node] 缺少 {key_name}，已跳过")
+                logger.warning(f"[node] miss {key_name},skipped")
                 continue
             if key in self._nodes:
-                logger.warning(f"[node] {key} 重复配置，已覆盖")
+                logger.warning(f"[node] {key} duplicated, covered")
             self._nodes[key] = item_cls(node)
 
     def __getattr__(self, name: str) -> ConfigNode:
@@ -145,9 +106,6 @@ class ConfigNodeContainer:
 
     def items(self):
         return self._nodes.items()
-
-
-# ================ 插件自定义配置 ==================
 
 
 class ParserItem(ConfigNode):
@@ -166,6 +124,7 @@ class ParserItem(ConfigNode):
     video_codec: str | None
     video_format: str | None
     block_pcdn: bool | None
+    card_text_limit: int | None
     metube_url: str | None
     wait_timeout: int | None
     delete_after_fetch: bool | None
@@ -173,10 +132,6 @@ class ParserItem(ConfigNode):
     max_page: int | None
     image_send_mode: str | None
     send_blue_links: bool | None
-    qzone_credential_source: str | None
-    snowluma_http_url: str | None
-    snowluma_access_token: str | None
-    snowluma_credential_cache_seconds: int | None
 
     @property
     def name(self) -> str:
@@ -191,14 +146,14 @@ class ParserConfig(ConfigNodeContainer):
     instagram: ParserItem
     kuaishou: ParserItem
     metube: ParserItem
-    ncm: ParserItem
     nga: ParserItem
+    pixiv: ParserItem
     tiktok: ParserItem
-    twitter: ParserItem
     weibo: ParserItem
+    x: ParserItem
     xiaoheihe: ParserItem
     zhihu: ParserItem
-    xhs: ParserItem
+    xiaohongshu: ParserItem
     youtube: ParserItem
     shipinhao: ParserItem
     qzone: ParserItem
@@ -213,7 +168,9 @@ class ParserConfig(ConfigNodeContainer):
         return [k for k, v in self._nodes.items() if getattr(v, "enable", True)]
 
 
-class PluginConfig(ConfigNode):
+class ParseRules(ConfigNode):
+    """Configure when parsing runs and which media it accepts."""
+
     whitelist: list[str]
     blacklist: list[str]
 
@@ -225,51 +182,68 @@ class PluginConfig(ConfigNode):
     source_max_size: int
     source_max_minute: int
 
-    audio_to_file: bool
-    single_heavy_render_card: bool
-    forward_threshold: int
 
+class SendConfig(ConfigNode):
+    """Configure how parsed media is sent to chat."""
+
+    render_card: bool
+    forward_threshold: int
+    audio_to_file: bool
     show_download_fail_tip: bool
+
+
+class NetworkConfig(ConfigNode):
+    """Configure request timeouts, retries, and the proxy address."""
+
+    common_timeout: int
     download_timeout: int
     download_retry_times: int
-    common_timeout: int
+    proxy: str
 
-    proxy: str | None
 
-    clean_cron: str
+class PluginConfig(ConfigNode):
+    rules: ParseRules
+    send: SendConfig
+    network: NetworkConfig
 
     parsers_template: list[dict[str, Any]]
 
     _plugin_name = "astrbot_plugin_parser"
+
     def __init__(self, config: AstrBotConfig, context: Context):
+        send_config = config.get("send")
+        if isinstance(send_config, MutableMapping):
+            legacy_render_card = send_config.pop("single_heavy_render_card", None)
+            if legacy_render_card is not None and "render_card" not in send_config:
+                send_config["render_card"] = legacy_render_card
         super().__init__(config)
         self.context = context
         self.admins_id = self.context.get_config().get("admins_id", [])
 
-        # ---------- 内置配置 ----------
         self.emoji_cdn = "https://cdn.jsdelivr.net/npm/emoji-datasource-facebook@14.0.0/img/facebook/64/"
-        self.emoji_style = "FACEBOOK"  # 可选：APPLE、FACEBOOK、GOOGLE、TWITTER
+        self.emoji_style = "FACEBOOK"
 
-        # ---------- 派生字段 ----------
-        self.proxy = self.proxy or None
-        self.max_duration = self.source_max_minute * 60
-        self.max_size = self.source_max_size * 1024 * 1024
+        self.max_duration = self.rules.source_max_minute * 60
+        self.max_size = self.rules.source_max_size * 1024 * 1024
+        self.result_ttl = 900
 
         tz = context.get_config().get("timezone")
         self.timezone = (
             zoneinfo.ZoneInfo(tz) if tz else zoneinfo.ZoneInfo("Asia/Shanghai")
         )
 
-        # ---------- 路径 ----------
         self.data_dir = Path(get_astrbot_plugin_data_path()) / self._plugin_name
         self.plugin_dir = Path(get_astrbot_plugin_path()) / self._plugin_name
-        self.cache_dir = self.data_dir / "cache"
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.temp_dir = Path(get_astrbot_temp_path())
         self.cookie_dir = self.data_dir / "cookies"
         self.cookie_dir.mkdir(parents=True, exist_ok=True)
         self.default_template_file = self.plugin_dir / "default_template.json"
+        self.sample_file = self.plugin_dir / "tests" / "parsers" / "cases.toml"
+        self.resource_dir = self.plugin_dir / "resources"
+        self.logo_dir = self.resource_dir / "logos"
+        self.video_button_path = self.resource_dir / "media_button.png"
+        self.font_path = self.resource_dir / "HYSongYunLangHeiW-1.ttf"
 
-        # ---------- Parser ----------
         if not self.parsers_template:
             self.parsers_template[:] = self.load_parser_template(
                 self.default_template_file
@@ -283,18 +257,18 @@ class PluginConfig(ConfigNode):
         try:
             with file.open(encoding="utf-8-sig") as f:
                 template = json.loads(f.read())
-                logger.info(f"[parser] 加载模板成功: {file}")
+                logger.info(f"template loaded: {file}")
                 return template
         except Exception as e:
-            logger.error(f"[parser] 加载模板失败: {e}")
+            logger.error(f"template loaded failed: {e}")
             return []
 
     def add_blacklist(self, umo: str):
-        if umo not in self.blacklist:
-            self.blacklist.append(umo)
+        if umo not in self.rules.blacklist:
+            self.rules.blacklist.append(umo)
             self.save_config()
 
     def remove_blacklist(self, umo: str):
-        if umo in self.blacklist:
-            self.blacklist.remove(umo)
+        if umo in self.rules.blacklist:
+            self.rules.blacklist.remove(umo)
             self.save_config()

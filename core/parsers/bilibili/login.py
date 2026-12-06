@@ -2,14 +2,18 @@ import asyncio
 import io
 import json
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 
-import qrcode
+from aiohttp import ClientSession
 from bilibili_api import Credential
-from curl_cffi.requests import AsyncSession
+from qrcode import QRCode
+from qrcode.constants import ERROR_CORRECT_M
 
 from astrbot.api import logger
 
 from ...config import PluginConfig
+from ...models import LoginEvent, LoginStatus
+from .common import WEB_BASE_URL
 
 QR_GENERATE_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
 QR_POLL_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll"
@@ -25,7 +29,7 @@ QR_HEADERS = {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     ),
-    "Referer": "https://www.bilibili.com/",
+    "Referer": f"{WEB_BASE_URL}/",
 }
 
 CREDENTIAL_KEYS = ("SESSDATA", "bili_jct", "DedeUserID")
@@ -65,8 +69,29 @@ class BilibiliLogin:
     def __init__(self, config: PluginConfig):
         self.credential_file = config.data_dir / "cookies" / "bilibili_credential.json"
         self.raw_cookies = config.parser.bilibili.cookies
+        self.proxy = config.network.proxy if config.parser.bilibili.use_proxy else None
         self._credential: Credential | None = None
         self._qr_key: str | None = None
+        self._login_lock = asyncio.Lock()
+
+    async def run(self) -> AsyncGenerator[LoginEvent, None]:
+        """Run the QR login flow with exclusive access to the shared QR key.
+
+        Yields:
+            The QR image and subsequent login status updates.
+        """
+        async with self._login_lock:
+            try:
+                qr_code = await self.login_with_qrcode()
+                yield LoginEvent(LoginStatus.QR_READY, qr_code=qr_code)
+                async with aclosing(self.check_qr_state()) as statuses:
+                    async for status in statuses:
+                        yield LoginEvent(status)
+            except Exception:
+                logger.exception("Bilibili QR login failed")
+                yield LoginEvent(LoginStatus.FAILED)
+            finally:
+                self._qr_key = None
 
     def _save_credential(self):
         """存储哔哩哔哩登录凭证"""
@@ -104,47 +129,55 @@ class BilibiliLogin:
 
     async def login_with_qrcode(self) -> bytes:
         """通过二维码登录获取哔哩哔哩登录凭证"""
-        async with AsyncSession(impersonate="chrome131", headers=QR_HEADERS) as session:
-            resp = await session.get(QR_GENERATE_URL, timeout=15)
-            payload = (resp.json() or {}).get("data") or {}
+        async with ClientSession(headers=QR_HEADERS) as session:
+            async with session.get(
+                QR_GENERATE_URL, timeout=15, proxy=self.proxy
+            ) as response:
+                payload = (await response.json() or {}).get("data") or {}
 
         url = payload.get("url")
         qr_key = payload.get("qrcode_key")
         if not url or not qr_key:
-            raise ValueError(f"获取哔哩哔哩登录二维码失败: {payload}")
+            raise ValueError("Bilibili did not return a QR URL and key")
 
         self._qr_key = qr_key
-        qr = qrcode.QRCode(
-            error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=10, border=2
-        )
+        qr = QRCode(error_correction=ERROR_CORRECT_M, box_size=10, border=2)
         qr.add_data(url)
         qr.make(fit=True)
         buffer = io.BytesIO()
-        qr.make_image(fill_color="black", back_color="white").save(buffer, format="PNG")
+        qr.make_image(fill_color="black", back_color="white").save(buffer)
         return buffer.getvalue()
 
-    async def check_qr_state(self) -> AsyncGenerator[str, None]:
-        """检查二维码登录状态"""
+    async def check_qr_state(self) -> AsyncGenerator[LoginStatus, None]:
+        """Poll the platform and save the credential after confirmation.
+
+        Yields:
+            The scan confirmation and final login status.
+        """
         if not self._qr_key:
-            yield "未找到二维码, 请重新生成"
+            yield LoginStatus.FAILED
             return
 
         scan_tip_pending = True
 
-        async with AsyncSession(impersonate="chrome131", headers=QR_HEADERS) as session:
+        async with ClientSession(headers=QR_HEADERS) as session:
             for _ in range(30):
-                resp = await session.get(
-                    QR_POLL_URL, params={"qrcode_key": self._qr_key}, timeout=15
-                )
-                payload = (resp.json() or {}).get("data") or {}
+                async with session.get(
+                    QR_POLL_URL,
+                    params={"qrcode_key": self._qr_key},
+                    timeout=15,
+                    proxy=self.proxy,
+                ) as response:
+                    payload = (await response.json() or {}).get("data") or {}
                 status = payload.get("code")
 
                 if status == QR_STATUS_SUCCESS:
                     cookies = parse_qr_login_cookies(
-                        payload, resp.headers.get_list("set-cookie")
+                        payload, response.headers.getall("Set-Cookie", [])
                     )
                     if not cookies.get("SESSDATA"):
-                        yield "登录成功, 但未能提取 SESSDATA, 请重新扫码"
+                        logger.warning("Bilibili QR login did not return SESSDATA")
+                        yield LoginStatus.FAILED
                         return
                     logger.debug(
                         "哔哩哔哩扫码登录: SESSDATA 取自 %s",
@@ -159,27 +192,36 @@ class BilibiliLogin:
                         ac_time_value=payload.get("refresh_token") or "",
                     )
                     self._save_credential()
-                    yield "登录成功"
+                    yield LoginStatus.SUCCESS
                     return
 
                 if status == QR_STATUS_CONFIRM:
                     if scan_tip_pending:
-                        yield "二维码已扫描, 请确认登录"
+                        yield LoginStatus.SCANNED
                         scan_tip_pending = False
                 elif status == QR_STATUS_EXPIRED:
-                    yield "二维码过期, 请重新生成"
+                    yield LoginStatus.EXPIRED
                     return
                 await asyncio.sleep(2)
 
-        yield "二维码登录超时, 请重新生成"
+        yield LoginStatus.TIMEOUT
 
     def _cookies_to_dict(self, cookies_str: str) -> dict[str, str]:
-        """将 cookies 字符串转换为字典"""
-        res = {}
-        for cookie in cookies_str.split(";"):
-            name, value = cookie.strip().split("=", 1)
-            res[name] = value
-        return res
+        """Parse a copied Cookie header, skipping malformed fragments.
+
+        Args:
+            cookies_str: Semicolon-separated cookie pairs from the configuration.
+
+        Returns:
+            Cookie names and values for credential initialization.
+        """
+        cookies = {}
+        for fragment in cookies_str.split(";"):
+            name, separator, value = fragment.partition("=")
+            name = name.strip()
+            if separator and name:
+                cookies[name] = value.strip()
+        return cookies
 
     async def _init_credential(self):
         """初始化哔哩哔哩登录凭证"""
@@ -223,7 +265,9 @@ class BilibiliLogin:
         if not cv_valid:
             # bilibili-api 的 check_valid 对有效凭证也会间歇性返回 False
             # (接口误报), 同一凭证往往仍可正常解析, 告警放行而非直接拦截
-            logger.warning("哔哩哔哩凭证 check_valid 未通过(可能为接口误报, 跳过拦截继续使用)")
+            logger.warning(
+                "哔哩哔哩凭证 check_valid 未通过(可能为接口误报, 跳过拦截继续使用)"
+            )
 
         try:
             need_refresh = await self._credential.check_refresh()

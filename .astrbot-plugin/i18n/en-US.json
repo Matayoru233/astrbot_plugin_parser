@@ -1,0 +1,57 @@
+{
+  "metadata": {
+    "display_name": "Link Parser"
+  },
+  "views": {
+    "parser": {
+      "title": "Link Parser",
+      "description": "Parse shared links, preview and download media",
+      "platforms": "Platforms",
+      "sourceLabel": "Link or share text",
+      "placeholder": "Paste a link, share text, or a content ID",
+      "testLinks": "Test links",
+      "scrollLeft": "Scroll platforms left",
+      "scrollRight": "Scroll platforms right",
+      "result": "Result",
+      "close": "Close",
+      "login": "QR sign-in",
+      "qrLabel": "Sign-in QR code",
+      "retry": "Retry",
+      "preview": "View full image",
+      "image": "Image",
+      "copyLink": "Copy original link",
+      "copyText": "Copy text",
+      "repost": "Original post",
+      "download": "Download",
+      "copied": "Copied",
+      "copyFailed": "Clipboard unavailable",
+      "parsing": "Parsing…",
+      "loadingMedia": "Preparing media…",
+      "loading": "Loading…",
+      "noPlatforms": "No parsers are enabled",
+      "requestFailed": "Request failed. Try again.",
+      "downloadFailed": "Download failed. Parse the link again or retry.",
+      "previewFailed": "Preview unavailable. Download to open this file.",
+      "unsupported": "Unsupported link or parser disabled.",
+      "invalidInput": "Enter a valid link or content ID.",
+      "busy": "Too many active requests. Try again shortly.",
+      "expiredResult": "Result expired. Parse the link again.",
+      "mediaUnavailable": "Media unavailable.",
+      "loginRequired": "This content requires sign-in or valid credentials.",
+      "contentUnavailable": "The original content is no longer available.",
+      "parseFailed": "Parsing failed. Check the link or try again.",
+      "timeout": "Parsing or media download timed out.",
+      "limit": "The media exceeds the size or duration limit.",
+      "loginStates": {
+        "starting": "Generating QR code…",
+        "qr_ready": "Scan with the platform app.",
+        "scanned": "Scanned. Confirm in the app.",
+        "success": "Signed in.",
+        "expired": "The QR code expired.",
+        "timeout": "Sign-in timed out.",
+        "failed": "Sign-in failed.",
+        "busy": "Sign-in is already in progress."
+      }
+    }
+  }
+}
