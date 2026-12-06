@@ -4,7 +4,11 @@
     "enable": true,
     "use_proxy": false,
     "cookies": "",
-    "video_codecs": "AVC",
+    "video_codec_list": [
+      "AVC",
+      "AV1",
+      "HEV"
+    ],
     "video_quality": "_720P",
     "block_pcdn": false
   },
@@ -21,16 +25,14 @@
     "cookies": ""
   },
   {
-    "__template_key": "weibo",
+    "__template_key": "xiaohongshu",
     "enable": true,
     "use_proxy": false,
-    "cookies": ""
-  },
-  {
-    "__template_key": "xhs",
-    "enable": true,
-    "use_proxy": false,
-    "cookies": ""
+    "cookies": "",
+    "video_codec_list": [
+      "AVC",
+      "HEV"
+    ]
   },
   {
     "__template_key": "xiaoheihe",
@@ -41,5 +43,18 @@
     "use_original_image": true,
     "mixed_layout": true,
     "video_send_mode": "first"
+  },
+  {
+    "__template_key": "weibo",
+    "enable": true,
+    "use_proxy": false,
+    "cookies": ""
+  },
+  {
+    "__template_key": "zhihu",
+    "enable": true,
+    "use_proxy": false,
+    "cookies": "",
+    "card_text_limit": 2000
   }
 ]

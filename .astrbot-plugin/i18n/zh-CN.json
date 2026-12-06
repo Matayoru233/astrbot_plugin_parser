@@ -1,0 +1,57 @@
+{
+  "metadata": {
+    "display_name": "万能解析器"
+  },
+  "views": {
+    "parser": {
+      "title": "万能解析器",
+      "description": "解析分享链接、预览并下载媒体",
+      "platforms": "解析平台",
+      "sourceLabel": "链接或分享文案",
+      "placeholder": "粘贴链接、分享文案或作品编号",
+      "testLinks": "测试链接",
+      "scrollLeft": "向左滚动平台",
+      "scrollRight": "向右滚动平台",
+      "result": "解析结果",
+      "close": "关闭",
+      "login": "扫码登录",
+      "qrLabel": "登录二维码",
+      "retry": "重试",
+      "preview": "查看大图",
+      "image": "图片",
+      "copyLink": "复制原链接",
+      "copyText": "复制正文",
+      "repost": "转发原帖",
+      "download": "下载",
+      "copied": "已复制",
+      "copyFailed": "无法访问剪贴板",
+      "parsing": "正在解析…",
+      "loadingMedia": "正在准备媒体…",
+      "loading": "加载中…",
+      "noPlatforms": "没有已启用的解析平台",
+      "requestFailed": "请求失败，请重试",
+      "downloadFailed": "下载失败，请重新解析或重试",
+      "previewFailed": "无法在浏览器中预览，可下载后打开",
+      "unsupported": "链接不受支持，或对应平台尚未启用",
+      "invalidInput": "请输入有效链接或作品编号",
+      "busy": "解析任务较多，请稍后重试",
+      "expiredResult": "解析结果已过期，请重新解析",
+      "mediaUnavailable": "媒体文件获取失败",
+      "loginRequired": "该内容需要登录或有效凭证",
+      "contentUnavailable": "原内容已失效或无法访问",
+      "parseFailed": "解析失败，请检查链接或稍后重试",
+      "timeout": "解析或媒体下载超时",
+      "limit": "媒体超过大小或时长限制",
+      "loginStates": {
+        "starting": "正在生成二维码…",
+        "qr_ready": "请使用平台 App 扫码",
+        "scanned": "已扫码，请在 App 中确认",
+        "success": "登录成功",
+        "expired": "二维码已过期",
+        "timeout": "登录超时",
+        "failed": "登录失败",
+        "busy": "此平台已有登录流程"
+      }
+    }
+  }
+}

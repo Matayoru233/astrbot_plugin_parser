@@ -2,13 +2,15 @@ import re
 from random import choice
 from time import time
 from typing import Any, ClassVar
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from aiohttp import ClientError
 
 from ..config import PluginConfig
-from ..data import MediaContent
-from ..download import Downloader
+from ..constants import COMMON_HEADER
+from ..downloaders import AiohttpDownloader
+from ..exception import ContentUnavailableError, LoginRequiredError
+from ..models import Author, Content, VideoContent
 from .base import BaseParser, ParseException, Platform, handle
 
 
@@ -27,16 +29,16 @@ class ShipinhaoParser(BaseParser):
 
     # 平台信息
     platform: ClassVar[Platform] = Platform(name="shipinhao", display_name="微信视频号")
+    BASE_URL: ClassVar[str] = "https://channels.weixin.qq.com"
+    YUANBAO_BASE_URL: ClassVar[str] = "https://yuanbao.tencent.com"
 
     # 腾讯元宝：视频号分享链接解析接口（借其登录态签发合法 token）
-    PARSE_URL = "https://yuanbao.tencent.com/api/weixin/get_parse_result"
+    PARSE_URL: ClassVar[str] = f"{YUANBAO_BASE_URL}/api/weixin/get_parse_result"
     # 视频号网页预览：拿到带 token 后返回真实视频直链
-    FEED_INFO_URL = (
-        "https://channels.weixin.qq.com/finder-preview/api/feed/get_feed_info"
-    )
+    FEED_INFO_URL: ClassVar[str] = f"{BASE_URL}/finder-preview/api/feed/get_feed_info"
 
-    def __init__(self, config: PluginConfig, downloader: Downloader):
-        super().__init__(config, downloader)
+    def __init__(self, config: PluginConfig):
+        super().__init__(config)
         self.mycfg = config.parser.shipinhao
         # 元宝登录 Cookie（原始 Cookie 串，形如 "hy_source=web; hy_user=...; ..."）
         self.yuanbao_cookie = (self.mycfg.cookies or "").strip()
@@ -46,8 +48,8 @@ class ShipinhaoParser(BaseParser):
             "accept": "application/json, text/plain, */*",
             "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
             "content-type": "application/json",
-            "origin": "https://yuanbao.tencent.com",
-            "referer": "https://yuanbao.tencent.com/chat",
+            "origin": self.YUANBAO_BASE_URL,
+            "referer": f"{self.YUANBAO_BASE_URL}/chat",
             "user-agent": (
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -60,9 +62,13 @@ class ShipinhaoParser(BaseParser):
         }
         # 下载视频号 CDN 资源的请求头
         self.media_headers = {
-            **self.headers,
-            "referer": "https://channels.weixin.qq.com/",
+            **COMMON_HEADER,
+            "referer": f"{self.BASE_URL}/",
         }
+        self.downloader = AiohttpDownloader(
+            config, headers=self.media_headers, proxy=self.proxy
+        )
+        self._resources.push_async_callback(self.downloader.close)
 
     # https://weixin.qq.com/sph/AuCZlx1A3C  （App 复制的短链）
     @handle("weixin.qq.com/sph", r"weixin\.qq\.com/sph/[A-Za-z0-9]+")
@@ -93,7 +99,9 @@ class ShipinhaoParser(BaseParser):
                     "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.40"
                 )
             }
-            async with self.session.get(url, headers=headers, allow_redirects=False) as resp:
+            async with self.session.get(
+                url, headers=headers, allow_redirects=False
+            ) as resp:
                 loc = resp.headers.get("Location")
                 if loc:
                     return loc
@@ -105,7 +113,7 @@ class ShipinhaoParser(BaseParser):
 
     async def _parse_share_url(self, share_url: str) -> tuple[str, str]:
         if not self.yuanbao_cookie:
-            raise ParseException(
+            raise LoginRequiredError(
                 "微信视频号解析需要配置「腾讯元宝」Cookie：\n"
                 "登录 yuanbao.tencent.com 后复制 Cookie 填入插件配置的视频号解析器中。"
             )
@@ -118,7 +126,7 @@ class ShipinhaoParser(BaseParser):
             self.PARSE_URL, json=payload, headers=headers
         ) as resp:
             if resp.status == 401:
-                raise ParseException("元宝 Cookie 已失效，请重新登录并更新 Cookie")
+                raise LoginRequiredError("元宝 Cookie 已失效，请重新登录并更新 Cookie")
             if resp.status >= 400:
                 raise ClientError(f"元宝解析接口 {resp.status} {resp.reason}")
             data: dict[str, Any] = await resp.json()
@@ -131,27 +139,25 @@ class ShipinhaoParser(BaseParser):
         export_id = export_id or result.get("wx_export_id") or ""
 
         if not export_id:
-            raise ParseException("元宝未返回视频号 eid，可能是链接失效或非视频内容")
+            raise ContentUnavailableError(
+                "元宝未返回视频号 eid，可能是链接失效或非视频内容"
+            )
         return token, export_id
 
     # ---------------- Step 2: get_feed_info 拿视频直链 ----------------
 
     async def _get_feed_info(self, export_id: str, token: str) -> dict[str, Any]:
         rid = f"{int(time()):x}-{self._rand_hex(8)}"
-        api_url = (
-            f"{self.FEED_INFO_URL}?_rid={rid}"
-            "&_pageUrl=https%3A%2F%2Fchannels.weixin.qq.com"
-            "%2Ffinder-preview%2Fpages%2Ffeed"
-        )
+        page_url = f"{self.BASE_URL}/finder-preview/pages/feed"
+        api_url = f"{self.FEED_INFO_URL}?_rid={rid}&_pageUrl={quote(page_url, safe='')}"
         referer = (
-            "https://channels.weixin.qq.com/finder-preview/pages/feed"
-            f"?entry_card_type=48&comment_scene=39&appid=0&token={token}"
+            f"{page_url}?entry_card_type=48&comment_scene=39&appid=0&token={token}"
             f"&entry_scene=0&eid={export_id}"
         )
         headers = {
             "accept": "application/json, text/plain, */*",
             "content-type": "application/json",
-            "origin": "https://channels.weixin.qq.com",
+            "origin": self.BASE_URL,
             "referer": referer,
             "user-agent": self.yb_headers["user-agent"],
         }
@@ -186,23 +192,23 @@ class ShipinhaoParser(BaseParser):
         cover_url = feed_info.get("coverUrl") or None
         duration = self._pick_duration(feed_info)
 
-        contents: list[MediaContent] = [
-            self.create_video_content(
-                video_url,
-                cover_url,
-                duration,
-                headers=self.media_headers,
+        contents: list[Content] = [
+            VideoContent(
+                self.downloader.download_video(video_url),
+                cover=self.downloader.download_img(cover_url) if cover_url else None,
+                duration=duration,
             )
         ]
 
-        author = self.create_author(
+        author = Author(
             author_info.get("nickname") or "视频号用户",
-            author_info.get("headImgUrl") or None,
-            headers=self.media_headers,
+            avatar=self.downloader.download_img(avatar_url)
+            if (avatar_url := author_info.get("headImgUrl"))
+            else None,
         )
 
         return self.result(
-            title=feed_info.get("description") or None,
+            title=feed_info.get("description") or "",
             author=author,
             contents=contents,
             timestamp=self._safe_int(feed_info.get("createtime")),

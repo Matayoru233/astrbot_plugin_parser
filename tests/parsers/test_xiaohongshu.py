@@ -1,0 +1,192 @@
+"""Test Xiaohongshu note parsing."""
+
+import json
+from unittest.mock import AsyncMock, Mock, call
+from urllib.parse import urlsplit
+
+import pytest
+
+from data.plugins.astrbot_plugin_parser.core.exception import ParseException
+from data.plugins.astrbot_plugin_parser.core.models import MediaSource
+from data.plugins.astrbot_plugin_parser.core.parsers.xiaohongshu import (
+    XiaohongshuParser,
+)
+from data.plugins.astrbot_plugin_parser.core.service import ParserService
+from data.plugins.astrbot_plugin_parser.core.web_controller import (
+    ParseJob,
+    WebController,
+)
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
+    CASES,
+    Case,
+    case_params,
+)
+
+EXPLORE = CASES["xiaohongshu"]["explore"]
+DISCOVERY_URL = EXPLORE.url.replace("/explore/", "/discovery/item/")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "codec_options", "expected", "discovery"),
+    [
+        ("normal", {}, None, False),
+        ("video", {}, "h264", False),
+        ("video", {"video_codec_list": ["HEV", "AVC"]}, "h265", True),
+        ("video", {"video_codec_list": ["HEV", "AVC"]}, "h264", False),
+    ],
+    ids=["image", "default-avc", "discovery-hev", "hev-unavailable"],
+)
+async def test_note_uses_selected_stream_in_webui_and_chat(
+    kind,
+    codec_options,
+    expected,
+    discovery,
+    make_parser,
+    http,
+    response,
+    downloader,
+    tmp_path,
+    monkeypatch,
+):
+    parser = make_parser(XiaohongshuParser, **codec_options)
+    cover = "https://cdn.example/cover.jpg"
+    video_path = tmp_path / f"{expected}.mp4"
+    video_path.write_bytes(b"video")
+    downloader.download_video.return_value = MediaSource.from_path(video_path)
+    note_id = urlsplit(EXPLORE.url).path.rstrip("/").rsplit("/", 1)[-1]
+    streams = {
+        codec: [
+            {
+                "masterUrl": f"https://cdn.example/{codec}.mp4",
+                "width": 1280,
+                "height": 720,
+                "size": 123456,
+            }
+        ]
+        for codec in ("h264", "h265")
+    }
+    if codec_options and expected == "h264":
+        streams["h265"] = [{}]
+    note = {
+        "type": kind,
+        "title": "Sample note",
+        "desc": "Note body",
+        "user": {"nickname": "Alice", "avatar": ""},
+        "imageList": [{"urlDefault": cover, "width": 800, "height": 600}],
+        "video": {"media": {"stream": streams}},
+    }
+    responses = []
+    if discovery:
+        note["user"] = {"nickName": "Alice", "avatar": ""}
+        note["imageList"] = [{"url": cover}]
+        note.update(time=1700000000123, lastUpdateTime=1700000000123)
+        state = {"noteData": {"data": {"noteData": note}}}
+        responses.append(response(html="<html></html>"))
+    else:
+        state = {"note": {"noteDetailMap": {note_id: {"note": note}}}}
+    responses.append(
+        response(html=f"<script>window.__INITIAL_STATE__={json.dumps(state)}</script>")
+    )
+    http.get.side_effect = responses
+    url = DISCOVERY_URL if discovery else EXPLORE.url
+
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.url == url
+    assert result.title == "Sample note"
+    assert result.text == "Note body"
+    assert result.author and result.author.name == "Alice"
+    assert downloader.download_img.call_args.args == (cover,)
+    if kind == "video":
+        (video,) = result.video_contents
+        assert video.dimensions == (1280, 720)
+        assert video.size == 123456
+        assert not result.img_contents
+        assert await video.get_path() == video_path
+        downloader.download_video.assert_called_once_with(
+            f"https://cdn.example/{expected}.mp4"
+        )
+
+        parser.cfg._plugin_name = "astrbot_plugin_parser"
+        parser.cfg.result_ttl = 60
+        service = ParserService(parser.cfg)
+        monkeypatch.setattr(service, "parse_url", AsyncMock(return_value=result))
+        controller = WebController(Mock(), parser.cfg, service)
+        job = ParseJob(owner=None)
+        await controller._parse_job(job, url, "xiaohongshu")
+
+        video_item = next(item for item in job.media if item.kind == "video")
+        assert video_item.status == "ready"
+        assert video_item.path == video_path
+        assert video_item.preview_url
+    else:
+        (image,) = result.img_contents
+        assert image.dimensions == (800, 600)
+        downloader.download_video.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", case_params("xiaohongshu", "short_com", "short_cn"))
+async def test_short_link_redirects_to_discovery_when_explore_has_no_note(
+    case: Case, make_parser, http, response, downloader
+):
+    parser = make_parser(XiaohongshuParser)
+    short_url = case.url.rsplit(maxsplit=1)[-1]
+    image = "https://cdn.example/discovery.jpg"
+    state = {
+        "noteData": {
+            "data": {
+                "noteData": {
+                    "type": "normal",
+                    "title": "Discovery note",
+                    "desc": "Note body",
+                    "user": {"nickName": "Alice", "avatar": ""},
+                    "time": 1700000000123,
+                    "lastUpdateTime": 1700000000123,
+                    "imageList": [{"url": image}],
+                }
+            }
+        }
+    }
+    http.get.side_effect = [
+        response(status=302, headers={"Location": DISCOVERY_URL}),
+        response(html="<script>window.__INITIAL_STATE__={}</script>"),
+        response(html=f"<script>window.__INITIAL_STATE__={json.dumps(state)}</script>"),
+    ]
+
+    result = await parser.parse(*parser.search_url(case.url))
+
+    assert result.url == DISCOVERY_URL
+    assert result.title == "Discovery note"
+    assert result.text == "Note body"
+    assert result.author and result.author.name == "Alice"
+    assert result.timestamp == 1700000000
+    assert len(result.img_contents) == 1
+    assert downloader.download_img.call_args.args == (image,)
+    assert http.get.call_args_list == [
+        call(short_url, headers=parser.ios_headers, allow_redirects=False, proxy=None),
+        call(EXPLORE.url, headers=parser.headers),
+        call(DISCOVERY_URL, headers=parser.ios_headers, allow_redirects=True),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_note_raises_parse_error_when_both_pages_lack_content(
+    make_parser, http, response, downloader
+):
+    parser = make_parser(XiaohongshuParser)
+    http.get.side_effect = [
+        response(html="<html>Unavailable</html>"),
+        response(html="<script>window.__INITIAL_STATE__={}</script>"),
+    ]
+
+    with pytest.raises(ParseException):
+        await parser.parse(*parser.search_url(EXPLORE.url))
+
+    assert [request.args[0] for request in http.get.call_args_list] == [
+        EXPLORE.url,
+        DISCOVERY_URL,
+    ]
+    downloader.download_img.assert_not_called()
+    downloader.download_video.assert_not_called()

@@ -1,7 +1,6 @@
 from re import Match, sub
 from time import time
-from typing import ClassVar
-from uuid import uuid4
+from typing import Any, ClassVar
 
 import msgspec
 from aiohttp import ClientError
@@ -9,18 +8,33 @@ from bs4 import BeautifulSoup, Tag
 from msgspec import Struct
 
 from ..config import PluginConfig
-from ..cookie import CookieJar
-from ..data import MediaContent
-from ..download import Downloader
+from ..constants import COMMON_HEADER
+from ..downloaders import AiohttpDownloader
+from ..exception import ContentUnavailableError
+from ..models import (
+    Author,
+    Content,
+    GraphicsContent,
+    ImageContent,
+    ParseResult,
+    VideoContent,
+)
+from ..utils.cookie import CookieJar
 from .base import BaseParser, ParseException, Platform, handle
+
+WEB_BASE_URL = "https://weibo.com"
 
 
 class WeiBoParser(BaseParser):
-    # 平台信息
-    platform: ClassVar[Platform] = Platform(name="weibo", display_name="微博")
+    """微博解析器"""
 
-    def __init__(self, config: PluginConfig, downloader: Downloader):
-        super().__init__(config, downloader)
+    platform: ClassVar[Platform] = Platform(name="weibo", display_name="微博")
+    MOBILE_BASE_URL: ClassVar[str] = "https://m.weibo.cn"
+    VIDEO_BASE_URL: ClassVar[str] = "https://h5.video.weibo.com"
+
+    def __init__(self, config: PluginConfig):
+        super().__init__(config)
+        self.headers = COMMON_HEADER.copy()
         self.mycfg = config.parser.weibo
         self.headers.update(
             {
@@ -28,12 +42,16 @@ class WeiBoParser(BaseParser):
                     "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,"
                     "image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9"
                 ),
-                "referer": "https://weibo.com/",
+                "referer": f"{WEB_BASE_URL}/",
             }
         )
         self.cookiejar = CookieJar(config, self.mycfg, domain="weibo.com")
         if self.cookiejar.cookies_str:
             self.headers["cookie"] = self.cookiejar.cookies_str
+        self.downloader = AiohttpDownloader(
+            config, headers=self.headers, proxy=self.proxy
+        )
+        self._resources.push_async_callback(self.downloader.close)
 
     # https://weibo.com/tv/show/1034:5007449447661594?mid=5007452630158934
     @handle("weibo.com/tv", r"weibo\.com/tv/show/\d{4}:\d+\?mid=(?P<mid>\d+)")
@@ -62,7 +80,7 @@ class WeiBoParser(BaseParser):
     @handle("mapp.api.weibo", r"mapp\.api\.weibo\.cn/fx/[A-Za-z\d]+\.html")
     async def _parse_mapp_api_weibo(self, searched: Match[str]):
         url = f"https://{searched.group(0)}"
-        return await self.parse_with_redirect(url)
+        return await self.parse_with_redirect(url, headers=self.headers)
 
     # https://weibo.com/ttarticle/p/show?id=2309404962180771742222
     # https://weibo.com/ttarticle/x/m/show#/id=2309404962180771742222
@@ -73,7 +91,21 @@ class WeiBoParser(BaseParser):
         _id = searched.group("id")
         return await self.parse_article(_id)
 
-    async def parse_article(self, _id: str):
+    async def parse_article(self, _id: str) -> ParseResult:
+        """Fetch a Weibo article and preserve the order of text and images.
+
+        Args:
+            _id: Weibo article ID extracted from the share URL.
+
+        Returns:
+            The article metadata and its ordered contents.
+
+        Raises:
+            ClientError: The article endpoint returns an HTTP error.
+            ContentUnavailableError: Weibo rejects the article ID.
+            ParseException: The article endpoint does not return content.
+        """
+
         class UserInfo(Struct):
             screen_name: str
             profile_image_url: str
@@ -86,33 +118,29 @@ class WeiBoParser(BaseParser):
             create_at_unix: int
 
         class Detail(Struct):
-            code: str
+            code: int | str
             msg: str
-            data: Data
+            data: Any = None
 
         url = "https://card.weibo.com/article/m/aj/detail"
-        params = {
-            "_rid": str(uuid4()),
-            "id": _id,
-            "_t": int(time() * 1000),
-        }
-
-        async with self.session.post(
+        async with self.session.get(
             url=url,
-            data=params,
+            params={"id": _id},
             headers=self.headers,
         ) as resp:
             if resp.status >= 400:
                 raise ClientError(f"article API {resp.status} {resp.reason}")
             detail = msgspec.json.decode(await resp.read(), type=Detail)
 
-        if detail.msg != "success":
-            raise ParseException("请求失败")
+        if str(detail.code) == "100002":
+            raise ContentUnavailableError("微博文章不存在或无法访问")
+        if detail.msg != "success" or detail.data is None:
+            raise ParseException("微博文章接口未返回正文")
 
-        data = detail.data
+        data = msgspec.convert(detail.data, Data)
 
         soup = BeautifulSoup(data.content, "html.parser")
-        contents: list[MediaContent] = []
+        contents: list[Content] = []
         text_buffer: list[str] = []
 
         for element in soup.find_all(["p", "img"]):
@@ -129,19 +157,28 @@ class WeiBoParser(BaseParser):
                 src = element.get("src")
                 if isinstance(src, str):
                     text = "\n\n".join(text_buffer)
-                    contents.append(self.create_graphics_content(src, text=text))
+                    alt = element.get("alt")
+                    contents.append(
+                        GraphicsContent(
+                            self.downloader.download_img(src),
+                            text=text,
+                            alt=alt if isinstance(alt, str) else "",
+                        )
+                    )
                     text_buffer.clear()
 
-        author = self.create_author(
+        author = Author(
             data.userinfo.screen_name,
-            data.userinfo.profile_image_url,
+            avatar=self.downloader.download_img(data.userinfo.profile_image_url)
+            if data.userinfo.profile_image_url
+            else None,
         )
 
-        end_text = "\n\n".join(text_buffer) if text_buffer else None
+        end_text = "\n\n".join(text_buffer)
 
         return self.result(
             url=data.url,
-            title=data.title,
+            title=data.title or "",
             author=author,
             timestamp=data.create_at_unix,
             text=end_text,
@@ -153,9 +190,9 @@ class WeiBoParser(BaseParser):
         解析带 fid 的微博视频
         """
 
-        req_url = f"https://h5.video.weibo.com/api/component?page=/show/{fid}"
+        req_url = f"{self.VIDEO_BASE_URL}/api/component?page=/show/{fid}"
         headers = {
-            "Referer": f"https://h5.video.weibo.com/show/{fid}",
+            "Referer": f"{self.VIDEO_BASE_URL}/show/{fid}",
             "Content-Type": "application/x-www-form-urlencoded",
             **self.headers,
         }
@@ -180,10 +217,14 @@ class WeiBoParser(BaseParser):
             user.get("profile_image_url"),
             user.get("description"),
         )
-        author = self.create_author(author_name, avatar, description)
+        author = Author(
+            author_name,
+            avatar=self.downloader.download_img(avatar) if avatar else None,
+            description=description or "",
+        )
 
         # 提取标题和文本
-        title, text = data.get("title", ""), data.get("text", "")
+        title, text = data.get("title") or "", data.get("text") or ""
         if text:
             text = sub(r"<[^>]*>", "", text)
             text = text.replace("\n\n", "").strip()
@@ -204,7 +245,15 @@ class WeiBoParser(BaseParser):
             video_url = data.get("stream_url")
 
         if video_url:
-            contents.append(self.create_video_content(video_url, cover_url))
+            contents.append(
+                VideoContent(
+                    self.downloader.download_video(video_url),
+                    cover=self.downloader.download_img(cover_url)
+                    if cover_url
+                    else None,
+                    title=title,
+                )
+            )
 
         # 时间戳
         timestamp = data.get("real_date")
@@ -221,8 +270,8 @@ class WeiBoParser(BaseParser):
         """解析微博 id (无 Cookie + 伪装 XHR + 不跟随重定向)"""
         headers = {
             "accept": "application/json, text/plain, */*",
-            "referer": f"https://m.weibo.cn/detail/{weibo_id}",
-            "origin": "https://m.weibo.cn",
+            "referer": f"{self.MOBILE_BASE_URL}/detail/{weibo_id}",
+            "origin": self.MOBILE_BASE_URL,
             "x-requested-with": "XMLHttpRequest",
             "mweibo-pwa": "1",
             "sec-fetch-site": "same-origin",
@@ -233,7 +282,7 @@ class WeiBoParser(BaseParser):
 
         # 加时间戳参数，减少被缓存/规则命中的概率
         ts = int(time() * 1000)
-        url = f"https://m.weibo.cn/statuses/show?id={weibo_id}&_={ts}"
+        url = f"{self.MOBILE_BASE_URL}/statuses/show?id={weibo_id}&_={ts}"
 
         # 关键：不带 cookie、不跟随重定向（避免二跳携 cookie）
         async with self.session.get(
@@ -267,20 +316,36 @@ class WeiBoParser(BaseParser):
         # 添加视频内容
         if video_url := data.video_url:
             cover_url = data.cover_url
-            contents.append(self.create_video_content(video_url, cover_url))
+            contents.append(
+                VideoContent(
+                    self.downloader.download_video(video_url),
+                    cover=self.downloader.download_img(cover_url)
+                    if cover_url
+                    else None,
+                    title=data.title or "",
+                    format="mp4",
+                )
+            )
 
         # 添加图片内容
         if image_urls := data.image_urls:
-            contents.extend(self.create_image_contents(image_urls))
+            contents.extend(
+                [ImageContent(self.downloader.download_img(url)) for url in image_urls]
+            )
 
         # 构建作者
-        author = self.create_author(data.display_name, data.user.profile_image_url)
+        author = Author(
+            data.display_name,
+            avatar=self.downloader.download_img(data.user.profile_image_url)
+            if data.user.profile_image_url
+            else None,
+        )
         repost = None
         if data.retweeted_status:
             repost = self.build_weibo_data(data.retweeted_status)
 
         return self.result(
-            title=data.title,
+            title=data.title or "",
             text=data.text_content,
             author=author,
             contents=contents,
@@ -413,7 +478,7 @@ class WeiboData(Struct):
 
     @property
     def url(self) -> str:
-        return f"https://weibo.com/{self.user.id}/{self.bid}"
+        return f"{WEB_BASE_URL}/{self.user.id}/{self.bid}"
 
     @property
     def timestamp(self) -> int:

@@ -1,0 +1,421 @@
+"""Expose parsing, media and platform login to the plugin view."""
+
+import asyncio
+import base64
+import json
+import tomllib
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
+from dataclasses import asdict, dataclass, field
+from math import isfinite
+from mimetypes import guess_type
+from pathlib import Path
+from time import monotonic
+from uuid import uuid4
+
+from astrbot.api import logger
+from astrbot.api.star import Context
+from astrbot.api.web import (
+    error_response,
+    file_response,
+    json_response,
+    request,
+    stream_response,
+)
+from astrbot.core import file_token_service
+
+from .config import PluginConfig
+from .exception import (
+    ContentUnavailableError,
+    DownloadLimitException,
+    LoginRequiredError,
+    ParseException,
+    UnsupportedLinkError,
+)
+from .models import (
+    AudioContent,
+    DynamicContent,
+    FileContent,
+    GraphicsContent,
+    ImageContent,
+    LoginStatus,
+    MediaSource,
+    ParseResult,
+    TextContent,
+    VideoContent,
+)
+from .service import ParserService
+
+_MEDIA_TYPES = {
+    AudioContent: "audio",
+    DynamicContent: "video",
+    FileContent: "file",
+    GraphicsContent: "image",
+    ImageContent: "image",
+    VideoContent: "video",
+}
+
+
+@dataclass(slots=True)
+class WebMedia:
+    """Track the publication state of a content item in the plugin view."""
+
+    kind: str
+    content: TextContent | MediaSource
+    status: str = "pending"
+    preview_url: str | None = None
+    path: Path | None = None
+    cover: int | None = None
+    error: str | None = None
+    size_bytes: int | None = None
+
+    @property
+    def name(self) -> str | None:
+        """Return the attachment name or the name of the published file."""
+        name = self.content.name if isinstance(self.content, FileContent) else None
+        return self.path.name if self.path is not None and not name else name
+
+    def to_payload(self) -> dict:
+        """Serialize the item for the plugin view."""
+        content = self.content
+        dimensions = (
+            content.dimensions
+            if isinstance(content, (ImageContent, GraphicsContent, VideoContent))
+            else None
+        )
+        playback = (
+            content if isinstance(content, (AudioContent, VideoContent)) else None
+        )
+        duration = playback.duration if playback is not None else 0
+        return {
+            "kind": self.kind,
+            "text": content.text
+            if isinstance(content, (TextContent, GraphicsContent))
+            else None,
+            "alt": content.alt
+            if isinstance(content, (ImageContent, GraphicsContent))
+            else None,
+            "status": self.status,
+            "name": self.name,
+            "url": self.preview_url,
+            "cover": self.cover,
+            "error": self.error,
+            "title": playback.title if playback is not None else None,
+            "duration": duration if duration > 0 and isfinite(duration) else None,
+            "width": dimensions[0] if dimensions is not None else None,
+            "height": dimensions[1] if dimensions is not None else None,
+            "artists": content.artists if isinstance(content, AudioContent) else None,
+            "album": content.album if isinstance(content, AudioContent) else None,
+            "size_bytes": self.size_bytes,
+        }
+
+
+@dataclass(slots=True)
+class ParseJob:
+    owner: str | None
+    status: str = "parsing"
+    result: dict | None = None
+    error: str | None = None
+    media: list[WebMedia] = field(default_factory=list)
+    task: asyncio.Task[None] | None = None
+    expires: float = 0
+
+
+class WebController:
+    """Adapt parser results to the AstrBot plugin view."""
+
+    def __init__(self, context: Context, config: PluginConfig, service: ParserService):
+        self.config = config
+        self.service = service
+        self.jobs: dict[str, ParseJob] = {}
+        self.logins: set[str] = set()
+        routes = (
+            ("/platforms", self.platforms, ["GET"], "List enabled parsers"),
+            ("/samples", self.samples, ["GET"], "List parser test samples"),
+            ("/parse", self.parse, ["POST"], "Start link parsing"),
+            ("/result", self.result, ["GET"], "Read a parse result"),
+            ("/media/download", self.download, ["GET"], "Download parsed media"),
+            ("/login", self.login, ["GET"], "Stream platform login status"),
+        )
+        for route, handler, methods, description in routes:
+            context.register_web_api(
+                f"/{config._plugin_name}{route}", handler, methods, description
+            )
+
+    async def close(self) -> None:
+        tasks = [
+            job.task for job in self.jobs.values() if job.task and not job.task.done()
+        ]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.jobs.clear()
+
+    async def platforms(self):
+        login_names = {
+            platform.name for platform in self.service.find_login_platforms()
+        }
+        return json_response(
+            [
+                {**asdict(platform), "can_login": platform.name in login_names}
+                for platform in self.service.enabled_platforms()
+            ]
+        )
+
+    async def parse(self):
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("invalidInput", status_code=400)
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip() or len(text) > 8000:
+            return error_response("invalidInput", status_code=400)
+        platform = payload.get("platform")
+        if platform is not None and (
+            not isinstance(platform, str)
+            or platform not in {item.name for item in self.service.enabled_platforms()}
+        ):
+            return error_response("unsupported", status_code=400)
+
+        now = monotonic()
+        self.jobs = {
+            key: job
+            for key, job in self.jobs.items()
+            if not job.expires or job.expires > now
+        }
+        if sum(job.status in {"parsing", "media"} for job in self.jobs.values()) >= 4:
+            return error_response("busy", status_code=429)
+        if len(self.jobs) >= 64:
+            oldest = next(key for key, job in self.jobs.items() if job.expires)
+            del self.jobs[oldest]
+
+        key = uuid4().hex
+        job = ParseJob(owner=request.username)
+        self.jobs[key] = job
+        job.task = asyncio.create_task(self._parse_job(job, text.strip(), platform))
+        return json_response({"id": key})
+
+    async def samples(self):
+        """Return examples selected for display for enabled parsers."""
+        try:
+            cases = tomllib.loads(
+                await asyncio.to_thread(
+                    self.config.sample_file.read_text, encoding="utf-8"
+                )
+            )
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+            logger.warning("Parser view could not read test samples")
+            return error_response("requestFailed", status_code=500)
+
+        groups = []
+        for platform in self.service.enabled_platforms():
+            entries = cases.get(platform.name, {})
+            samples = [
+                {"name": name, "desc": case["desc"], "text": case["url"]}
+                for name, case in entries.items()
+                if not case.get("reject", False) and case.get("webui", True)
+            ]
+            if samples:
+                groups.append({**asdict(platform), "samples": samples})
+        return json_response(groups)
+
+    def _current_job(self) -> ParseJob | None:
+        job = self.jobs.get(request.query.get("id", ""))
+        if (
+            job
+            and job.owner == request.username
+            and (not job.expires or job.expires > monotonic())
+        ):
+            return job
+        return None
+
+    async def result(self):
+        job = self._current_job()
+        if job is None:
+            return error_response("expiredResult", status_code=404)
+        return json_response(
+            {
+                "status": job.status,
+                "result": job.result,
+                "error": job.error,
+                "media": [item.to_payload() for item in job.media],
+            }
+        )
+
+    async def download(self):
+        job = self._current_job()
+        index = request.query.get("item", -1, type=int)
+        if job is None or not 0 <= index < len(job.media):
+            return error_response("expiredResult", status_code=404)
+        item = job.media[index]
+        if item.path is None or not item.path.is_file():
+            return error_response("mediaUnavailable", status_code=404)
+        return file_response(item.path, filename=item.name or item.path.name)
+
+    async def _parse_job(
+        self, job: ParseJob, text: str, platform: str | None = None
+    ) -> None:
+        media_by_source: dict[MediaSource, list[WebMedia]] = {}
+
+        def add_media(item: WebMedia) -> int:
+            index = len(job.media)
+            job.media.append(item)
+            if isinstance(item.content, MediaSource):
+                media_by_source.setdefault(item.content.origin, []).append(item)
+            return index
+
+        def serialize(result: ParseResult) -> dict:
+            author = None
+            if result.author:
+                author = {
+                    "name": result.author.name,
+                    "avatar": (
+                        add_media(WebMedia("image", result.author.avatar.origin))
+                        if result.author.avatar is not None
+                        else None
+                    ),
+                }
+
+            indexes = []
+            for content in result.contents:
+                if isinstance(content, TextContent):
+                    indexes.append(add_media(WebMedia("text", content, status="ready")))
+                    continue
+                if not isinstance(content, MediaSource):
+                    continue
+                item = WebMedia(_MEDIA_TYPES.get(type(content), "file"), content)
+                if isinstance(content, (VideoContent, AudioContent)):
+                    if content.cover is not None:
+                        item.cover = add_media(WebMedia("image", content.cover.origin))
+                if isinstance(content, DynamicContent) and content.preview is not None:
+                    item.cover = add_media(WebMedia("image", content.preview))
+                indexes.append(add_media(item))
+
+            return {
+                "platform": asdict(result.platform),
+                "author": author,
+                "title": result.title,
+                "text": result.text,
+                "timestamp": result.timestamp,
+                "url": result.url,
+                "items": indexes,
+                "repost": serialize(result.repost) if result.repost else None,
+            }
+
+        try:
+            async with asyncio.timeout(180):
+                result = await self.service.parse_url(text, platform_name=platform)
+                job.result = serialize(result)
+                if media_by_source:
+                    job.status = "media"
+                    async with aclosing(
+                        self.service.load_media(result, sources=media_by_source)
+                    ) as updates:
+                        async for update in updates:
+                            if update.error is not None and not isinstance(
+                                update.error, DownloadLimitException
+                            ):
+                                cause = update.error.__cause__ or update.error
+                                logger.warning(
+                                    "Parser WebUI could not load %s media (%s)",
+                                    result.platform.name,
+                                    type(cause).__name__,
+                                )
+                            for item in media_by_source[update.source]:
+                                if update.path is not None:
+                                    await self._publish_media(
+                                        item, update.path, update.size_bytes
+                                    )
+                                else:
+                                    item.status = "failed"
+                                    item.error = (
+                                        "limit"
+                                        if isinstance(
+                                            update.error, DownloadLimitException
+                                        )
+                                        else "mediaUnavailable"
+                                    )
+                job.status = "done"
+        except UnsupportedLinkError:
+            job.error = "unsupported"
+        except DownloadLimitException:
+            job.error = "limit"
+        except TimeoutError:
+            job.error = "timeout"
+        except LoginRequiredError:
+            job.error = "loginRequired"
+        except ContentUnavailableError:
+            job.error = "contentUnavailable"
+        except ParseException:
+            job.error = "parseFailed"
+        except Exception as exc:
+            logger.warning(
+                "Parser view could not parse the submitted content (%s)",
+                type(exc).__name__,
+            )
+            job.error = "parseFailed"
+        finally:
+            for item in job.media:
+                if item.status == "pending":
+                    item.status = "failed"
+                    item.error = job.error or "mediaUnavailable"
+            if job.error:
+                job.status = "done" if job.result else "failed"
+            job.expires = monotonic() + self.config.result_ttl
+
+    async def _publish_media(
+        self, item: WebMedia, path: Path, size_bytes: int | None
+    ) -> None:
+        try:
+            path = path.resolve(strict=True)
+            if (
+                not path.is_relative_to(self.config.temp_dir.resolve())
+                or not path.is_file()
+            ):
+                raise FileNotFoundError
+            mime = guess_type(path.name)[0] or ""
+            if (
+                item.kind in {"image", "audio", "video"}
+                and mime.startswith(f"{item.kind}/")
+                and mime != "image/svg+xml"
+            ):
+                token = await file_token_service.register_file(
+                    str(path), timeout=self.config.result_ttl + 180, single_use=False
+                )
+                item.preview_url = f"/api/v1/files/tokens/{token}"
+            item.path = path
+            item.size_bytes = size_bytes
+            item.status = "ready"
+        except Exception as exc:
+            logger.warning(
+                "Parser WebUI could not publish %s media (%s)",
+                item.kind,
+                type(exc).__name__,
+            )
+            item.status = "failed"
+            item.error = "mediaUnavailable"
+
+    async def login(self):
+        platform = request.query.get("platform", "")
+        if platform not in {item.name for item in self.service.find_login_platforms()}:
+            return error_response("loginUnavailable", status_code=404)
+
+        async def events() -> AsyncGenerator[str, None]:
+            if platform in self.logins:
+                yield 'data: {"status":"busy"}\n\n'
+                return
+            self.logins.add(platform)
+            try:
+                async with aclosing(self.service.login(platform)) as updates:
+                    async for update in updates:
+                        data = {"status": update.status.value}
+                        if update.status == LoginStatus.QR_READY and update.qr_code:
+                            data["qr"] = base64.b64encode(update.qr_code).decode(
+                                "ascii"
+                            )
+                        yield f"data: {json.dumps(data)}\n\n"
+            except Exception:
+                yield 'data: {"status":"failed"}\n\n'
+            finally:
+                self.logins.discard(platform)
+
+        return stream_response(events())

@@ -1,7 +1,6 @@
-# main.py
-
-import asyncio
 import re
+from contextlib import aclosing
+from functools import partial
 
 from astrbot.api import logger
 from astrbot.api.event import filter
@@ -13,126 +12,117 @@ from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
 )
+from astrbot.core.star.filter.command import GreedyStr
 
-from .core.arbiter import ArbiterContext, EmojiLikeArbiter
-from .core.clean import CacheCleaner
 from .core.config import PluginConfig
-from .core.debounce import Debouncer
-from .core.download import Downloader
-from .core.parsers import BaseParser, BilibiliParser
-from .core.render import Renderer
+from .core.models import LoginStatus, ParseResult
 from .core.sender import MessageSender
-from .core.utils import extract_json_url
+from .core.service import ParserService
+from .core.utils.arbiter import ArbiterContext, EmojiLikeArbiter
+from .core.utils.share import extract_json_url
+from .core.web_controller import WebController
 
 
 class ParserPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.cfg = PluginConfig(config, context=context)
-        # 渲染器
-        self.renderer = Renderer(self.cfg)
-        # 下载器
-        self.downloader = Downloader(self.cfg)
-        # 防抖器
-        self.debouncer = Debouncer(self.cfg)
-        # 仲裁器
+        self.service = ParserService(self.cfg)
+        self.sender = MessageSender(self.cfg, self.service)
         self.arbiter = EmojiLikeArbiter()
-        # 消息发送器
-        self.sender = MessageSender(self.cfg, self.renderer)
-        # 缓存清理器
-        self.cleaner = CacheCleaner(self.cfg)
-        # 关键词 -> Parser 映射
-        self.parser_map: dict[str, BaseParser] = {}
-        # 关键词 -> 正则 列表
-        self.key_pattern_list: list[tuple[str, re.Pattern[str]]] = []
+        self.web_controller = WebController(context, self.cfg, self.service)
 
-    async def initialize(self):
-        """加载、重载插件时触发"""
-        # 加载渲染器资源
-        await asyncio.to_thread(Renderer.load_resources)
-        # 注册解析器
-        self._register_parser()
+    async def initialize(self) -> None:
+        """Start the parser service when AstrBot loads the plugin."""
+        await self.service.initialize()
 
-    async def terminate(self):
-        """插件卸载时触发"""
-        # 关下载器里的会话
-        await self.downloader.close()
-        # 关所有解析器里的会话 (去重后的实例)
-        unique_parsers = set(self.parser_map.values())
-        for parser in unique_parsers:
-            await parser.close_session()
-        # 关缓存清理器
-        await self.cleaner.stop()
+    async def terminate(self) -> None:
+        """Stop the parser service when AstrBot unloads the plugin."""
+        await self.web_controller.close()
+        await self.service.terminate()
 
-    def _register_parser(self):
-        """注册解析器（以 parser.enable 为唯一启用来源）"""
-        # 所有 Parser 子类
-        all_subclass = BaseParser.get_all_subclass()
-        enabled_platforms = set(self.cfg.parser.enabled_platforms())
+    async def _compete(self, event: AiocqhttpMessageEvent) -> bool:
+        """Run OneBot arbitration for a message with a supported link"""
+        raw = event.message_obj.raw_message
+        if not isinstance(raw, dict):
+            logger.warning(f"Unexpected raw_message type: {type(raw)}")
+            return False
+        return await self.arbiter.compete(
+            bot=event.bot,
+            ctx=ArbiterContext(
+                message_id=int(raw["message_id"]),
+                msg_time=int(raw["time"]),
+                self_id=int(raw["self_id"]),
+            ),
+        )
 
-        enabled_classes: list[type[BaseParser]] = []
-        enabled_names: list[str] = []
-        for cls in all_subclass:
-            platform_name = cls.platform.name
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("开启解析")
+    async def open_parser(self, event: AstrMessageEvent):
+        """开启当前会话的解析"""
+        session_id = event.unified_msg_origin
+        self.cfg.remove_blacklist(session_id)
+        whitelist = self.cfg.rules.whitelist
+        if whitelist and session_id not in whitelist:
+            yield event.plain_result("当前会话不在解析白名单内，仍无法触发自动解析")
+            return
+        yield event.plain_result("已开启，发送链接即可触发解析")
 
-            if platform_name not in enabled_platforms:
-                logger.debug(f"[parser] 平台未启用或未配置: {platform_name}")
-                continue
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("关闭解析")
+    async def close_parser(self, event: AstrMessageEvent):
+        """关闭当前会话的解析"""
+        self.cfg.add_blacklist(event.unified_msg_origin)
+        yield event.plain_result("已关闭，本会话不再触发链接解析")
 
-            enabled_classes.append(cls)
-            enabled_names.append(platform_name)
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("解析登录")
+    async def login(self, event: AstrMessageEvent, search_term: GreedyStr):
+        """解析登录 <平台搜索词>"""
+        matches = self.service.find_login_platforms(search_term.strip() or "bili")
+        if len(matches) != 1:
+            candidates = matches or self.service.find_login_platforms()
+            options = "、".join(
+                f"{platform.display_name}（{platform.name}）" for platform in candidates
+            )
+            if not candidates:
+                message = "当前没有已启用且支持登录的解析平台"
+            elif matches:
+                message = f"匹配到多个平台，请缩小搜索范围：{options}"
+            else:
+                message = f"未匹配到可登录的平台。可登录平台：{options}"
+            yield event.plain_result(message)
+            return
 
-            # 一个平台一个 parser 实例
-            parser = cls(self.cfg, self.downloader)
-
-            # 关键词 → parser
-            for keyword, _ in cls._key_patterns:
-                self.parser_map[keyword] = parser
-
-        logger.debug(f"启用平台: {'、'.join(enabled_names) if enabled_names else '无'}")
-
-        # -------- 关键词-正则表（统一生成） --------
-        patterns: list[tuple[str, re.Pattern[str]]] = []
-
-        for cls in enabled_classes:
-            for kw, pat in cls._key_patterns:
-                patterns.append((kw, re.compile(pat) if isinstance(pat, str) else pat))
-
-        # 长关键词优先，避免短词抢匹配
-        patterns.sort(key=lambda x: -len(x[0]))
-
-        self.key_pattern_list = patterns
-
-        logger.debug(f"[parser] 关键词-正则对已生成: {[kw for kw, _ in patterns]}")
-
-    def _get_parser_by_type(self, parser_type):
-        for parser in self.parser_map.values():
-            if isinstance(parser, parser_type):
-                return parser
-        raise ValueError(f"未找到类型为 {parser_type} 的 parser 实例")
+        status_messages = {
+            LoginStatus.SCANNED: "二维码已扫描，请确认登录",
+            LoginStatus.SUCCESS: "登录成功",
+            LoginStatus.EXPIRED: "二维码过期，请重新生成",
+            LoginStatus.TIMEOUT: "二维码登录超时，请重新生成",
+            LoginStatus.FAILED: "登录失败，请重新发起登录",
+        }
+        async with aclosing(self.service.login(matches[0].name)) as updates:
+            async for update in updates:
+                if update.status == LoginStatus.QR_READY and update.qr_code is not None:
+                    yield event.chain_result([Image.fromBytes(update.qr_code)])
+                elif message := status_messages.get(update.status):
+                    yield event.plain_result(message)
 
     @filter.event_message_type(filter.EventMessageType.ALL)
-    async def on_message(self, event: AstrMessageEvent):
-        """消息的统一入口"""
-        umo = event.unified_msg_origin
-
-        # 白名单
-        if self.cfg.whitelist and umo not in self.cfg.whitelist:
+    async def on_message(self, event: AstrMessageEvent) -> None:
+        """监听消息，检测链接"""
+        session_id = event.unified_msg_origin
+        rules = self.cfg.rules
+        if (rules.whitelist and session_id not in rules.whitelist) or (
+            session_id in rules.blacklist
+        ):
             return
 
-        # 黑名单
-        if self.cfg.blacklist and umo in self.cfg.blacklist:
-            return
-
-        # 消息链
         chain = event.get_messages()
         if not chain:
             return
 
-        seg1 = chain[0]
         text = event.message_str
-
-        # 指定机制：专门@其他bot的消息不解析
         self_id = event.get_self_id()
         mentioned_ids: set[str] = set()
         for seg in chain:
@@ -141,10 +131,10 @@ class ParserPlugin(Star):
             elif isinstance(seg, Plain):
                 mentioned_ids.update(re.findall(r"<@!?([^>\s]+)>", seg.text))
         if (
-            self.cfg.require_at_in_group
-            and not isinstance(event, AiocqhttpMessageEvent)
+            rules.require_at_in_group
             and event.get_message_type() == MessageType.GROUP_MESSAGE
             and self_id not in mentioned_ids
+            and "qq_official" not in mentioned_ids
         ):
             return
         if (
@@ -154,132 +144,68 @@ class ParserPlugin(Star):
         ):
             return
 
-        # 卡片解析：扫描整条消息链，兼容 @ + JSON 卡片等组合消息。
         for seg in chain:
-            if not isinstance(seg, Json):
-                continue
-            parsed_url = extract_json_url(seg.data)
-            logger.debug(f"解析Json组件: {parsed_url}")
-            if parsed_url:
-                text = parsed_url
+            if isinstance(seg, Json) and (url := extract_json_url(seg.data)):
+                text = url
                 break
 
-        # 引用解析
         reply_seg = next((seg for seg in chain if isinstance(seg, Reply)), None)
-        if self.cfg.enable_reply_parse and reply_seg and reply_seg.chain:
+        if rules.enable_reply_parse and reply_seg and reply_seg.chain:
             reply_texts = []
             for seg in reply_seg.chain:
                 if isinstance(seg, Plain):
                     reply_texts.append(seg.text)
                 elif isinstance(seg, Json):
                     reply_texts.append(extract_json_url(seg.data))
-            if reply_texts:
-                reply_text = "".join(t for t in reply_texts if t)
-                if reply_text:
-                    text = reply_text
+            reply_text = "".join(value for value in reply_texts if value)
+            if reply_text:
+                text = reply_text
 
-        if not text:
-            return
-
-        # 核心匹配逻辑 ：关键词 + 正则双重判定，汇集了所有解析器的正则对。
-        keyword: str = ""
-        searched: re.Match[str] | None = None
-        for kw, pat in self.key_pattern_list:
-            if kw not in text:
-                continue
-            if m := pat.search(text):
-                keyword, searched = kw, m
-                break
-        if searched is None:
-            return
-        logger.debug(f"匹配结果: {keyword}, {searched}")
-
-        # 仲裁机制
-        if isinstance(event, AiocqhttpMessageEvent) and not event.is_private_chat():
-            raw = event.message_obj.raw_message
-            if not isinstance(raw, dict):
-                logger.warning(f"Unexpected raw_message type: {type(raw)}")
-                return
-            is_win = await self.arbiter.compete(
-                bot=event.bot,
-                ctx=ArbiterContext(
-                    message_id=int(raw["message_id"]),
-                    msg_time=int(raw["time"]),
-                    self_id=int(raw["self_id"]),
-                ),
-            )
-            if not is_win:
-                logger.debug("Bot在仲裁中输了, 跳过解析")
-                return
-            logger.debug("Bot在仲裁中胜出, 准备解析...")
-
-        # 基于link防抖
-        link = searched.group(0)
-        if self.debouncer.hit_link(umo, link):
-            logger.warning(f"[链接防抖] 链接 {link} 在防抖时间内，跳过解析")
-            return
-
-        # 解析
-        parse_res = await self.parser_map[keyword].parse(keyword, searched)
-
-        # 基于资源ID防抖
-        resource_id = parse_res.get_resource_id()
-        if self.debouncer.hit_resource(umo, resource_id):
-            logger.warning(f"[资源防抖] 资源 {resource_id} 在防抖时间内，跳过发送")
-            return
-
-        # 发送
-        await self.sender.send_parse_result(event, parse_res)
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @filter.command("开启解析")
-    async def open_parser(self, event: AstrMessageEvent):
-        """开启当前会话的解析"""
-        umo = event.unified_msg_origin
-        self.cfg.remove_blacklist(umo)
-        yield event.plain_result("当前会话的解析已开启")
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @filter.command("关闭解析")
-    async def close_parser(self, event: AstrMessageEvent):
-        """关闭当前会话的解析"""
-        umo = event.unified_msg_origin
-        self.cfg.add_blacklist(umo)
-        yield event.plain_result("当前会话的解析已关闭")
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @filter.command("登录B站", alias={"blogin", "登录b站"})
-    async def login_bilibili(self, event: AstrMessageEvent):
-        """扫码登录B站"""
-        parser: BilibiliParser = self._get_parser_by_type(BilibiliParser)  # type: ignore
-        qrcode = await parser.login.login_with_qrcode()
-        yield event.chain_result([Image.fromBytes(qrcode)])
-        async for msg in parser.login.check_qr_state():
-            yield event.plain_result(msg)
-
-    async def parse_url(self, url: str):
-        """供其他插件调用的公开解析 API：传入 URL 解析并返回 ParseResult 对象"""
-        for kw, pat in self.key_pattern_list:
-            if kw in url and (m := pat.search(url)):
-                return await self.parser_map[kw].parse(kw, m)
-        raise ValueError(f"未匹配到支持的解析器: {url}")
-
-    async def parse_and_send(self, event: AstrMessageEvent, url: str) -> bool:
-        """供其他插件调用的公开方法：解析指定 URL 并直接发送至 event 对应会话"""
-        result = await self.parse_url(url)
-        return await self.sender.send_parse_result(event, result)
+        before_parse = (
+            partial(self._compete, event)
+            if isinstance(event, AiocqhttpMessageEvent) and not event.is_private_chat()
+            else None
+        )
+        result = await self.service.parse_message(
+            text, session_id, before_parse=before_parse
+        )
+        if result is not None:
+            await self.sender.send_parse_result(event, result)
 
     @filter.llm_tool(name="parse_media_url")
     async def llm_parse_media_url(self, event: AstrMessageEvent, url: str) -> str:
-        """
-        解析用户提供的视频、图集或音频链接并自动发送解析结果。
+        """解析用户提供的视频、图集或音频链接并自动发送解析结果。
 
         Args:
-            url(string): 待解析的视频或图文等媒体链接
+            url(string): 待解析的媒体链接
         """
         try:
             await self.parse_and_send(event, url)
             return "链接解析成功并已发送"
         except Exception as e:
-            logger.error(f"[LLM Tool] 解析链接失败: {url}, error: {e}")
+            logger.error(f"[LLM Tool] Failed to parse URL {url}: {e}")
             return f"解析链接失败: {e}"
+
+    async def parse_url(self, url: str) -> ParseResult:
+        """Parse a URL for other AstrBot plugins.
+
+        Args:
+            url: Link or platform-specific identifier to parse.
+
+        Returns:
+            The parsed media and metadata.
+        """
+        return await self.service.parse_url(url)
+
+    async def parse_and_send(self, event: AstrMessageEvent, url: str) -> bool:
+        """Parse a URL and send the result to the event's session.
+
+        Args:
+            event: The AstrBot event whose session receives the result.
+            url: Link or platform-specific identifier to parse.
+
+        Returns:
+            The result reported by the message sender.
+        """
+        result = await self.parse_url(url)
+        return await self.sender.send_parse_result(event, result)

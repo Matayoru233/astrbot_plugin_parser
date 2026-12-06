@@ -1,6 +1,6 @@
 from msgspec import Struct
 
-from .common import Upper
+from .common import VIDEO_BASE_URL, Upper
 
 
 class FavItem(Struct):
@@ -12,7 +12,7 @@ class FavItem(Struct):
     @property
     def url(self) -> str:
         """完整链接"""
-        return self.link.replace("bilibili://video/", "https://bilibili.com/video/av")
+        return self.link.replace("bilibili://video/", f"{VIDEO_BASE_URL}/video/av")
 
     @property
     def desc(self) -> str:
