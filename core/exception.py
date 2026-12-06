@@ -1,9 +1,24 @@
+"""Define the plugin's exception types."""
+
+
+class UnsupportedLinkError(ValueError):
+    """No enabled parser matched the submitted input."""
+
+
 class ParseException(Exception):
     """异常基类"""
 
     def __init__(self, message: str):
         super().__init__(message)
         self.message = message
+
+
+class LoginRequiredError(ParseException):
+    """The platform requires valid credentials to access the content."""
+
+
+class ContentUnavailableError(ParseException):
+    """The requested content is unavailable on the platform."""
 
 
 class TipException(ParseException):

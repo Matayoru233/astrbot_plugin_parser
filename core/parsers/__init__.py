@@ -6,15 +6,15 @@ from .douyin import DouyinParser
 from .instagram import InstagramParser
 from .kuaishou import KuaiShouParser
 from .metube import MetubeParser
-from .ncm import NCMParser
 from .nga import NGAParser
+from .pixiv import PixivParser
 from .qzone import QZoneParser
 from .shipinhao import ShipinhaoParser
 from .tiktok import TikTokParser
-from .twitter import TwitterParser
 from .weibo import WeiBoParser
-from .xhs import XHSParser
+from .x import XParser
 from .xiaoheihe import XiaoheiheParser
+from .xiaohongshu import XiaohongshuParser
 from .youtube import YouTubeParser
 from .zhihu import ZhihuParser
 
@@ -26,14 +26,14 @@ __all__ = [
     "DouyinParser",
     "InstagramParser",
     "KuaiShouParser",
-    "NCMParser",
     "NGAParser",
+    "PixivParser",
     "QZoneParser",
     "TikTokParser",
-    "TwitterParser",
     "WeiBoParser",
+    "XParser",
     "XiaoheiheParser",
-    "XHSParser",
+    "XiaohongshuParser",
     "YouTubeParser",
     "ZhihuParser",
     "ShipinhaoParser",

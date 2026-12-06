@@ -22,6 +22,13 @@ class Stats(Struct):
     """点赞数"""
 
 
+class Dimension(Struct):
+    """Video dimensions reported by Bilibili in pixels."""
+
+    width: int | None = None
+    height: int | None = None
+
+
 class Page(Struct):
     part: str
     """分集标题"""
@@ -31,6 +38,7 @@ class Page(Struct):
     """时长"""
     first_frame: str | None = None
     """封面图片"""
+    dimension: Dimension | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +48,8 @@ class PageInfo:
     duration: int
     timestamp: int
     cover: str | None = None
+    part_title: str | None = None
+    dimension: Dimension | None = None
 
 
 class VideoInfo(Struct):
@@ -63,6 +73,7 @@ class VideoInfo(Struct):
     """封面图片"""
     pages: list[Page] | None = None
     """分集信息"""
+    dimension: Dimension | None = None
 
     @property
     def title_with_part(self) -> str:
@@ -108,6 +119,10 @@ class VideoInfo(Struct):
         duration = self.duration
         cover = self.pic
         timestamp = self.pubdate
+        part_title = None
+        dimension = self.dimension
+        if self.pages and len(self.pages) == 1:
+            dimension = self.pages[0].dimension or dimension
 
         if self.pages and len(self.pages) > 1:
             page_idx = page_idx % len(self.pages)
@@ -116,6 +131,8 @@ class VideoInfo(Struct):
             duration = page.duration
             cover = page.first_frame
             timestamp = page.ctime
+            part_title = page.part
+            dimension = page.dimension
 
         return PageInfo(
             index=page_idx,
@@ -123,6 +140,8 @@ class VideoInfo(Struct):
             duration=duration,
             timestamp=timestamp,
             cover=cover,
+            part_title=part_title,
+            dimension=dimension,
         )
 
 

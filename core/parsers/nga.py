@@ -4,28 +4,34 @@ import random
 import re
 import time
 from typing import ClassVar
-from yarl import URL
 
 from aiohttp import ClientError
 from bs4 import BeautifulSoup, Tag
+from yarl import URL
 
 from ..config import PluginConfig
-from ..cookie import CookieJar
-from ..download import Downloader
-from ..exception import ParseException
+from ..constants import COMMON_HEADER
+from ..downloaders import AiohttpDownloader
+from ..exception import LoginRequiredError, ParseException
+from ..models import Author, ImageContent
+from ..utils.cookie import CookieJar
 from .base import BaseParser, Platform, handle
 
 
 class NGAParser(BaseParser):
-    # 平台信息
-    platform: ClassVar[Platform] = Platform(name="nga", display_name="NGA")
+    """NGA 解析器"""
 
-    def __init__(self, config: PluginConfig, downloader: Downloader):
-        super().__init__(config, downloader)
+    platform: ClassVar[Platform] = Platform(name="nga", display_name="NGA")
+    BASE_URL: ClassVar[str] = "https://bbs.nga.cn"
+    ATTACHMENTS_URL: ClassVar[str] = "https://img.nga.cn/attachments"
+
+    def __init__(self, config: PluginConfig):
+        super().__init__(config)
+        self.headers = COMMON_HEADER.copy()
         self.mycfg = config.parser.nga
         self.headers.update(
             {
-                "Referer": "https://bbs.nga.cn/",
+                "Referer": f"{self.BASE_URL}/",
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
                 "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
                 "Accept-Encoding": "gzip, deflate",
@@ -33,14 +39,17 @@ class NGAParser(BaseParser):
                 "Upgrade-Insecure-Requests": "1",
             }
         )
-        self.base_img_url = "https://img.nga.cn/attachments"
         self.cookiejar = CookieJar(config, self.mycfg, domain="bbs.nga.cn")
         if self.cookiejar.cookies_str:
             self.headers["cookie"] = self.cookiejar.cookies_str
+        self.downloader = AiohttpDownloader(
+            config, headers={"Referer": f"{self.BASE_URL}/"}, proxy=self.proxy
+        )
+        self._resources.push_async_callback(self.downloader.close)
 
-    @staticmethod
-    def nga_url(tid: str | int) -> str:
-        return f"https://bbs.nga.cn/read.php?tid={tid}"
+    @classmethod
+    def nga_url(cls, tid: str | int) -> str:
+        return f"{cls.BASE_URL}/read.php?tid={tid}"
 
     # ("ngabbs.com", r"https?://ngabbs\.com/read\.php\?tid=(?P<tid>\d+)(?:[&#A-Za-z\d=_-]+)?"),
     # ("nga.178.com", r"https?://nga\.178\.com/read\.php\?tid=(?P<tid>\d+)(?:[&#A-Za-z\d=_-]+)?"),
@@ -58,7 +67,7 @@ class NGAParser(BaseParser):
         ) as resp:
             try:
                 # 第一次请求可能返回403，但包含设置cookie的JavaScript
-                html = await resp.text()
+                html = await resp.text(errors="replace")
 
                 # 如果返回403且包含guestJs cookie设置，提取cookie并重试
                 if resp.status == 403 and "guestJs" in html:
@@ -85,7 +94,7 @@ class NGAParser(BaseParser):
                             headers=self.headers,
                             allow_redirects=True,
                         ) as retry_resp:
-                            html = await retry_resp.text()
+                            html = await retry_resp.text(errors="replace")
                             # 用 retry_resp 的状态继续后面的检查
                             resp = retry_resp
                             if resp.status != 200:
@@ -101,13 +110,13 @@ class NGAParser(BaseParser):
 
         # 简单识别是否需要登录或被拦截
         if "需要" in html and ("登录" in html or "请登录" in html):
-            raise ParseException("页面可能需要登录后访问")
+            raise LoginRequiredError("页面可能需要登录后访问")
 
         # 使用 BeautifulSoup 解析 HTML
         soup = BeautifulSoup(html, "html.parser")
 
         # 提取 title - 从 postsubject0
-        title = None
+        title = ""
         title_tag = soup.find(id="postsubject0")
         if title_tag and isinstance(title_tag, Tag):
             title = title_tag.get_text(strip=True)
@@ -134,7 +143,7 @@ class NGAParser(BaseParser):
                     except (json.JSONDecodeError, KeyError):
                         # JSON 解析失败或数据结构不符合预期,保持 author 为 None
                         pass
-        author = self.create_author(author) if author else None
+        author = Author(author) if author else None
         # 提取时间 - 从第一个帖子的 postdate0
         timestamp = None
         time_tag = soup.find(id="postdate0")
@@ -143,7 +152,7 @@ class NGAParser(BaseParser):
             timestamp = int(time.mktime(time.strptime(timestr, "%Y-%m-%d %H:%M")))
 
         # 提取文本 - postcontent0
-        text = None
+        text = ""
         content_tag = soup.find(id="postcontent0")
         contents = []
         if content_tag and isinstance(content_tag, Tag):
@@ -153,12 +162,17 @@ class NGAParser(BaseParser):
             normalized_urls = []
             for u in img_urls:
                 if u.startswith("./"):
-                    normalized_urls.append(self.base_img_url + u[1:])
+                    normalized_urls.append(self.ATTACHMENTS_URL + u[1:])
                 elif u.startswith("http://") or u.startswith("https://"):
                     normalized_urls.append(u)
                 else:
-                    normalized_urls.append(f"{self.base_img_url}/{u.lstrip('/')}")
-            contents.extend(self.create_image_contents(normalized_urls, headers={"Referer": "https://bbs.nga.cn/"}))
+                    normalized_urls.append(f"{self.ATTACHMENTS_URL}/{u.lstrip('/')}")
+            contents.extend(
+                [
+                    ImageContent(self.downloader.download_img(url))
+                    for url in normalized_urls
+                ]
+            )
             text = self.clean_nga_text(text)
 
         return self.result(
