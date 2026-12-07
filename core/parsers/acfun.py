@@ -50,8 +50,7 @@ class AcfunParser(BaseParser):
         Raises:
             ParseException: The search API returned an unsuccessful response.
         """
-        if count <= 0:
-            return []
+        search_count = getattr(self.mycfg, "search_count", None) or 18
 
         async with self.session.get(
             "https://www.acfun.cn/rest/pc-direct/search/video",
@@ -72,8 +71,8 @@ class AcfunParser(BaseParser):
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            video_id = str(row.get("videoId") or "").strip()
-            if not video_id:
+            content_id = str(row.get("contentId") or row.get("id") or "").strip()
+            if not content_id:
                 continue
 
             title = str(row.get("title") or row.get("emTitle") or "").strip()
@@ -96,9 +95,9 @@ class AcfunParser(BaseParser):
             results.append(
                 SearchResult(
                     platform="acfun",
-                    item_id=video_id,
+                    item_id=content_id,
                     title=title,
-                    url=f"{self.BASE_URL}/v/ac{video_id}",
+                    url=f"{self.BASE_URL}/v/ac{content_id}",
                     subtitle=subtitle,
                     thumbnail=str(row.get("coverUrl") or "").strip(),
                     author=author,
@@ -106,7 +105,7 @@ class AcfunParser(BaseParser):
                     play_count=play_count,
                 )
             )
-            if len(results) >= count:
+            if len(results) >= search_count:
                 break
         return results
 

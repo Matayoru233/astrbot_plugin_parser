@@ -26,7 +26,7 @@ MOMENT = CASES["acfun"]["moment"]
 async def test_search_maps_video_results_and_uses_acfun_pagination(
     make_parser, http, response
 ):
-    parser = make_parser(AcfunParser)
+    parser = make_parser(AcfunParser, search_count=1)
     http.get.side_effect = None
     http.get.return_value = response(
         {
@@ -35,6 +35,8 @@ async def test_search_maps_video_results_and_uses_acfun_pagination(
             "videoList": [
                 {
                     "videoId": "25663087",
+                    "contentId": "30405460",
+                    "id": "30405460",
                     "title": "Python tutorial",
                     "userName": "Example creator",
                     "playDuration": "36:41",
@@ -43,18 +45,22 @@ async def test_search_maps_video_results_and_uses_acfun_pagination(
                     "coverUrl": "https://cdn.example/cover.jpg",
                 },
                 {"title": "Missing video ID"},
-                {"videoId": "12345678", "title": "Second result"},
+                {
+                    "videoId": "12345678",
+                    "contentId": "22334455",
+                    "title": "Second result",
+                },
             ],
         }
     )
 
-    (item,) = await parser.search("python", page=2, count=1)
+    (item,) = await parser.search("python", page=2, count=10)
 
     assert parser.supports_search
     assert item.platform == "acfun"
-    assert item.item_id == "25663087"
+    assert item.item_id == "30405460"
     assert item.title == "Python tutorial"
-    assert item.url == "https://www.acfun.cn/v/ac25663087"
+    assert item.url == "https://www.acfun.cn/v/ac30405460"
     assert item.subtitle == "Example creator 路 36:41 路 5588次播放"
     assert item.thumbnail == "https://cdn.example/cover.jpg"
     assert item.author == "Example creator"
@@ -83,9 +89,9 @@ def test_search_thumbnail_uses_parser_downloader(make_parser):
     parser = make_parser(AcfunParser)
     result = SearchResult(
         platform="acfun",
-        item_id="25663087",
+        item_id="30405460",
         title="Python tutorial",
-        url="https://www.acfun.cn/v/ac25663087",
+        url="https://www.acfun.cn/v/ac30405460",
         thumbnail="https://cdn.example/cover.jpg",
     )
 
