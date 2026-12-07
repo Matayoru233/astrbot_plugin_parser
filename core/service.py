@@ -7,8 +7,12 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Seque
 from contextlib import AsyncExitStack, aclosing
 from pathlib import Path
 from stat import S_ISREG
+from typing import TYPE_CHECKING
 
 from astrbot.api import logger
+
+if TYPE_CHECKING:
+    from astrbot.api.star import Context
 
 from .config import PluginConfig
 from .exception import ParseException, SizeLimitException, UnsupportedLinkError
@@ -66,8 +70,10 @@ def _api_error_text(code: int, raw: str) -> str:
 class ParserService:
     """Coordinate parsing, deduplication, and platform login."""
 
-    def __init__(self, config: PluginConfig) -> None:
+    def __init__(self, config: PluginConfig, context: "Context | None" = None) -> None:
         self._config = config
+        # 解析器需要 AstrBot 上下文才能调用大模型翻译；上游不传，本分支注入
+        self._context = context
         self.renderer = Renderer(config, self._load_card_media)
         self._debouncer = Debouncer(config)
         self._resources: AsyncExitStack | None = None
