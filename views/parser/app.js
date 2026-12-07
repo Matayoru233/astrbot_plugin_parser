@@ -14,6 +14,7 @@ const parseButton = byId("parse-button");
 const platformSearchButton = byId("platform-search-button");
 const actionHint = byId("action-hint");
 const platformSearchResults = byId("platform-search-results");
+const homeButton = byId("home-button");
 let toastTimer;
 let statusKey;
 let locale;
@@ -25,6 +26,8 @@ let resultData;
 let media = [];
 const mediaUpdates = [];
 let selectedPlatform;
+let searchKeyword = "";
+let showingSearchCandidates = false;
 
 function updateStatus(key, error = false) {
   statusKey = key;
@@ -216,6 +219,7 @@ function renderResult(data, fallbackUrl = "") {
 }
 
 function showResult() {
+  if (showingSearchCandidates) return;
   mediaUpdates.length = 0;
   resultContent.replaceChildren(renderResult(resultData, inputText));
   translate(results);
@@ -237,9 +241,10 @@ function inferInputAction(text = input.value) {
 function updateInputActions() {
   const hasText = Boolean(input.value.trim());
   const defaultAction = inferInputAction();
+  const supportsSearch = Boolean(selectedPlatform?.supports_search);
   parseButton.disabled = busy || !hasText;
-  platformSearchButton.hidden = !selectedPlatform?.supports_search;
-  platformSearchButton.disabled = busy || !hasText || !selectedPlatform?.supports_search;
+  platformSearchButton.classList.toggle("is-unavailable", !supportsSearch);
+  platformSearchButton.disabled = busy || !hasText || !supportsSearch;
   parseButton.classList.toggle("is-default", defaultAction === "parse");
   platformSearchButton.classList.toggle("is-default", defaultAction === "search");
   input.enterKeyHint = defaultAction === "search" ? "search" : "go";
@@ -287,7 +292,7 @@ async function parseInput(text, platform) {
         updateStatus(state.error, Boolean(state.error));
         break;
       }
-      updateStatus(state.status === "media" ? "loadingMedia" : "parsing");
+      updateStatus(state.status === "media" ? null : "parsing");
       await new Promise((resolve) => setTimeout(resolve, 400));
     }
   } catch (error) {
@@ -307,13 +312,18 @@ async function searchInput() {
   busy = true;
   samples.setBusy(true);
   updateInputActions();
+  searchKeyword = "";
+  showingSearchCandidates = true;
   platformSearchResults.hidden = false;
+  resultContent.replaceChildren();
   platformSearchResults.replaceChildren(makeElement("p", "status", t("searching")));
   try {
     const items = await bridge.apiPost("search", {
       platform: selectedPlatform.name,
       keyword,
     });
+    searchKeyword = keyword;
+    resultContent.replaceChildren();
     platformSearchResults.replaceChildren();
     if (!items.length) {
       platformSearchResults.append(makeElement("p", "status", t("noSearchResults")));
@@ -334,8 +344,12 @@ async function searchInput() {
       if (item.subtitle) details.append(makeElement("span", "search-result-subtitle", item.subtitle));
       button.append(details);
       button.addEventListener("click", () => {
+        if (busy) return;
         platformSearchResults.hidden = true;
         input.value = item.url;
+        showingSearchCandidates = false;
+        homeButton.title = t("backToCandidates", locale?.startsWith("zh") ? "返回候选列表" : "Back to search results");
+        homeButton.setAttribute("aria-label", homeButton.title);
         updateInputActions();
         parseInput(item.url, selectedPlatform.name);
       });
@@ -351,6 +365,28 @@ async function searchInput() {
     updateInputActions();
   }
 }
+
+homeButton.addEventListener("click", () => {
+  if (searchKeyword) {
+    showingSearchCandidates = true;
+    platformSearchResults.hidden = false;
+    resultContent.replaceChildren();
+    input.value = searchKeyword;
+    homeButton.title = t("home", locale?.startsWith("zh") ? "主页" : "Home");
+    homeButton.setAttribute("aria-label", homeButton.title);
+  } else if (!busy) {
+    showingSearchCandidates = false;
+    platformSearchResults.hidden = true;
+    resultContent.replaceChildren();
+    resultData = undefined;
+    currentJob = undefined;
+    mediaUpdates.length = 0;
+    input.value = "";
+    updateStatus(null);
+  }
+  updateInputActions();
+  input.focus();
+});
 
 byId("parse-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -401,6 +437,10 @@ bridge.onContext((context) => {
   document.title = t("title");
   translate();
   if (statusKey) status.textContent = t(statusKey);
+  homeButton.title = searchKeyword && !showingSearchCandidates
+    ? t("backToCandidates", locale.startsWith("zh") ? "返回候选列表" : "Back to search results")
+    : t("home", locale.startsWith("zh") ? "主页" : "Home");
+  homeButton.setAttribute("aria-label", homeButton.title);
   if (resultData) {
     showResult();
     for (const update of mediaUpdates) update();
