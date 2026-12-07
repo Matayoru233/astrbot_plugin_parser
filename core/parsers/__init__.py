@@ -8,6 +8,7 @@ from .kuaishou import KuaiShouParser
 from .metube import MetubeParser
 from .nga import NGAParser
 from .pixiv import PixivParser
+from .qqmusic import QQMusicParser
 from .qzone import QZoneParser
 from .shipinhao import ShipinhaoParser
 from .tiktok import TikTokParser
@@ -28,6 +29,7 @@ __all__ = [
     "KuaiShouParser",
     "NGAParser",
     "PixivParser",
+    "QQMusicParser",
     "QZoneParser",
     "TikTokParser",
     "WeiBoParser",

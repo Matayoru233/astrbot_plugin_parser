@@ -15,11 +15,13 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
 from astrbot.core.star.filter.command import GreedyStr
 
 from .core.config import PluginConfig
+from .core.exception import ParseException
 from .core.models import LoginStatus, ParseResult
+from .core.quality_prompt import QualityChoice, QualityPromptManager
 from .core.sender import MessageSender
 from .core.service import ParserService
 from .core.utils.arbiter import ArbiterContext, EmojiLikeArbiter
-from .core.utils.share import extract_json_url
+from .core.utils.share import extract_json_url, redact_url_params
 from .core.web_controller import WebController
 
 
@@ -31,6 +33,9 @@ class ParserPlugin(Star):
         self.sender = MessageSender(self.cfg, self.service)
         self.arbiter = EmojiLikeArbiter()
         self.web_controller = WebController(context, self.cfg, self.service)
+        self.quality_prompts = QualityPromptManager(
+            timeout=float(self.cfg.quality_prompt_timeout or 30)
+        )
 
     async def initialize(self) -> None:
         """Start the parser service when AstrBot loads the plugin."""
@@ -38,6 +43,7 @@ class ParserPlugin(Star):
 
     async def terminate(self) -> None:
         """Stop the parser service when AstrBot unloads the plugin."""
+        self.quality_prompts.cancel_all()
         await self.web_controller.close()
         await self.service.terminate()
 
@@ -123,6 +129,9 @@ class ParserPlugin(Star):
             return
 
         text = event.message_str
+        # 音质选择的回复优先处理：只认发起人 + 同会话
+        if await self._handle_quality_reply(event, session_id):
+            return
         self_id = event.get_self_id()
         mentioned_ids: set[str] = set()
         for seg in chain:
@@ -166,11 +175,26 @@ class ParserPlugin(Star):
             if isinstance(event, AiocqhttpMessageEvent) and not event.is_private_chat()
             else None
         )
-        result = await self.service.parse_message(
-            text, session_id, before_parse=before_parse
-        )
-        if result is not None:
-            await self.sender.send_parse_result(event, result)
+        try:
+            result = await self.service.parse_message(
+                text, session_id, before_parse=before_parse
+            )
+        except ParseException as exc:
+            await self._reply_parse_error(event, f"解析失败：{exc.message}")
+            return
+        except Exception as exc:
+            logger.error(f"解析异常: {exc}", exc_info=True)
+            await self._reply_parse_error(event, self._friendly_error(exc))
+            return
+
+        if result is None:
+            return
+        # 需要用户先选音质：发提示并挂起，选完再真正下载
+        prompt = (result.extra or {}).get("quality_prompt")
+        if prompt:
+            await self._ask_quality(event, session_id, prompt)
+            return
+        await self.sender.send_parse_result(event, result)
 
     @filter.llm_tool(name="parse_media_url")
     async def llm_parse_media_url(self, event: AstrMessageEvent, url: str) -> str:
@@ -209,3 +233,94 @@ class ParserPlugin(Star):
         """
         result = await self.parse_url(url)
         return await self.sender.send_parse_result(event, result)
+
+    async def _ask_quality(
+        self, event: AstrMessageEvent, umo: str, prompt: dict
+    ) -> None:
+        """发一条音质选择提示，并把这次解析挂起。"""
+        options: list[tuple[str, str]] = prompt["options"]
+        default: str = prompt["default"]
+        default_label = dict(options).get(default, options[0][1])
+        wait = int(self.quality_prompts.timeout)
+        lines = [
+            f"🎵 {prompt['title']}",
+            f"请选择音质（{wait} 秒内回复数字或关键词）：",
+        ]
+        lines.extend(
+            f"{index}. {label}" for index, (_, label) in enumerate(options, 1)
+        )
+        lines.append(f"不回复将按默认「{default_label}」发送")
+        try:
+            await event.send(event.chain_result([Plain("\n".join(lines))]))
+        except Exception as exc:  # noqa: BLE001 - 发不出提示就别挂起
+            logger.warning(f"[音质选择] 发送选择提示失败: {exc}")
+            return
+        self.quality_prompts.register(
+            QualityChoice(
+                umo=umo,
+                sender_id=str(event.get_sender_id()),
+                title=prompt["title"],
+                options=options,
+                default=default,
+                rebuild=prompt["rebuild"],
+                event=event,
+                send=self.sender.send_parse_result,
+            )
+        )
+
+    async def _handle_quality_reply(
+        self, event: AstrMessageEvent, umo: str
+    ) -> bool:
+        """处理音质选择回复；返回 True 表示这条消息已被消费。"""
+        sender_id = str(event.get_sender_id())
+        if not self.quality_prompts.get(umo, sender_id):
+            return False
+        quality = self.quality_prompts.match_reply(
+            umo, sender_id, event.message_str
+        )
+        if not quality:
+            # 不是选择：放行普通消息，保留待选状态与超时兜底。
+            return False
+        try:
+            result = await self.quality_prompts.choose(umo, sender_id, quality)
+        except ParseException as exc:
+            logger.warning(f"[音质选择] 解析失败: {exc.message}")
+            await self._reply_parse_error(event, f"解析失败：{exc.message}")
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.error(f"[音质选择] 按 {quality} 重新解析异常: {exc}", exc_info=True)
+            await self._reply_parse_error(event, self._friendly_error(exc))
+            return True
+        if result is None:
+            return False
+        await self.sender.send_parse_result(event, result)
+        return True
+
+    async def _reply_parse_error(self, event: AstrMessageEvent, message: str):
+        """解析失败时向会话发送提示，与 show_download_fail_tip 开关统一控制。"""
+        if not self.cfg.send.show_download_fail_tip:
+            logger.info(f"失败提示开关已关闭，跳过发送: {message}")
+            return
+        try:
+            # 提示里若回显 URL，去掉查询串（xsec_token 等分享凭证不应进群）
+            await event.send(event.chain_result([Plain(redact_url_params(message))]))
+        except Exception as exc:
+            logger.warning(f"发送解析失败提示失败: {exc}")
+
+    @staticmethod
+    def _friendly_error(exc: Exception) -> str:
+        """把非 ParseException 的异常转成用户可读的中文提示。"""
+        msg = str(exc)
+        low = msg.lower()
+        if (
+            "failed to connect" in low
+            or "could not connect" in low
+            or "cannot connect" in low
+            or "connection" in low
+        ):
+            return "解析失败：网络连接异常，请稍后重试"
+        if "timeout" in low or "timed out" in low:
+            return "解析失败：请求超时，请稍后重试"
+        if "decode" in low or "encoding" in low or "codec" in low:
+            return "解析失败：页面编码异常"
+        return f"解析失败：{msg[:200]}"
