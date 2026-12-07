@@ -34,8 +34,14 @@ async def test_novel_sends_cleaned_text_file(make_parser, monkeypatch):
     assert result.url == url
     assert result.title == "Sample novel"
     assert result.author and result.author.name == "Alice"
-    (file,) = result.send_groups[0].contents
-    assert isinstance(file, FileContent)
+    # 本分支小说先发卡片（原文 / 译文），文件单独一组，这里按类型取
+    files = [
+        content
+        for group in result.send_groups
+        for content in group.contents
+        if isinstance(content, FileContent)
+    ]
+    (file,) = files
     assert file.path and file.path.name == file.name
     assert file.url == ""
     assert (await file.get_path()).read_text(encoding="utf-8") == (
