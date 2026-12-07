@@ -31,7 +31,7 @@ _✨ 万能解析器 ✨_
 | 知乎 | 专栏、问题、回答、想法链接/卡片 | ✅ | ✅ | ❌ | 解析正文中的图片和视频，登录态可改善受限页面访问 |
 | A站 | `ac` 号、稿件链接、社区动态链接 | ✅ | ✅ | ❌ | 支持动态正文和图片，以及 HLS 视频下载，Cookie 为可选项 |
 | CPP | `icp.red` 短链、展品 `/d/`、图文 `/w/` 链接 | ❌ | ✅ | ❌ | 未登录时展品试阅会退化为仅封面；正文显示长度可配置 |
-| Pixiv | 插画、漫画、小说链接，或 `pid` / `pixivid` 加作品 ID | ❌ | ✅ | ❌ | 仅支持非限制级作品；标题与简介可翻译，标签保留原文并高亮；支持动图、漫画 PDF 和小说文本。需要代理 |
+| Pixiv | 插画、漫画、小说链接，或 `pid` / `pixivid` 加作品 ID | ❌ | ✅ | ❌ | 仅支持非限制级作品；插画与漫画一张卡，小说分「原文 / 译文」两张卡；标签保留原文并高亮；支持动图、漫画 PDF 和小说文本。需要代理 |
 | NGA | `ngabbs.com` / `nga.178.com` / `bbs.nga.cn` 主题链接 | ❌ | ✅ | ❌ | 返回主题首帖文本与图片；登录可见内容需要 Cookie |
 | QQ空间 | `h5.qzone.qq.com/ugc/share`、`mobile.qzone.qq.com/l` 公开分享链接/卡片 | ✅ | ✅ | ❌ | 默认关闭。通过已连接的 OneBot 获取 Cookie，支持手填备用和公开页回退 |
 | 微信视频号 | `weixin.qq.com/sph` 短链、带 `token`/`eid` 的预览长链 | ✅ | ❌ | ❌ | 短链需要腾讯元宝 Cookie；预览长链自带凭证时可直接解析 |
@@ -59,6 +59,8 @@ _✨ 万能解析器 ✨_
 >
 > - 上游仓库：[Zhalstar/astrbot_plugin_parser](https://github.com/Zhalstar/astrbot_plugin_parser)
 > - 本分支：[astrbot_plugin_parser-dev-v2](https://github.com/Matayoru233/astrbot_plugin_parser/tree/astrbot_plugin_parser-dev-v2)
+> - 旧版分支：[astrbot_plugin_parser-dev](https://github.com/Matayoru233/astrbot_plugin_parser/tree/astrbot_plugin_parser-dev)（v1.6.24，保留可回退）
+> - `main` 分支与上游 v2.0.0 保持一致，不含本分支的改动
 >
 > 分支内的版本号标记为 v2.0.0-fork.1，仅用于区分个人改动，不代表上游发行版本。
 
@@ -192,6 +194,17 @@ QQ 音乐与网易云音乐的音质差异很大（128k 到母带 140MB+），�
 ## 🧩 扩展
 
 新增或维护解析器时，可从开发指南查看代码示例、注册与配置步骤、平台登录接口和测试写法。 [解析器开发指南](DEVELOPMENT.md)
+
+### Pixiv 小说卡片
+
+小说按「原文卡 → 译文卡 → txt 文件」发送，避免把两种语言挤在一张卡里：
+
+- 原文卡与译文卡各自显示简介与标签；标签不翻译，渲染为蓝色
+- 卡片正文上限由「卡片正文上限」控制（默认 2000 字，设为 0 不限制）
+- 超出上限的部分按 1200 字切片，合并转发在卡片之后
+- 小说正文始终以 txt 文件发送（原文），不放进卡片
+
+插画与漫画仍然只发一张卡（译文在上、原文在下），因为简介通常很短。
 
 ### 缓存清理
 
