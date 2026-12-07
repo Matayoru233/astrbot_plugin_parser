@@ -211,7 +211,12 @@ class ParserService:
             if matched is None:
                 raise UnsupportedLinkError(f"未匹配到支持的解析器: {url}")
             keyword, match = matched
-            result = await self._parser_map[keyword].parse(keyword, match)
+            result = await self._parse_with_recovery(
+                self._parser_map[keyword], keyword, match
+            )
+        # 非交互入口（LLM 工具、WebUI 测试页）无法挂起等用户回复，直接按默认音质解析
+        if prompt := (result.extra or {}).get("quality_prompt"):
+            result = await prompt["rebuild"](prompt["default"])
         self._apply_long_text(result)
         return result
 

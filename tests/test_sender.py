@@ -498,8 +498,8 @@ async def test_graphics_text_kept_when_card_fails(
     assert await sender.send_parse_result(event, result)
 
     segments = event.send.call_args.args[0]
-    assert [type(item) for item in segments] == [Image, Plain]
-    assert segments[1].text == "唯一一段正文"
+    assert [type(item) for item in segments] == [Plain, Image]
+    assert segments[0].text == "唯一一段正文"
 
 
 @pytest.mark.asyncio
