@@ -18,6 +18,8 @@ async def test_search_videos_normalizes_results(response, http_session):
             "result": [
                 {
                     "bvid": "BV1xx411c7mD",
+                    "title": "<em>Parser</em> &amp; video",
+                    "arcurl": "https://www.bilibili.com/video/BV1xx411c7mD",
                     "author": "Example creator",
                     "pic": "//i.example/cover.jpg",
                     "duration": "3:21",
