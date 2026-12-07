@@ -24,6 +24,7 @@ from ..models import (
     ParseResult,
     Platform,
     SendGroup,
+    TextContent,
 )
 from ..utils.cookie import CookieJar
 from ..utils.translate import TranslateMixin
@@ -320,6 +321,47 @@ class PixivParser(TranslateMixin, BaseParser):
             return "ignore"
         return None if restriction_level == 0 else "ignore"
 
+    @staticmethod
+    def _truncate_card_text(text: str, limit: int) -> tuple[str, str]:
+        """按上限截断卡片正文，返回 (显示文本, 溢出文本)。
+
+        Args:
+            text: 完整卡片正文。
+            limit: 字数上限；0 表示不限制。
+
+        Returns:
+            截断后用于卡片的文本，以及需要另行发送的剩余部分。
+        """
+        limit = limit if limit is not None and limit >= 0 else 2000
+        if not limit or len(text) <= limit:
+            return text, ""
+        # 优先截在换行或句末，避免把一个词切开
+        end = max(
+            text.rfind("\n", 0, limit + 1),
+            text.rfind("。", 0, limit + 1),
+            text.rfind("！", 0, limit + 1),
+            text.rfind("？", 0, limit + 1),
+        )
+        if end < limit // 2:
+            end = limit
+        return text[:end].rstrip(), text[end:].lstrip()
+
+    @staticmethod
+    def _split_long_text(text: str, size: int = 1200) -> list[str]:
+        """把长文切成多段，优先在换行处断开，供合并转发使用。"""
+        chunks: list[str] = []
+        while len(text) > size:
+            end = text.rfind("\n", 0, size + 1)
+            if end < size // 2:
+                end = size
+            piece = text[:end].strip()
+            if piece:
+                chunks.append(piece)
+            text = text[end:].strip()
+        if text:
+            chunks.append(text)
+        return chunks
+
     async def _build_card_text(self, body: dict[str, Any], title: str) -> str:
         """组装卡片正文：简介按推特的方式翻译，标签保留原文。
 
@@ -451,7 +493,9 @@ class PixivParser(TranslateMixin, BaseParser):
         author = await self._get_author(user_id)
 
         title = body.get("title") or ""
-        text = await self._build_card_text(body, title)
+        description = PixivHelper.clean_html(body.get("description", ""))
+        tags_text = PixivHelper.format_tags(body.get("tags", {}))
+        tags_line = f"标签: {tags_text}" if tags_text else ""
         character_count = int(body.get("characterCount", 0))
 
         # 封面
@@ -467,7 +511,88 @@ class PixivParser(TranslateMixin, BaseParser):
             lambda: txt_path.write_text(novel_text, encoding="utf-8")
         )
 
-        send_groups: list[SendGroup] = [
+        # 简介的原文与译文分开成两张卡：长简介各自截断，溢出部分走合并转发。
+        # 标签不参与翻译，两张卡都保留原文（渲染时标蓝）。
+        original_text = "\n\n".join(
+            part
+            for part in (
+                f"简介: {description}" if description else "",
+                tags_line,
+            )
+            if part
+        )
+        translated = await self._translate(description) if description else None
+        translated_text = ""
+        if translated:
+            body_text, _lang, label = translated
+            translated_text = "\n\n".join(
+                part
+                for part in (f"【{label}】\n{body_text}", tags_line)
+                if part
+            )
+
+        limit = getattr(self.mycfg, "card_text_limit", 2000)
+        url = f"{PIXIV_BASE}/novel/show.php?id={nid}"
+        send_groups: list[SendGroup] = []
+        overflow: list[str] = []
+
+        if translated:
+            original_show, original_rest = self._truncate_card_text(
+                original_text, limit
+            )
+            translated_show, translated_rest = self._truncate_card_text(
+                translated_text, limit
+            )
+            for card_title, card_text in (
+                (f"[原文] {title}", original_show),
+                (f"[译文] {title}", translated_show),
+            ):
+                send_groups.append(
+                    SendGroup(
+                        contents=[],
+                        render_card=True,
+                        card=self.result(
+                            author=author,
+                            title=card_title,
+                            text=card_text,
+                            url=url,
+                            contents=cover_contents,
+                        ),
+                    )
+                )
+            if original_rest:
+                overflow.append(f"【原文·续】\n{original_rest}")
+            if translated_rest:
+                overflow.append(f"【译文·续】\n{translated_rest}")
+        else:
+            original_show, original_rest = self._truncate_card_text(
+                original_text, limit
+            )
+            send_groups.append(
+                SendGroup(
+                    contents=[],
+                    render_card=True,
+                    card=self.result(
+                        author=author,
+                        title=title,
+                        text=original_show,
+                        url=url,
+                        contents=cover_contents,
+                    ),
+                )
+            )
+            if original_rest:
+                overflow.append(f"【简介·续】\n{original_rest}")
+
+        if overflow:
+            shards = [
+                TextContent(piece)
+                for chunk in overflow
+                for piece in self._split_long_text(chunk)
+            ]
+            send_groups.append(SendGroup(contents=shards, force_merge=True))
+
+        send_groups.append(
             SendGroup(
                 contents=[
                     FileContent(
@@ -476,8 +601,8 @@ class PixivParser(TranslateMixin, BaseParser):
                         size=txt_path.stat().st_size,
                     )
                 ]
-            ),
-        ]
+            )
+        )
 
         extra: dict[str, Any] = {}
         if character_count > 0:
@@ -486,8 +611,8 @@ class PixivParser(TranslateMixin, BaseParser):
         return self.result(
             author=author,
             title=title,
-            text=text,
-            url=f"{PIXIV_BASE}/novel/show.php?id={nid}",
+            text=translated_text or original_text,
+            url=url,
             contents=cover_contents,
             send_groups=send_groups,
             extra=extra,
