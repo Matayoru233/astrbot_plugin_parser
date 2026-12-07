@@ -15,6 +15,14 @@ from ..utils.cookie import CookieJar
 from .base import BaseParser, ParseException, Platform, handle
 
 
+_XHS_TOPIC_RE = re.compile(r"#([^\s#]+?)\[话题\]#")
+
+
+def _clean_xhs_topics(text: str) -> str:
+    """小红书正文里的 `#关键词[话题]#` 转为 `#关键词`，去掉 `[话题]#` 尾巴。"""
+    return _XHS_TOPIC_RE.sub(r"#\1", text) if text else text
+
+
 class XiaohongshuParser(BaseParser):
     """小红书解析器"""
 
@@ -180,7 +188,7 @@ class XiaohongshuParser(BaseParser):
 
         return self.result(
             title=note_detail.title,
-            text=note_detail.desc,
+            text=_clean_xhs_topics(note_detail.desc),
             author=author,
             contents=contents,
             url=url,
@@ -286,7 +294,7 @@ class XiaohongshuParser(BaseParser):
                 else None,
             ),
             contents=contents,
-            text=note_data.desc,
+            text=_clean_xhs_topics(note_data.desc),
             timestamp=note_data.time // 1000,
             url=url,
         )

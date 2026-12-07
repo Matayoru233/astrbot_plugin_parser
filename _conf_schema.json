@@ -497,9 +497,15 @@
           },
           "cookies": {
             "description": "Cookies",
-            "hint": "选填。公开作品可尝试免登录解析，仅支持非限制级作品。",
+            "hint": "选填。公开作品可尝试免登录解析；解析 R18/R18G 作品需填写已登录且账号开启 R18 显示权限的 Cookie。",
             "type": "text",
             "default": ""
+          },
+          "allow_r18": {
+            "description": "允许解析 R18/R18G",
+            "hint": "开启后允许解析 R18/R18G 限制级作品（需配合已登录且开启 R18 权限的 Cookie，请遵守当地法律法规与群规）",
+            "type": "bool",
+            "default": false
           },
           "max_page": {
             "description": "漫画最大页数",
