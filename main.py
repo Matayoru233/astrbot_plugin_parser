@@ -29,7 +29,7 @@ class ParserPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.cfg = PluginConfig(config, context=context)
-        self.service = ParserService(self.cfg)
+        self.service = ParserService(self.cfg, context)
         self.sender = MessageSender(self.cfg, self.service)
         self.arbiter = EmojiLikeArbiter()
         self.web_controller = WebController(context, self.cfg, self.service)

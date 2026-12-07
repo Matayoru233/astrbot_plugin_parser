@@ -61,6 +61,8 @@ class BaseParser:
     """平台信息（包含名称和显示名称）"""
 
     login_flow: LoginFlow | None = None
+    context: Any | None = None
+    """AstrBot 上下文，由 ParserService 注入，翻译等功能会用到。"""
     """可选的登录事件流"""
 
     if TYPE_CHECKING:

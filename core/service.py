@@ -31,6 +31,38 @@ from .renderer import Renderer
 from .utils.debounce import Debouncer
 
 
+def _is_connection_error(exc: BaseException) -> bool:
+    """判断是否为「连不上」类错误；超时不重试（链路是通的，重试只会翻倍等待）。"""
+    if isinstance(exc, ConnectionError):
+        return True
+    text = str(exc).lower()
+    return any(
+        token in text
+        for token in (
+            "failed to connect",
+            "could not connect",
+            "connection refused",
+            "connection reset",
+        )
+    )
+
+
+def _api_error_text(code: int, raw: str) -> str:
+    """把 B 站接口错误码翻成中文，避免原样透传「啥都木有」。"""
+    mapping = {
+        -400: "请求参数有误",
+        -403: "无权访问，可能需要登录或大会员",
+        -404: "该内容不存在或已被删除",
+        -412: "请求被风控拦截，请稍后再试",
+        -509: "请求过于频繁，请稍后再试",
+        -10403: "该内容存在地区限制，当前网络无法访问",
+    }
+    reason = mapping.get(code)
+    if reason:
+        return f"B站：{reason}（错误码 {code}）"
+    return f"B站接口错误 {code}：{raw}"
+
+
 class ParserService:
     """Coordinate parsing, deduplication, and platform login."""
 
@@ -63,6 +95,8 @@ class ParserService:
                     continue
 
                 parser = cls(self._config)
+                # 翻译等能力需要 AstrBot 的上下文（获取已配置的大模型）
+                parser.context = getattr(self, "_context", None)
                 parsers[parser.platform.name] = parser
                 resources.push_async_callback(parser.close_session)
                 if parser.login_flow is not None:
@@ -116,6 +150,31 @@ class ParserService:
                 return keyword, match
         return None
 
+    async def _parse_with_recovery(
+        self, parser: BaseParser, keyword: str, match: re.Match[str]
+    ) -> ParseResult:
+        """解析器调用：连接类错误按配置重试，B 站错误码翻译成中文。"""
+        retries = getattr(self._config.network, "download_retry_times", 1)
+        try:
+            retries = int(retries if retries is not None else 1)
+        except (TypeError, ValueError):
+            retries = 1
+        retries = max(0, min(retries, 3))
+
+        for attempt in range(retries + 1):
+            try:
+                return await parser.parse(keyword, match)
+            except Exception as exc:
+                code = getattr(exc, "code", None)
+                if isinstance(code, int):
+                    raise ParseException(_api_error_text(code, str(exc))) from exc
+                if attempt >= retries or not _is_connection_error(exc):
+                    raise
+                logger.warning(
+                    f"[parser] 连接失败，1 秒后重试 ({attempt + 1}/{retries}): {exc}"
+                )
+                await asyncio.sleep(1)
+
     async def parse_url(
         self, url: str, *, platform_name: str | None = None
     ) -> ParseResult:
@@ -139,7 +198,7 @@ class ParserService:
                 keyword, match = parser.search_url(url)
             except ParseException as exc:
                 raise UnsupportedLinkError(str(exc)) from exc
-            return await parser.parse(keyword, match)
+            return await self._parse_with_recovery(parser, keyword, match)
 
         matched = self._match_text(url)
         if matched is None:
@@ -286,7 +345,7 @@ class ParserService:
             logger.warning(f"[parser] Skipping duplicate link: {link}")
             return None
 
-        result = await parser.parse(keyword, match)
+        result = await self._parse_with_recovery(parser, keyword, match)
         resource_id = self._get_resource_id(result)
         if self._debouncer.hit_resource(session_id, resource_id):
             logger.warning(f"[parser] Skipping duplicate resource: {resource_id}")

@@ -6,6 +6,7 @@ from .douyin import DouyinParser
 from .instagram import InstagramParser
 from .kuaishou import KuaiShouParser
 from .metube import MetubeParser
+from .ncm import NCMParser
 from .nga import NGAParser
 from .pixiv import PixivParser
 from .qqmusic import QQMusicParser
@@ -40,4 +41,5 @@ __all__ = [
     "ZhihuParser",
     "ShipinhaoParser",
     "MetubeParser",
+    "NCMParser",
 ]
