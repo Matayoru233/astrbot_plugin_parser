@@ -216,9 +216,9 @@ function renderMediaSection(indexes, grouped, flow = false, showCaptions = true)
   if (!grouped) return items;
 
   // 与真实发送保持一致：长文截断时后端会强制合并；
-  // 其余情况按「卡片 + 媒体数 > 转发阈值」判断。
+  // 其余情况按「卡片 + 媒体数 >= 转发阈值」判断。
   const count = indexes.length;
-  if (!resultForceMerge && count + 1 <= forwardThreshold) return items;
+  if (!resultForceMerge && count + 1 < forwardThreshold) return items;
 
   const area = makeElement("section", "forward-area");
   const hint = makeElement("p", "forward-hint");

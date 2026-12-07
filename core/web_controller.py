@@ -72,7 +72,12 @@ class WebMedia:
     @property
     def name(self) -> str | None:
         """Return the attachment name or the name of the published file."""
-        name = self.content.name if isinstance(self.content, FileContent) else None
+        if isinstance(self.content, FileContent):
+            name = self.content.name
+        elif isinstance(self.content, AudioContent):
+            name = self.content.title
+        else:
+            name = None
         return self.path.name if self.path is not None and not name else name
 
     def to_payload(self) -> dict:

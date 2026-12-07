@@ -343,13 +343,14 @@ class MessageSender:
                         segs.append(Plain("此项媒体处理失败"))
             elif isinstance(cont, GraphicsContent):
                 try:
-                    segs.append(self._image_from_path(path))
+                    image_seg = self._image_from_path(path)
                     # 配文与图注确实出现在卡上时不再重复输出，否则「带全文的卡片」
-                    # 后面会跟一遍同样的文字。
+                    # 后面会跟一遍同样的文字；先文字后图片，切链时配文才能跟定自己的图。
                     if cont.text and not (in_card and graphics_in_card):
                         segs.append(Plain(cont.text))
                     if cont.alt and not (in_card and graphics_in_card):
                         segs.append(Plain(cont.alt))
+                    segs.append(image_seg)
                 except Exception:
                     logger.exception("Failed to prepare graphics segment for %s", path)
                     if self.cfg.send.show_download_fail_tip:
