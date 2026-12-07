@@ -20,8 +20,8 @@ BODY = {
 
 def _parser(tmp_path, translate, limit=2000):
     parser = object.__new__(PixivParser)
-    parser.cfg = SimpleNamespace(temp_dir=tmp_path)
-    parser.mycfg = SimpleNamespace(card_text_limit=limit, max_page=0)
+    parser.cfg = SimpleNamespace(temp_dir=tmp_path, send=SimpleNamespace(card_text_limit=limit))
+    parser.mycfg = SimpleNamespace(max_page=0)
     parser._cover_contents = lambda url: []
 
     async def get_author(uid):

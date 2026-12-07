@@ -47,7 +47,7 @@ _FLAT_GROUP_KEYS: dict[str, tuple[str, ...]] = {
 }
 """v1.x 的扁平配置键，按 v2 的分组归位。"""
 
-_PARITY_LIMIT_PLATFORMS = ("zhihu",)
+_PARITY_LIMIT_PLATFORMS = ("zhihu", "pixiv")
 """已取消独立字数上限、统一跟随 `send.card_text_limit` 的平台。
 
 知乎原来是单独可调的，升级后这个残留字段仍会盖住全局设置，
