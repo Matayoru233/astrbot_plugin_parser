@@ -18,6 +18,60 @@ from astrbot.core.utils.astrbot_path import (
     get_astrbot_temp_path,
 )
 
+_FLAT_GROUP_KEYS: dict[str, tuple[str, ...]] = {
+    "send": (
+        "single_heavy_render_card",
+        "render_card",
+        "forward_threshold",
+        "audio_to_file",
+        "show_download_fail_tip",
+    ),
+    "rules": (
+        "whitelist",
+        "blacklist",
+        "arbiter",
+        "require_at_in_group",
+        "enable_reply_parse",
+        "debounce_interval",
+        "source_max_size",
+        "source_max_minute",
+    ),
+    "network": (
+        "common_timeout",
+        "download_timeout",
+        "download_retry_times",
+        "proxy",
+    ),
+}
+"""v1.x 的扁平配置键，按 v2 的分组归位。"""
+
+
+def migrate_flat_config(config: MutableMapping[str, Any]) -> list[str]:
+    """把 v1.x 的扁平配置搬进 v2 的 rules / send / network 三组。
+
+    旧配置直接升级时这三组不存在，开关会退回默认值——最明显的是
+    `single_heavy_render_card` 丢失后卡片默认关闭。这里按组补齐，
+    已存在的组保持原样（不覆盖用户在新版里的设置）。
+
+    Returns:
+        实际迁移过的组名。
+    """
+    migrated: list[str] = []
+    for group, keys in _FLAT_GROUP_KEYS.items():
+        if isinstance(config.get(group), MutableMapping):
+            continue
+        bucket: dict[str, Any] = {}
+        for key in keys:
+            if key in config:
+                bucket[key] = config.pop(key)
+        legacy = bucket.pop("single_heavy_render_card", None)
+        if legacy is not None:
+            bucket.setdefault("render_card", legacy)
+        if bucket:
+            config[group] = bucket
+            migrated.append(group)
+    return migrated
+
 
 class ConfigNode:
     _SCHEMA_CACHE: dict[type, dict[str, type]] = {}
@@ -150,7 +204,6 @@ class ParserConfig(ConfigNodeContainer):
     kuaishou: ParserItem
     metube: ParserItem
     nga: ParserItem
-    pixiv: ParserItem
     qqmusic: ParserItem
     ncm: ParserItem
     tiktok: ParserItem
@@ -216,6 +269,9 @@ class PluginConfig(ConfigNode):
     _plugin_name = "astrbot_plugin_parser"
 
     def __init__(self, config: AstrBotConfig, context: Context):
+        # v1.x 的扁平配置先归位，否则 send.render_card 等开关会退回默认值
+        if migrated := migrate_flat_config(config):
+            logger.info(f"[parser] 已迁移旧版配置分组: {', '.join(migrated)}")
         send_config = config.get("send")
         if isinstance(send_config, MutableMapping):
             legacy_render_card = send_config.pop("single_heavy_render_card", None)

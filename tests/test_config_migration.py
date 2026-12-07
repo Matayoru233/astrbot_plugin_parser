@@ -1,0 +1,68 @@
+"""旧版扁平配置迁移到 v2 分组的测试。"""
+
+from data.plugins.astrbot_plugin_parser.core.config import migrate_flat_config
+
+
+def test_flat_config_moves_into_groups():
+    config = {
+        "whitelist": [],
+        "blacklist": [],
+        "arbiter": True,
+        "require_at_in_group": False,
+        "enable_reply_parse": True,
+        "debounce_interval": 3,
+        "source_max_size": 320,
+        "source_max_minute": 30,
+        "single_heavy_render_card": True,
+        "forward_threshold": 3,
+        "audio_to_file": True,
+        "show_download_fail_tip": True,
+        "quality_prompt_timeout": 30,
+        "common_timeout": 30,
+        "download_timeout": 120,
+        "download_retry_times": 2,
+        "proxy": "",
+        "parsers_template": [],
+    }
+
+    migrated = migrate_flat_config(config)
+
+    assert set(migrated) == {"send", "rules", "network"}
+    # 旧开关映射到新名字，且保持原值（卡片不能因为升级被关掉）
+    assert config["send"]["render_card"] is True
+    assert "single_heavy_render_card" not in config
+    assert config["send"]["forward_threshold"] == 3
+    assert config["rules"]["source_max_size"] == 320
+    assert config["network"]["download_retry_times"] == 2
+    # 顶层专属项不动
+    assert config["quality_prompt_timeout"] == 30
+    assert config["parsers_template"] == []
+
+
+def test_existing_group_is_kept():
+    """新结构已存在时不能被旧键覆盖。"""
+    config = {
+        "send": {"render_card": False, "forward_threshold": 5},
+        "single_heavy_render_card": True,
+        "forward_threshold": 3,
+    }
+
+    migrate_flat_config(config)
+
+    assert config["send"]["render_card"] is False
+    assert config["send"]["forward_threshold"] == 5
+
+
+def test_partial_migration_fills_missing_groups():
+    config = {"send": {"render_card": True}, "common_timeout": 30, "proxy": ""}
+
+    migrated = migrate_flat_config(config)
+
+    assert migrated == ["network"]
+    assert config["network"]["common_timeout"] == 30
+
+
+def test_empty_config_is_noop():
+    config: dict = {}
+    assert migrate_flat_config(config) == []
+    assert config == {}
