@@ -23,21 +23,21 @@
     </nav>
     <form id="parse-form" class="parse-form">
       <div class="input-controls">
-        <div class="input-row">
-          <span class="input-icon" data-icon="link"></span>
-          <textarea id="source" rows="1" maxlength="8000" data-label="sourceLabel" aria-describedby="action-hint"
-            enterkeyhint="go" spellcheck="false" data-placeholder="placeholder"></textarea>
-          <div class="input-actions">
-            <button id="parse-button" class="button input-action" type="button" data-i18n="parseAction">&#x89e3;&#x6790;</button>
-            <button id="platform-search-button" class="button input-action secondary" type="button" data-i18n="searchAction" hidden>&#x641c;&#x7d22;</button>
-          </div>
-        </div>
+        <button id="home-button" class="icon-button input-home" type="button" data-icon="home"></button>
         <div id="samples" class="sample-picker">
-          <button id="samples-button" class="icon-button" type="button" data-icon="chevron-down"
+          <button id="samples-button" class="icon-button" type="button" data-icon="link"
             data-label="testLinks" aria-expanded="false" aria-controls="sample-dropdown" disabled></button>
           <div id="sample-dropdown" class="sample-dropdown" hidden>
             <ul id="sample-list" class="sample-list"></ul>
           </div>
+        </div>
+        <div class="input-row">
+          <textarea id="source" rows="1" maxlength="8000" data-label="sourceLabel" aria-describedby="action-hint"
+            enterkeyhint="go" spellcheck="false" data-placeholder="placeholder"></textarea>
+        </div>
+        <div class="input-actions">
+          <button id="parse-button" class="icon-button input-action" type="button" data-icon="scan-text" data-label="parseAction"></button>
+          <button id="platform-search-button" class="icon-button input-action" type="button" data-icon="search" data-label="searchAction"></button>
         </div>
       </div>
       <p id="action-hint" class="action-hint" aria-live="polite"></p>
