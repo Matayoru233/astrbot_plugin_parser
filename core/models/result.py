@@ -90,6 +90,11 @@ class SendGroup:
     contents: list[Content] = field(default_factory=list)
     force_merge: bool | None = None
     render_card: bool | None = None
+    card: "ParseResult | None" = None
+    """该组渲染的卡片内容；为空时渲染外层结果。
+
+    用于同一作品需要多张卡片的场景（如 Pixiv 小说的原文卡与译文卡）。
+    """
 
 
 @dataclass(repr=False, slots=True)
