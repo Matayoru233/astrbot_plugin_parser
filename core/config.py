@@ -266,6 +266,7 @@ class PluginConfig(ConfigNode):
     network: NetworkConfig
 
     parsers_template: list[dict[str, Any]]
+    quality_prompt_timeout: int
 
     _plugin_name = "astrbot_plugin_parser"
 
