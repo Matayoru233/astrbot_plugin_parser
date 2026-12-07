@@ -25,10 +25,12 @@ from ...models import (
     MediaSource,
     ParseResult,
     Platform,
+    SearchResult,
     SendGroup,
     VideoContent,
 )
 from ..base import BaseParser, ParseException, handle
+from .api import BilibiliApiClient
 from .common import VIDEO_BASE_URL, WEB_BASE_URL
 from .dynamic import DynamicData, DynamicInfo
 from .login import BilibiliLogin
@@ -101,10 +103,43 @@ class BilibiliParser(BaseParser):
         ]
         self.login = BilibiliLogin(config)
         self.login_flow = self.login.run
+        self.api_client = BilibiliApiClient(
+            lambda: self.session,
+            self.login,
+            self.headers,
+            retry_times=config.network.download_retry_times,
+        )
         self.downloader = AiohttpDownloader(
             config, headers=self.headers, proxy=self.proxy
         )
         self._resources.push_async_callback(self.downloader.close)
+
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[SearchResult]:
+        """Search Bilibili videos and return normalized parser results.
+
+        Args:
+            keyword: Search phrase.
+            page: One-based result page.
+            count: Maximum number of results.
+
+        Returns:
+            Search results that can be parsed by their video URLs.
+        """
+        search_count = self.mycfg.search_count or 18
+        return await self.api_client.search_videos(
+            keyword, page=page, count=search_count
+        )
+
+    def search_thumbnail(self, result: SearchResult) -> ImageContent | None:
+        if not result.thumbnail:
+            return None
+        headers = self.headers.copy()
+        headers["Referer"] = "https://search.bilibili.com"
+        return ImageContent(
+            self.downloader.download_img(result.thumbnail, headers=headers)
+        )
 
     @handle("b23.tv", r"b23\.tv/[A-Za-z\d\._?%&+\-=/#]+")
     @handle("bili2233", r"bili2233\.cn/[A-Za-z\d\._?%&+\-=/#]+")

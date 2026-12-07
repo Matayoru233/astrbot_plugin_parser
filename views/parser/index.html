@@ -19,38 +19,39 @@
           data-icon="chevron-right" data-label="scrollRight" aria-controls="platform-picker" hidden></button>
       </div>
       <button id="platforms-button" class="icon-button platform-login" type="button"
-        data-icon="scan" data-label="login" aria-haspopup="dialog" aria-controls="platforms-dialog"></button>
+        data-icon="log-in" data-label="login" aria-haspopup="dialog" aria-controls="platforms-dialog"></button>
     </nav>
     <form id="parse-form" class="parse-form">
-      <div class="input-row">
-        <span class="input-icon" data-icon="link"></span>
-        <textarea id="source" rows="1" maxlength="8000" data-label="sourceLabel"
-          enterkeyhint="go" spellcheck="false" placeholder="粘贴链接、分享文案或作品编号"></textarea>
-      </div>
-      <div class="test-toolbar">
+      <div class="input-controls">
+        <button id="home-button" class="icon-button input-home" type="button" data-icon="home"></button>
         <div id="samples" class="sample-picker">
-          <button id="samples-button" class="button secondary" type="button" data-icon="chevron-down"
-            data-label="testLinks" aria-expanded="false" aria-controls="sample-dropdown" disabled>
-            <span data-i18n="testLinks">测试链接</span>
-          </button>
+          <button id="samples-button" class="icon-button" type="button" data-icon="link"
+            data-label="testLinks" aria-expanded="false" aria-controls="sample-dropdown" disabled></button>
           <div id="sample-dropdown" class="sample-dropdown" hidden>
             <ul id="sample-list" class="sample-list"></ul>
           </div>
         </div>
-        <div id="mode-switch" class="mode-switch" role="group" data-label="outputMode">
-          <button class="mode-option" type="button" data-mode="plain" aria-pressed="true">
-            <span data-i18n="modePlain">普通模式</span>
-          </button>
-          <button class="mode-option" type="button" data-mode="card" aria-pressed="false">
-            <span data-i18n="modeCard">卡片模式</span>
-          </button>
+        <div class="input-row">
+          <textarea id="source" rows="1" maxlength="8000" data-label="sourceLabel" aria-describedby="action-hint"
+            enterkeyhint="go" spellcheck="false" data-placeholder="placeholder"></textarea>
         </div>
-        <button id="run-test" class="button primary" type="button" data-icon="play" data-label="runTest" disabled>
-          <span data-i18n="runTest">测试</span>
-        </button>
+        <div class="input-actions">
+          <div id="mode-switch" class="mode-switch" role="group" data-label="outputMode">
+            <button class="mode-option" type="button" data-mode="plain" aria-pressed="true">
+              <span data-i18n="modePlain">普通模式</span>
+            </button>
+            <button class="mode-option" type="button" data-mode="card" aria-pressed="false">
+              <span data-i18n="modeCard">卡片模式</span>
+            </button>
+          </div>
+          <button id="parse-button" class="icon-button input-action" type="button" data-icon="scan-text" data-label="parseAction"></button>
+          <button id="platform-search-button" class="icon-button input-action" type="button" data-icon="search" data-label="searchAction"></button>
+        </div>
       </div>
+      <p id="action-hint" class="action-hint" aria-live="polite"></p>
     </form>
     <section id="results" class="results" data-label="result">
+      <div id="platform-search-results" class="platform-search-results" hidden></div>
       <p id="status" class="status result-status" role="status" hidden></p>
       <div id="result-content"></div>
     </section>

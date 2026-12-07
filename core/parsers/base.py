@@ -22,6 +22,7 @@ from ..models import (
     ParseResult,
     ParseResultKwargs,
     Platform,
+    SearchResult,
     VideoContent,
 )
 from ..utils.redirect import resolve_redirect
@@ -138,6 +139,37 @@ class BaseParser:
             ParseException: 解析失败时抛出
         """
         return await self._handlers[keyword](self, searched)
+
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[SearchResult]:
+        """Search platform items when the parser implements search support.
+
+        Args:
+            keyword: Text to search for.
+            page: One-based result page.
+            count: Maximum number of results to return.
+
+        Raises:
+            NotImplementedError: The parser does not support search.
+        """
+        raise NotImplementedError(f"{self.platform.name} does not support search")
+
+    @property
+    def supports_search(self) -> bool:
+        """Whether this parser provides search."""
+        return type(self).search is not BaseParser.search
+
+    def search_thumbnail(self, result: SearchResult) -> ImageContent | None:
+        """Return a parser-managed thumbnail that is downloaded on demand.
+
+        Args:
+            result: Search result whose thumbnail should be loaded.
+
+        Returns:
+            An image media component, or None when the parser has no thumbnail.
+        """
+        return None
 
     async def parse_with_redirect(
         self,

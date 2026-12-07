@@ -10,45 +10,28 @@ const resultContent = byId("result-content");
 const imageDialog = byId("image-dialog");
 const expandedImage = byId("expanded-image");
 const toast = byId("toast");
+const parseButton = byId("parse-button");
+const platformSearchButton = byId("platform-search-button");
 const modeSwitch = byId("mode-switch");
-const runTest = byId("run-test");
-const MODE_KEY = "parser-test-mode";
+const actionHint = byId("action-hint");
+const platformSearchResults = byId("platform-search-results");
+const homeButton = byId("home-button");
 let toastTimer;
 let statusKey;
 let locale;
 let currentJob;
 let busy = false;
+let isComposing = false;
 let inputText = "";
 let resultData;
-let resultCard;
-let resultForceMerge = false;
-let forwardThreshold = 4;
 let media = [];
-let testMode = "plain";
-let resultMode = "plain";
+let cardIndex = null;
+let outputMode = "plain";
+let forwardThreshold = 4;
 const mediaUpdates = [];
-
-try {
-  testMode = localStorage.getItem(MODE_KEY) === "card" ? "card" : "plain";
-} catch {
-  testMode = "plain";
-}
-
-function applyMode(mode, persist = true) {
-  testMode = mode === "card" ? "card" : "plain";
-  for (const button of modeSwitch.querySelectorAll("[data-mode]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.mode === testMode));
-  }
-  if (persist) {
-    try {
-      localStorage.setItem(MODE_KEY, testMode);
-    } catch {
-      // 隐私模式下 localStorage 不可用，保持本次会话有效即可
-    }
-  }
-}
-
-applyMode(testMode, false);
+let selectedPlatform;
+let searchKeyword = "";
+let showingSearchCandidates = false;
 
 function updateStatus(key, error = false) {
   statusKey = key;
@@ -97,11 +80,11 @@ function localText(key, className) {
   return node;
 }
 
-function renderMedia(index, parent, showCaption = true) {
+function renderMedia(index, parent) {
   const container = makeElement("div", "item");
   parent.append(container);
   const item = media[index];
-  if (showCaption && item.text) container.append(makeElement("p", "copy", item.text));
+  if (item.text) container.append(makeElement("p", "copy", item.text));
   if (item.kind === "text") return;
 
   const body = makeElement("figure", "media");
@@ -184,69 +167,7 @@ function renderMedia(index, parent, showCaption = true) {
   });
 }
 
-function renderCard(index) {
-  const figure = makeElement("figure", "card-preview");
-  const url = mediaUrl(media[index]);
-  if (!url) {
-    figure.append(localText("renderingCard", "status"));
-    return figure;
-  }
-  const expand = makeElement("button", "image-preview card-image");
-  expand.type = "button";
-  expand.dataset.label = "cardPreview";
-  const image = makeElement("img");
-  image.src = url;
-  image.dataset.label = "cardPreview";
-  expand.append(image);
-  expand.addEventListener("click", () => {
-    expandedImage.src = url;
-    expandedImage.alt = image.alt;
-    imageDialog.showModal();
-  });
-  figure.append(expand);
-  return figure;
-}
-
-function renderMediaSection(indexes, grouped, flow = false, showCaptions = true) {
-  const items = makeElement("div", "items");
-  const hasText = indexes.some((index) => media[index]?.kind === "text");
-  // 文章类内容按纵向流排布：文字整行、图片原顺序插入，不用九宫格
-  if (flow || hasText) items.classList.add("flow");
-  for (const index of indexes) renderMedia(index, items, showCaptions);
-  if (!grouped) return items;
-
-  // 与真实发送保持一致：长文截断时后端会强制合并；
-  // 其余情况按「卡片 + 媒体数 >= 转发阈值」判断。
-  const count = indexes.length;
-  if (!resultForceMerge && count + 1 < forwardThreshold) return items;
-
-  const area = makeElement("section", "forward-area");
-  const hint = makeElement("p", "forward-hint");
-  hint.dataset.i18n = "forwardHint";
-  const box = makeElement("details", "forward-box");
-  const summary = makeElement("summary", "forward-summary");
-  const icon = makeElement("span", "forward-icon");
-  icon.dataset.icon = "messages";
-  const label = makeElement("span", "forward-label");
-  const title = makeElement("strong");
-  title.dataset.i18n = "forwardTitle";
-  const meta = makeElement(
-    "small",
-    "",
-    t("forwardCount", "共 {count} 条内容").replace("{count}", String(count)),
-  );
-  label.append(title, meta);
-  const chevron = makeElement("span", "forward-chevron");
-  chevron.dataset.icon = "chevron-down";
-  summary.append(icon, label, chevron);
-  for (const node of [icon, chevron]) setIcon(node, node.dataset.icon);
-  box.append(summary, items);
-  area.append(hint, box);
-  translate(area);
-  return area;
-}
-
-function renderResult(data, fallbackUrl = "", cardIndex = undefined) {
+function renderResult(data, fallbackUrl = "") {
   const panel = makeElement("article", "result");
   const header = makeElement("div", "result-header");
   const heading = makeElement("div", "result-heading");
@@ -285,20 +206,34 @@ function renderResult(data, fallbackUrl = "", cardIndex = undefined) {
 
   header.append(heading, actions);
   panel.append(header);
-  const showCard = resultMode === "card" && typeof cardIndex === "number";
-  if (showCard) panel.append(renderCard(cardIndex));
-  if (!showCard && data.text && !data.items.some((index) => media[index].text === data.text)) {
+  if (data.text && !data.items.some((index) => media[index].text === data.text)) {
     panel.append(makeElement("p", "copy", data.text));
   }
-  // 卡片模式：截断时卡片只是预览，完整图文按顺序进合并转发；
-  // 未截断时正文已全在卡片里，只补发原图，不再重复文字。
-  const truncated = showCard && Boolean(data.card_truncated);
-  const indexes = showCard
-    ? data.items.filter(
-        (index) => index !== cardIndex && (truncated || media[index]?.kind !== "text"),
-      )
-    : data.items;
-  if (indexes.length) panel.append(renderMediaSection(indexes, showCard, truncated, !showCard || truncated));
+  const items = makeElement("div", "items");
+  for (const index of data.items) renderMedia(index, items);
+  if (data.items.length) {
+    const count = data.items.length;
+    if (data.force_merge || count + 1 >= forwardThreshold) {
+      const area = makeElement("section", "forward-area");
+      const hint = makeElement("p", "forward-hint", "此消息将通过合并转发发送，点击展开预览");
+      const box = makeElement("details", "forward-box");
+      const summary = makeElement("summary", "forward-summary");
+      const icon = makeElement("span", "forward-icon");
+      setIcon(icon, "messages");
+      const label = makeElement("span", "forward-label");
+      const title = makeElement("strong", "", "合并转发内容");
+      const meta = makeElement("small", "", `共 ${count} 条内容`);
+      label.append(title, meta);
+      const chevron = makeElement("span", "forward-chevron");
+      setIcon(chevron, "chevron-down");
+      summary.append(icon, label, chevron);
+      box.append(summary, items);
+      area.append(hint, box);
+      panel.append(area);
+    } else {
+      panel.append(items);
+    }
+  }
   if (data.repost) {
     const repost = makeElement("section", "repost");
     const title = makeElement("h3");
@@ -310,40 +245,91 @@ function renderResult(data, fallbackUrl = "", cardIndex = undefined) {
 }
 
 function showResult() {
+  if (showingSearchCandidates) return;
   mediaUpdates.length = 0;
-  resultContent.replaceChildren(renderResult(resultData, inputText, resultCard));
+  const fragment = document.createDocumentFragment();
+  if (cardIndex !== null && media[cardIndex]?.url) {
+    const figure = makeElement("figure", "card-preview");
+    const img = document.createElement("img");
+    img.src = media[cardIndex].url;
+    img.alt = "卡片预览";
+    img.addEventListener("click", () => {
+      expandedImage.src = img.src;
+      imageDialog.showModal();
+    });
+    figure.append(img);
+    fragment.append(figure);
+  }
+  fragment.append(renderResult(resultData, inputText));
+  resultContent.replaceChildren(fragment);
   translate(results);
+}
+
+function inferInputAction(text = input.value) {
+  const value = text.trim();
+  if (!value) return "none";
+  if (
+    /(?:https?:\/\/|www\.)\S+/i.test(value)
+    || /(?:^|\s)[\w.-]+\.[a-z]{2,}(?:\/\S*)?/i.test(value)
+    || /\b(?:BV[0-9a-z]{10}|av\d+|ac\d+|pid\d+|pixivid\d+)\b/i.test(value)
+  ) {
+    return "parse";
+  }
+  return selectedPlatform?.supports_search ? "search" : "none";
+}
+
+function updateInputActions() {
+  const hasText = Boolean(input.value.trim());
+  const defaultAction = inferInputAction();
+  const supportsSearch = Boolean(selectedPlatform?.supports_search);
+  parseButton.disabled = busy || !hasText;
+  platformSearchButton.classList.toggle("is-unavailable", !supportsSearch);
+  platformSearchButton.disabled = busy || !hasText || !supportsSearch;
+  parseButton.classList.toggle("is-default", defaultAction === "parse");
+  platformSearchButton.classList.toggle("is-default", defaultAction === "search");
+  input.enterKeyHint = defaultAction === "search" ? "search" : "go";
+  input.placeholder = defaultAction === "search" ? t("searchPlaceholder") : t("placeholder");
+  actionHint.textContent = !hasText
+    ? t("inputHint")
+    : defaultAction === "search"
+      ? `${t("enterSearchHint")} ${selectedPlatform.display_name}`
+      : defaultAction === "parse"
+        ? t("enterParseHint")
+        : t("noAutomaticAction");
+}
+
+function runDefaultAction() {
+  const action = inferInputAction();
+  if (action === "search") return searchInput();
+  if (action === "parse") return parseInput(input.value);
 }
 
 async function parseInput(text, platform) {
   if (busy || !text.trim()) return;
   busy = true;
-  resultMode = testMode;
   samples.setBusy(true);
-  runTest.disabled = true;
-  for (const button of modeSwitch.querySelectorAll("[data-mode]")) button.disabled = true;
+  updateInputActions();
   inputText = text.trim();
+  platformSearchResults.hidden = true;
   resultContent.replaceChildren();
   resultData = undefined;
-  resultCard = undefined;
-  resultForceMerge = false;
+  cardIndex = null;
   mediaUpdates.length = 0;
   updateStatus("parsing");
   try {
-    const payload = { text: inputText, mode: resultMode };
+    const payload = { text: inputText, mode: outputMode };
     if (platform) payload.platform = platform;
     const { id } = await bridge.apiPost("parse", payload);
     currentJob = id;
     while (true) {
       const state = await bridge.apiGet("result", { id });
       media = state.media;
-      resultCard = state.card;
+      cardIndex = state.card ?? null;
       if (typeof state.forward_threshold === "number") {
         forwardThreshold = state.forward_threshold;
       }
       if (state.result && !resultData) {
         resultData = state.result;
-        resultForceMerge = Boolean(state.result.force_merge);
         showResult();
       }
       for (const update of mediaUpdates) update();
@@ -351,7 +337,7 @@ async function parseInput(text, platform) {
         updateStatus(state.error, Boolean(state.error));
         break;
       }
-      updateStatus(state.status === "media" ? "loadingMedia" : "parsing");
+      updateStatus(state.status === "media" ? null : "parsing");
       await new Promise((resolve) => setTimeout(resolve, 400));
     }
   } catch (error) {
@@ -361,37 +347,132 @@ async function parseInput(text, platform) {
   } finally {
     busy = false;
     samples.setBusy(false);
-    runTest.disabled = !samples.platform;
-    for (const button of modeSwitch.querySelectorAll("[data-mode]")) button.disabled = false;
+    updateInputActions();
   }
 }
 
+async function searchInput() {
+  const keyword = input.value.trim();
+  if (busy || !keyword || !selectedPlatform?.supports_search) return;
+  busy = true;
+  samples.setBusy(true);
+  updateInputActions();
+  searchKeyword = "";
+  showingSearchCandidates = true;
+  platformSearchResults.hidden = false;
+  resultContent.replaceChildren();
+  platformSearchResults.replaceChildren(makeElement("p", "status", t("searching")));
+  try {
+    const items = await bridge.apiPost("search", {
+      platform: selectedPlatform.name,
+      keyword,
+    });
+    searchKeyword = keyword;
+    resultContent.replaceChildren();
+    platformSearchResults.replaceChildren();
+    if (!items.length) {
+      platformSearchResults.append(makeElement("p", "status", t("noSearchResults")));
+      return;
+    }
+    for (const item of items) {
+      const button = makeElement("button", "search-result");
+      button.type = "button";
+      if (item.thumbnail) {
+        const image = makeElement("img", "search-thumbnail");
+        image.src = item.thumbnail;
+        image.alt = "";
+        image.loading = "lazy";
+        button.append(image);
+      }
+      const details = makeElement("span", "search-result-details");
+      details.append(makeElement("span", "search-result-title", item.title));
+      if (item.subtitle) details.append(makeElement("span", "search-result-subtitle", item.subtitle));
+      button.append(details);
+      button.addEventListener("click", () => {
+        if (busy) return;
+        platformSearchResults.hidden = true;
+        input.value = item.url;
+        showingSearchCandidates = false;
+        homeButton.title = t("backToCandidates", locale?.startsWith("zh") ? "返回候选列表" : "Back to search results");
+        homeButton.setAttribute("aria-label", homeButton.title);
+        updateInputActions();
+        parseInput(item.url, selectedPlatform.name);
+      });
+      platformSearchResults.append(button);
+    }
+  } catch (error) {
+    platformSearchResults.replaceChildren(
+      makeElement("p", "status", t(error?.message === "unsupported" ? "unsupported" : "searchFailed")),
+    );
+  } finally {
+    busy = false;
+    samples.setBusy(false);
+    updateInputActions();
+  }
+}
+
+homeButton.addEventListener("click", () => {
+  if (searchKeyword) {
+    showingSearchCandidates = true;
+    platformSearchResults.hidden = false;
+    resultContent.replaceChildren();
+    input.value = searchKeyword;
+    homeButton.title = t("home", locale?.startsWith("zh") ? "主页" : "Home");
+    homeButton.setAttribute("aria-label", homeButton.title);
+  } else if (!busy) {
+    showingSearchCandidates = false;
+    platformSearchResults.hidden = true;
+    resultContent.replaceChildren();
+    resultData = undefined;
+    currentJob = undefined;
+    mediaUpdates.length = 0;
+    input.value = "";
+    updateStatus(null);
+  }
+  updateInputActions();
+  input.focus();
+});
+
 byId("parse-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  parseInput(input.value);
+  runDefaultAction();
 });
+
+parseButton.addEventListener("click", () => parseInput(input.value));
+modeSwitch?.addEventListener("click", (event) => {
+  const button = event.target.closest(".mode-option");
+  if (!button || busy) return;
+  outputMode = button.dataset.mode === "card" ? "card" : "plain";
+  for (const option of modeSwitch.querySelectorAll(".mode-option")) {
+    option.setAttribute("aria-pressed", String(option === button));
+  }
+});
+platformSearchButton.addEventListener("click", searchInput);
 
 input.addEventListener("keydown", (event) => {
   if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
-  parseInput(input.value);
+  runDefaultAction();
 });
 
 const samples = setupSamples((text, platform) => {
   input.value = text;
+  updateInputActions();
   return parseInput(text, platform);
+}, (platform) => {
+  selectedPlatform = platform;
+  platformSearchResults.hidden = true;
+  updateInputActions();
 });
 
-modeSwitch.addEventListener("click", (event) => {
-  const button = event.target.closest("[data-mode]");
-  if (!button || busy) return;
-  applyMode(button.dataset.mode);
+input.addEventListener("compositionstart", () => { isComposing = true; });
+input.addEventListener("compositionend", () => {
+  isComposing = false;
+  updateInputActions();
 });
-
-runTest.addEventListener("click", () => {
-  if (busy) return;
-  if (!input.value.trim()) samples.fillSample();
-  parseInput(input.value, samples.platform);
+input.addEventListener("input", (event) => {
+  if (isComposing || event.isComposing) return;
+  updateInputActions();
 });
 
 for (const node of document.querySelectorAll("[data-icon]")) setIcon(node, node.dataset.icon);
@@ -409,17 +490,22 @@ bridge.onContext((context) => {
   document.title = t("title");
   translate();
   if (statusKey) status.textContent = t(statusKey);
+  homeButton.title = searchKeyword && !showingSearchCandidates
+    ? t("backToCandidates", locale.startsWith("zh") ? "返回候选列表" : "Back to search results")
+    : t("home", locale.startsWith("zh") ? "主页" : "Home");
+  homeButton.setAttribute("aria-label", homeButton.title);
   if (resultData) {
     showResult();
     for (const update of mediaUpdates) update();
   }
   localizeLogin();
   samples.localize();
+  updateInputActions();
 });
 updateStatus("loading");
 try {
   await samples.load();
-  runTest.disabled = !samples.platform;
+  updateInputActions();
   updateStatus(samples.platform ? null : "noPlatforms");
 } catch {
   updateStatus("requestFailed", true);
