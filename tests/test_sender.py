@@ -1,9 +1,9 @@
-"""Test chat delivery: attachment-failure robustness and the hybrid card strategy.
+"""Test chat delivery: attachment-failure robustness and the card strategy.
 
 Card strategy (user decision 2026-12-07): the unified switch ``send.render_card``
-is the master gate. Off -> no card at all (upstream style). On -> fork logic:
-card only for a single heavy media with no light content, preview card sent as a
-separate message, explicit send_groups may override per group.
+is the master gate. Off -> no card at all (upstream style). On -> fork behaviour:
+any text or picture produces a card, plus a single heavy media; the preview card
+is sent as a separate message and only once (first send group).
 """
 
 from typing import cast
@@ -116,20 +116,93 @@ async def test_single_heavy_media_sends_preview_card_separately(
 
 
 @pytest.mark.asyncio
-async def test_text_only_has_no_card_even_when_enabled(make_parser_config, monkeypatch):
+async def test_text_only_gets_card_when_enabled(make_parser_config, monkeypatch, tmp_path):
     config = make_parser_config("bilibili")
     config.send.render_card = True
+    config.send.forward_threshold = 10
     sender = sender_module.MessageSender(config, ParserService(config))
-    render = AsyncMock()
+    card_path = tmp_path / "card.png"
+    card_path.write_bytes(b"card")
+    render = AsyncMock(return_value=card_path)
     monkeypatch.setattr(sender.renderer, "render_card", render)
     event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
     result = ParseResult(Platform("test", "Test"), contents=[TextContent("post text")])
 
     assert await sender.send_parse_result(event, result)
 
-    event.send.assert_awaited_once()
-    assert [type(seg) for seg in event.send.call_args.args[0]] == [Plain]
-    render.assert_not_awaited()
+    # 卡片一条、正文一条
+    assert event.send.await_count == 2
+    assert [type(seg) for seg in event.send.call_args_list[0].args[0]] == [Image]
+    assert [type(seg) for seg in event.send.call_args_list[1].args[0]] == [Plain]
+    render.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_card_only_sent_once_for_multiple_groups(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """分页/正文分离的多组结果只在首组出卡，后续组不重复渲染。"""
+    config = make_parser_config("bilibili")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    card_path = tmp_path / "card.png"
+    card_path.write_bytes(b"card")
+    first_image = tmp_path / "1.jpg"
+    second_image = tmp_path / "2.jpg"
+    for path in (first_image, second_image):
+        path.write_bytes(b"img")
+    render = AsyncMock(return_value=card_path)
+    monkeypatch.setattr(sender.renderer, "render_card", render)
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    result = ParseResult(
+        Platform("test", "Test"),
+        title="三张图的笔记",
+        send_groups=[
+            SendGroup(contents=[ImageContent(MediaSource.from_path(first_image))]),
+            SendGroup(contents=[ImageContent(MediaSource.from_path(second_image))]),
+        ],
+    )
+
+    assert await sender.send_parse_result(event, result)
+
+    render.assert_awaited_once()
+    # 卡片一条 + 两组媒体各一条
+    assert event.send.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_image_only_card_uses_placeholder(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """纯图无文案时，卡片标题补一句占位说明。"""
+    config = make_parser_config("xiaohongshu")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    card_path = tmp_path / "card.png"
+    card_path.write_bytes(b"card")
+    image_paths = [tmp_path / f"{i}.jpg" for i in range(2)]
+    for path in image_paths:
+        path.write_bytes(b"img")
+    rendered: list[ParseResult] = []
+
+    async def fake_render(result):
+        rendered.append(result)
+        return card_path
+
+    monkeypatch.setattr(sender.renderer, "render_card", fake_render)
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    result = ParseResult(
+        Platform("xiaohongshu", "小红书"),
+        contents=[ImageContent(MediaSource.from_path(path)) for path in image_paths],
+    )
+
+    assert await sender.send_parse_result(event, result)
+
+    assert rendered[0].title == "（本条笔记没有文字，共 2 张图片）"
+    # 占位只改卡片副本，原结果不受影响
+    assert result.title == ""
 
 
 @pytest.mark.asyncio
