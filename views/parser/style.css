@@ -149,7 +149,6 @@ button:disabled { opacity: .5; cursor: default; }
   background: var(--active-tint);
 }
 .input-controls { display: flex; align-items: center; gap: 6px; }
-.search-button { color: var(--accent); margin-inline-end: 3px; }
 .input-row {
   flex: 1 1 auto;
   min-width: 0;

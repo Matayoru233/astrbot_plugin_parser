@@ -10,6 +10,9 @@ const resultContent = byId("result-content");
 const imageDialog = byId("image-dialog");
 const expandedImage = byId("expanded-image");
 const toast = byId("toast");
+const modeSwitch = byId("mode-switch");
+const runTest = byId("run-test");
+const MODE_KEY = "parser-test-mode";
 let toastTimer;
 let statusKey;
 let locale;
@@ -17,8 +20,35 @@ let currentJob;
 let busy = false;
 let inputText = "";
 let resultData;
+let resultCard;
+let resultForceMerge = false;
+let forwardThreshold = 4;
 let media = [];
+let testMode = "plain";
+let resultMode = "plain";
 const mediaUpdates = [];
+
+try {
+  testMode = localStorage.getItem(MODE_KEY) === "card" ? "card" : "plain";
+} catch {
+  testMode = "plain";
+}
+
+function applyMode(mode, persist = true) {
+  testMode = mode === "card" ? "card" : "plain";
+  for (const button of modeSwitch.querySelectorAll("[data-mode]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.mode === testMode));
+  }
+  if (persist) {
+    try {
+      localStorage.setItem(MODE_KEY, testMode);
+    } catch {
+      // 隐私模式下 localStorage 不可用，保持本次会话有效即可
+    }
+  }
+}
+
+applyMode(testMode, false);
 
 function updateStatus(key, error = false) {
   statusKey = key;
@@ -67,11 +97,11 @@ function localText(key, className) {
   return node;
 }
 
-function renderMedia(index, parent) {
+function renderMedia(index, parent, showCaption = true) {
   const container = makeElement("div", "item");
   parent.append(container);
   const item = media[index];
-  if (item.text) container.append(makeElement("p", "copy", item.text));
+  if (showCaption && item.text) container.append(makeElement("p", "copy", item.text));
   if (item.kind === "text") return;
 
   const body = makeElement("figure", "media");
@@ -154,7 +184,69 @@ function renderMedia(index, parent) {
   });
 }
 
-function renderResult(data, fallbackUrl = "") {
+function renderCard(index) {
+  const figure = makeElement("figure", "card-preview");
+  const url = mediaUrl(media[index]);
+  if (!url) {
+    figure.append(localText("renderingCard", "status"));
+    return figure;
+  }
+  const expand = makeElement("button", "image-preview card-image");
+  expand.type = "button";
+  expand.dataset.label = "cardPreview";
+  const image = makeElement("img");
+  image.src = url;
+  image.dataset.label = "cardPreview";
+  expand.append(image);
+  expand.addEventListener("click", () => {
+    expandedImage.src = url;
+    expandedImage.alt = image.alt;
+    imageDialog.showModal();
+  });
+  figure.append(expand);
+  return figure;
+}
+
+function renderMediaSection(indexes, grouped, flow = false, showCaptions = true) {
+  const items = makeElement("div", "items");
+  const hasText = indexes.some((index) => media[index]?.kind === "text");
+  // 文章类内容按纵向流排布：文字整行、图片原顺序插入，不用九宫格
+  if (flow || hasText) items.classList.add("flow");
+  for (const index of indexes) renderMedia(index, items, showCaptions);
+  if (!grouped) return items;
+
+  // 与真实发送保持一致：长文截断时后端会强制合并；
+  // 其余情况按「卡片 + 媒体数 > 转发阈值」判断。
+  const count = indexes.length;
+  if (!resultForceMerge && count + 1 <= forwardThreshold) return items;
+
+  const area = makeElement("section", "forward-area");
+  const hint = makeElement("p", "forward-hint");
+  hint.dataset.i18n = "forwardHint";
+  const box = makeElement("details", "forward-box");
+  const summary = makeElement("summary", "forward-summary");
+  const icon = makeElement("span", "forward-icon");
+  icon.dataset.icon = "messages";
+  const label = makeElement("span", "forward-label");
+  const title = makeElement("strong");
+  title.dataset.i18n = "forwardTitle";
+  const meta = makeElement(
+    "small",
+    "",
+    t("forwardCount", "共 {count} 条内容").replace("{count}", String(count)),
+  );
+  label.append(title, meta);
+  const chevron = makeElement("span", "forward-chevron");
+  chevron.dataset.icon = "chevron-down";
+  summary.append(icon, label, chevron);
+  for (const node of [icon, chevron]) setIcon(node, node.dataset.icon);
+  box.append(summary, items);
+  area.append(hint, box);
+  translate(area);
+  return area;
+}
+
+function renderResult(data, fallbackUrl = "", cardIndex = undefined) {
   const panel = makeElement("article", "result");
   const header = makeElement("div", "result-header");
   const heading = makeElement("div", "result-heading");
@@ -193,12 +285,20 @@ function renderResult(data, fallbackUrl = "") {
 
   header.append(heading, actions);
   panel.append(header);
-  if (data.text && !data.items.some((index) => media[index].text === data.text)) {
+  const showCard = resultMode === "card" && typeof cardIndex === "number";
+  if (showCard) panel.append(renderCard(cardIndex));
+  if (!showCard && data.text && !data.items.some((index) => media[index].text === data.text)) {
     panel.append(makeElement("p", "copy", data.text));
   }
-  const items = makeElement("div", "items");
-  for (const index of data.items) renderMedia(index, items);
-  if (data.items.length) panel.append(items);
+  // 卡片模式：截断时卡片只是预览，完整图文按顺序进合并转发；
+  // 未截断时正文已全在卡片里，只补发原图，不再重复文字。
+  const truncated = showCard && Boolean(data.card_truncated);
+  const indexes = showCard
+    ? data.items.filter(
+        (index) => index !== cardIndex && (truncated || media[index]?.kind !== "text"),
+      )
+    : data.items;
+  if (indexes.length) panel.append(renderMediaSection(indexes, showCard, truncated, !showCard || truncated));
   if (data.repost) {
     const repost = makeElement("section", "repost");
     const title = makeElement("h3");
@@ -211,29 +311,39 @@ function renderResult(data, fallbackUrl = "") {
 
 function showResult() {
   mediaUpdates.length = 0;
-  resultContent.replaceChildren(renderResult(resultData, inputText));
+  resultContent.replaceChildren(renderResult(resultData, inputText, resultCard));
   translate(results);
 }
 
 async function parseInput(text, platform) {
   if (busy || !text.trim()) return;
   busy = true;
+  resultMode = testMode;
   samples.setBusy(true);
+  runTest.disabled = true;
+  for (const button of modeSwitch.querySelectorAll("[data-mode]")) button.disabled = true;
   inputText = text.trim();
   resultContent.replaceChildren();
   resultData = undefined;
+  resultCard = undefined;
+  resultForceMerge = false;
   mediaUpdates.length = 0;
   updateStatus("parsing");
   try {
-    const payload = { text: inputText };
+    const payload = { text: inputText, mode: resultMode };
     if (platform) payload.platform = platform;
     const { id } = await bridge.apiPost("parse", payload);
     currentJob = id;
     while (true) {
       const state = await bridge.apiGet("result", { id });
       media = state.media;
+      resultCard = state.card;
+      if (typeof state.forward_threshold === "number") {
+        forwardThreshold = state.forward_threshold;
+      }
       if (state.result && !resultData) {
         resultData = state.result;
+        resultForceMerge = Boolean(state.result.force_merge);
         showResult();
       }
       for (const update of mediaUpdates) update();
@@ -251,6 +361,8 @@ async function parseInput(text, platform) {
   } finally {
     busy = false;
     samples.setBusy(false);
+    runTest.disabled = !samples.platform;
+    for (const button of modeSwitch.querySelectorAll("[data-mode]")) button.disabled = false;
   }
 }
 
@@ -268,6 +380,18 @@ input.addEventListener("keydown", (event) => {
 const samples = setupSamples((text, platform) => {
   input.value = text;
   return parseInput(text, platform);
+});
+
+modeSwitch.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-mode]");
+  if (!button || busy) return;
+  applyMode(button.dataset.mode);
+});
+
+runTest.addEventListener("click", () => {
+  if (busy) return;
+  if (!input.value.trim()) samples.fillSample();
+  parseInput(input.value, samples.platform);
 });
 
 for (const node of document.querySelectorAll("[data-icon]")) setIcon(node, node.dataset.icon);
@@ -295,6 +419,7 @@ bridge.onContext((context) => {
 updateStatus("loading");
 try {
   await samples.load();
+  runTest.disabled = !samples.platform;
   updateStatus(samples.platform ? null : "noPlatforms");
 } catch {
   updateStatus("requestFailed", true);
