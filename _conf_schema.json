@@ -199,6 +199,17 @@
             "type": "text",
             "default": ""
           },
+          "search_count": {
+            "description": "搜索结果数量",
+            "hint": "每次搜索返回的视频候选数量",
+            "type": "int",
+            "slider": {
+              "min": 2,
+              "max": 20,
+              "step": 1
+            },
+            "default": 18
+          },
           "video_codec_list": {
             "description": "视频编码",
             "hint": "优先下载的编码类型，可选：AVC、AV1、HEV。失败时会按列表依次回退",
@@ -272,6 +283,17 @@
             "hint": "选填",
             "type": "text",
             "default": ""
+          },
+          "search_count": {
+            "description": "搜索结果数量",
+            "hint": "每次搜索返回的视频候选数量",
+            "type": "int",
+            "slider": {
+              "min": 2,
+              "max": 20,
+              "step": 1
+            },
+            "default": 18
           }
         }
       },

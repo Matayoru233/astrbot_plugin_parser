@@ -198,6 +198,7 @@ class ParserItem(ConfigNode):
     enable: bool
     use_proxy: bool
     cookies: str | None
+    search_count: int | None
     show_body_text: bool | None
     use_original_image: bool | None
     mixed_layout: bool | None
@@ -220,6 +221,7 @@ class ParserItem(ConfigNode):
     quality: str | None
     ask_quality: bool | None
     enable_translate: bool | None
+    allow_r18: bool | None
 
     @property
     def name(self) -> str:
