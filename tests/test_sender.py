@@ -276,6 +276,49 @@ async def test_explicit_group_suppresses_card_when_enabled(
     render.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_each_group_renders_its_own_card(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """组内 card 覆盖外层结果：原文卡与译文卡各发一次。"""
+    config = make_parser_config("pixiv")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    card_path = tmp_path / "card.png"
+    card_path.write_bytes(b"card")
+    rendered: list[str] = []
+
+    async def fake_render(result):
+        rendered.append(result.title)
+        return card_path
+
+    monkeypatch.setattr(sender.renderer, "render_card", fake_render)
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    platform = Platform("pixiv", "Pixiv")
+    result = ParseResult(
+        platform,
+        title="作品",
+        send_groups=[
+            SendGroup(
+                contents=[],
+                render_card=True,
+                card=ParseResult(platform, title="[原文] 作品", text="原文简介"),
+            ),
+            SendGroup(
+                contents=[],
+                render_card=True,
+                card=ParseResult(platform, title="[译文] 作品", text="译文简介"),
+            ),
+        ],
+    )
+
+    assert await sender.send_parse_result(event, result)
+
+    assert rendered == ["[原文] 作品", "[译文] 作品"]
+    assert event.send.await_count == 2
+
+
 def test_merge_requires_force_merge_and_aiocqhttp(make_parser_config, monkeypatch):
     class AioEvent:
         def get_self_id(self):

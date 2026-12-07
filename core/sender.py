@@ -380,14 +380,17 @@ class MessageSender:
         *,
         allow_card: bool = True,
     ) -> bool:
+        # 组内可携带独立的卡片内容（如 Pixiv 小说的原文卡 / 译文卡）
+        card_result = group.card or result
         plan = self._build_send_plan(
-            result,
+            card_result,
             group.contents,
             force_merge_override=group.force_merge,
             render_card_override=group.render_card,
             allow_card=allow_card,
         )
-        card_sent = await self._send_preview_card(event, result, plan)
+        card_result = group.card or result
+        card_sent = await self._send_preview_card(event, card_result, plan)
         segs = await self._build_segments(result, plan)
         segs = self._merge_segments_if_needed(event, segs, plan["force_merge"])
         if not segs:
@@ -421,10 +424,14 @@ class MessageSender:
         groups = self._resolve_groups(result)
         sent = False
         for index, group in enumerate(groups):
-            # 卡片只在首组渲染，后续组（分页、蓝链等）不再重复出卡
+            # 首组默认出卡；后续组仅在显式要求（render_card=True 或自带卡片内容）时出，
+            # 以支持 Pixiv 小说「原文卡 + 译文卡」这类多卡片场景
+            allow_card = (
+                index == 0 or group.render_card is True or group.card is not None
+            )
             sent = (
                 await self._send_group(
-                    event, result, group, allow_card=index == 0
+                    event, result, group, allow_card=allow_card
                 )
                 or sent
             )
