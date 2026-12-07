@@ -306,15 +306,17 @@ class PixivParser(TranslateMixin, BaseParser):
         return gif_path
 
     def _nsfw_action(self, x_restrict: Any) -> str | None:
-        """Block Pixiv R18 and R18G works before media downloads.
+        """Block Pixiv R18 and R18G works unless ``allow_r18`` is enabled.
 
         Args:
             x_restrict: Pixiv's content restriction level. Missing or invalid
                 values are treated as restricted.
 
         Returns:
-            ``"ignore"`` for restricted content, otherwise ``None``.
+            ``"ignore"`` for blocked restricted content, otherwise ``None``.
         """
+        if getattr(self.mycfg, "allow_r18", False) is True:
+            return None
         try:
             restriction_level = int(x_restrict)
         except (TypeError, ValueError):

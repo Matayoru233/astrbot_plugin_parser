@@ -293,17 +293,11 @@ class Renderer:
         r"https?://\S+"
         # 话题标签：覆盖各平台写法——
         #   #话题 / #话题#（微博、网易云）/ #话题[话题]#（小红书）
-        # 话题名允许 . 与 -（如 #A-SOUL#、#Fate.StayNight#），
-        # 同样要求夹在词字符之间，避免吞掉句末句点或破折号。
-        r"|#[\w\u3040-\u30ff\u4e00-\u9fff]+"
-        r"(?:[.\-][\w\u3040-\u30ff\u4e00-\u9fff]+)*"
-        r"(?:\[话题\])?#?"
-        # 提及：覆盖各平台昵称允许的字符（字母/数字/中日文/_/. /-）。
-        # 小红书 @黄豆bean0.o、微博/B站/抖音 @张三-摄影 等都可能含分隔符；
-        # 但分隔符必须夹在词字符之间，避免把句末句号（@某某.）、
-        # 破折号（@某某——）一并染成链接色。
-        r"|@[\w\u3040-\u30ff\u4e00-\u9fff]+"
-        r"(?:[.\-][\w\u3040-\u30ff\u4e00-\u9fff]+)*"
+        # 允许常见符号（+ & / . - 等），直到遇到空白或句末标点；
+        # 末尾闭合 #（如果有）一并包含。
+        r"|#[^\s#。，、；：！？（）()【】\[\]《》<>\"'“”‘’]+(?:\[话题\])?#?"
+        # 提及：覆盖各平台昵称（允许 emoji、_、.、- 等，直到遇到空白或标点）。
+        r"|@[^\s@#。，、；：！？（）()【】\[\]《》<>\"'“”‘’]+"
     )
     """需要高亮的片段：链接、话题标签、提及"""
     """文本色"""
@@ -528,32 +522,32 @@ class Renderer:
 
     @classmethod
     def _highlight_colors(cls, text: str, fill: Color) -> list[Color]:
-        """为每个字符分配颜色：#标签、@提及、链接使用高亮色"""
+        """为整段原始文本的每个字符分配颜色（折行前计算，不受折行/emoji 拆分影响）。"""
         colors: list[Color] = [fill] * len(text)
         for match in cls._HIGHLIGHT_PATTERN.finditer(text):
             for i in range(match.start(), match.end()):
                 colors[i] = cls.LINK_COLOR
         return colors
 
-    _URL_CHARS = frozenset(
-        "abcdefghijklmnopqrstuvwxyz"
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        "0123456789"
-        "/.-_?&=#%+~:@"
-    )
-    """链接中允许出现的字符；延续高亮遇到其它字符（如中文）即停止"""
-
     @classmethod
-    def _extend_url_highlight(cls, text: str, colors: list[Color]) -> None:
-        """链接被折行截断时，把下一行开头的 URL 片段继续标记为链接色。
-
-        只处理 ASCII 的 URL 合法字符，遇到中文或空格立即停止，
-        避免把紧随其后的正文误染成蓝色。
-        """
-        for i, ch in enumerate(text):
-            if ch not in cls._URL_CHARS:
-                break
-            colors[i] = cls.LINK_COLOR
+    def _build_line_colors(
+        cls,
+        lines: list[str],
+        fill: Color,
+        highlight: bool,
+    ) -> list[list[Color]]:
+        """把折行后的多行文本拼回整段来算高亮，再按每行长度切回对应颜色表。"""
+        if not highlight or not lines:
+            return [[fill] * len(line) for line in lines]
+        joined = "".join(lines)
+        flat_colors = cls._highlight_colors(joined, fill)
+        result: list[list[Color]] = []
+        offset = 0
+        for line in lines:
+            end = offset + len(line)
+            result.append(flat_colors[offset:end])
+            offset = end
+        return result
 
     @classmethod
     def _line_ends_with_open_tag(cls, line: str) -> bool:
@@ -683,40 +677,18 @@ class Renderer:
             lines = lines.splitlines()
         lines = [self._strip_invisible(line) for line in lines]
 
+        line_colors_list = self._build_line_colors(lines, fill, highlight)
+
         if not contains_emoji(lines) or fallback is None:
-            open_url = False
-            open_tag = False
-            for line in lines:
-                colors = (
-                    self._highlight_colors(line, fill)
-                    if highlight
-                    else [fill] * len(line)
-                )
-                if open_url:
-                    self._extend_url_highlight(line, colors)
-                if open_tag:
-                    self._extend_tag_highlight(line, colors)
-                if highlight:
-                    open_url = (
-                        self._url_continues(line)
-                        if open_url
-                        else self._line_ends_with_url(line)
-                    )
-                else:
-                    open_url = False
-                open_tag = (
-                    self._line_ends_with_open_tag(line) if highlight else False
-                )
-                if open_tag:
-                    # 行尾被折行切开的标签片段（如孤立的 #）自身也要标蓝
-                    self._mark_trailing_tag(line, colors)
+            for line, colors in zip(lines, line_colors_list):
                 self._draw_mixed_line(
                     draw, x, y, line, main_font, fallback, fill, colors
                 )
                 y += line_height
             return
 
-        # 含 emoji：emoji 走 CDN 贴图，普通文本按字形覆盖情况绘制
+        # 含 emoji：emoji 走 CDN 贴图，普通文本按字形覆盖情况绘制；
+        # 颜色表已在折行前基于整段文本算好，按 node 字符长度同步切片即可。
         nodes_lst = parse_lines(lines)
         emj_set = {
             node.content
@@ -728,17 +700,14 @@ class Renderer:
         emj_map = await self._fetch_emoji_images(emj_set, font_size)
         y_diff = int((line_height - font_size) / 2)
 
-        open_url = False
-        open_tag = False
-        for nodes in nodes_lst:
+        for nodes, line_colors in zip(nodes_lst, line_colors_list):
             cur = x
+            pos = 0
             for node in nodes:
+                node_len = len(node.content)
+                node_colors = line_colors[pos : pos + node_len]
+                pos += node_len
                 if node.type is NodeType.EMOJI:
-                    # emoji 打断了文本流：标签/链接不可能跨 emoji 延续。
-                    # 若不重置，像「#标签😀后续正文」会把 emoji 后的正文
-                    # 误判成未闭合标签的接续内容而整段染蓝。
-                    open_tag = False
-                    open_url = False
                     if emj_img := emj_map.get(node.content):
                         image.paste(emj_img, (cur + 1, y + y_diff), emj_img)
                     else:
@@ -747,34 +716,8 @@ class Renderer:
                         draw.text((cur, y), char, font=font, fill=fill)
                     cur += font_size
                 else:
-                    colors = (
-                        self._highlight_colors(node.content, fill)
-                        if highlight
-                        else [fill] * len(node.content)
-                    )
-                    # 上一行的链接被折行截断时，本行开头继续按链接色绘制
-                    if open_url:
-                        self._extend_url_highlight(node.content, colors)
-                    if open_tag:
-                        self._extend_tag_highlight(node.content, colors)
-                    if highlight:
-                        open_url = (
-                            self._url_continues(node.content)
-                            if open_url
-                            else self._line_ends_with_url(node.content)
-                        )
-                    else:
-                        open_url = False
-                    open_tag = (
-                        self._line_ends_with_open_tag(node.content)
-                        if highlight
-                        else False
-                    )
-                    if open_tag:
-                        # 行尾被折行切开的标签片段（如孤立的 #）自身也要标蓝
-                        self._mark_trailing_tag(node.content, colors)
                     cur = self._draw_mixed_line(
-                        draw, cur, y, node.content, main_font, fallback, fill, colors
+                        draw, cur, y, node.content, main_font, fallback, fill, node_colors
                     )
             y += line_height
 
