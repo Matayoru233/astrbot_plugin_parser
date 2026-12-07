@@ -1,6 +1,22 @@
 
 # 更新日志
 
+## v2.0.0-fork.2
+
+修复 fork.1 无法加载的问题（fork.1 请勿使用）。
+
+### 修复
+
+- 启动失败：`ParserService` 只接受配置参数，入口却按「配置 + 上下文」调用，
+  AstrBot 捕获 TypeError 后改用旧签名重试，最终报
+  `ParserPlugin.__init__() missing 1 required positional argument: 'config'`。
+  现已补上上下文参数并真正保存，翻译所需的大模型上下文不再丢失。
+- `quality_prompt_timeout` 未在配置模型里声明，构造时抛 `AttributeError`，已补声明。
+
+### 测试
+
+- 新增插件构造冒烟用例：按 AstrBot 的真实调用方式实例化插件，防止入口与组件签名再次漂移。
+
 ## v2.0.0-fork.1
 
 基于上游 v2.0.0 重构的个人修改版：解析器生命周期、WebUI、配置结构已与上游对齐，

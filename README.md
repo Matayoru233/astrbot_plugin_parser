@@ -58,11 +58,11 @@ _✨ 万能解析器 ✨_
 > 因此强烈建议：**不要用主力账号的 cookies 做测试**，请使用小号或临时账号。
 >
 > - 上游仓库：[Zhalstar/astrbot_plugin_parser](https://github.com/Zhalstar/astrbot_plugin_parser)
-> - 本分支：[astrbot_plugin_parser-dev](https://github.com/Matayoru233/astrbot_plugin_parser/tree/astrbot_plugin_parser-dev)（当前版本 v2.0.0-fork.1）
+> - 本分支：[astrbot_plugin_parser-dev](https://github.com/Matayoru233/astrbot_plugin_parser/tree/astrbot_plugin_parser-dev)（当前版本 v2.0.0-fork.2）
 > - 旧版：[v1.6.24](https://github.com/Matayoru233/astrbot_plugin_parser/releases/tag/v1.6.24)（已存档，可随时回退）
 > - `main` 分支与上游 v2.0.0 保持一致，不含本分支的改动
 >
-> 分支内的版本号标记为 v2.0.0-fork.1，仅用于区分个人改动，不代表上游发行版本。
+> 分支内的版本号标记为 v2.0.0-fork.2，仅用于区分个人改动，不代表上游发行版本。
 
 本插件目标：凡是链接皆可解析！尽请期待更新（如果可以,请提交PR）
 
