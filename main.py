@@ -25,6 +25,21 @@ from .core.utils.share import extract_json_url, redact_url_params
 from .core.web_controller import WebController
 
 
+def _requires_mention(
+    event: AstrMessageEvent, mentioned_ids: set[str], self_id: str
+) -> bool:
+    """群聊是否必须先 @ 机器人。
+
+    完全由「解析规则 → 艾特触发」开关控制，对所有平台一视同仁：
+    开关打开时群聊必须 @ 机器人才解析，关闭时直接发链接即可。
+    """
+    return (
+        event.get_message_type() == MessageType.GROUP_MESSAGE
+        and self_id not in mentioned_ids
+        and "qq_official" not in mentioned_ids
+    )
+
+
 class ParserPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -34,7 +49,7 @@ class ParserPlugin(Star):
         self.arbiter = EmojiLikeArbiter()
         self.web_controller = WebController(context, self.cfg, self.service)
         self.quality_prompts = QualityPromptManager(
-            timeout=float(self.cfg.quality_prompt_timeout or 30)
+            timeout=float(self.cfg.send.quality_prompt_timeout or 30)
         )
 
     async def initialize(self) -> None:
@@ -139,11 +154,8 @@ class ParserPlugin(Star):
                 mentioned_ids.add(str(seg.qq))
             elif isinstance(seg, Plain):
                 mentioned_ids.update(re.findall(r"<@!?([^>\s]+)>", seg.text))
-        if (
-            rules.require_at_in_group
-            and event.get_message_type() == MessageType.GROUP_MESSAGE
-            and self_id not in mentioned_ids
-            and "qq_official" not in mentioned_ids
+        if rules.require_at_in_group and _requires_mention(
+            event, mentioned_ids, self_id
         ):
             return
         if (
