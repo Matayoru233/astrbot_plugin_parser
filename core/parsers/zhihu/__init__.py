@@ -147,7 +147,9 @@ class ZhihuParser(BaseParser):
         body = extract_content(post.html, page.data, page_url=url)
         body_text = body.text or post.excerpt
         blocks = build_section_blocks(None, body.blocks, body_text)
-        text, overflow = card_body(blocks, body_text, self.mycfg.card_text_limit)
+        text, overflow = card_body(
+            blocks, body_text, self.cfg.send.card_text_limit
+        )
         author = self._build_author(post.author, page)
         date = format_timestamp(post.timestamp, self.cfg.timezone)
         if question is None:
@@ -181,6 +183,7 @@ class ZhihuParser(BaseParser):
             url=url,
             contents=contents,
             send_groups=groups,
+            card_truncated=overflow,
             extra={
                 "info": card_info(
                     kind,
@@ -431,10 +434,13 @@ class ZhihuParser(BaseParser):
         flush_text()
 
         groups = []
-        if text_in_card:
-            if primary:
-                groups.append(SendGroup(contents=primary))
-        elif primary:
-            groups.append(SendGroup(contents=primary))
+        if primary:
+            groups.append(
+                SendGroup(
+                    contents=primary,
+                    # 卡片截断时卡片只是预览，完整图文固定进一个合并转发
+                    force_merge=True if (text_in_card and forward_full_text) else None,
+                )
+            )
         groups.extend(SendGroup(contents=[video]) for video in videos)
         return contents, groups

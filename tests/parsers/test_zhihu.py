@@ -99,6 +99,8 @@ async def test_article_truncates_card_and_forwards_full_body_in_order(
     assert ytdlp_downloader.download_video_relaxed.call_args.args == (attachment_url,)
 
     forwarded, embedded_group, attachment_group = result.send_groups
+    assert result.card_truncated is True
+    assert forwarded.force_merge is True
     before, image, after = forwarded.contents
     assert isinstance(before, TextContent) and first in before.text
     assert isinstance(image, ImageContent)
