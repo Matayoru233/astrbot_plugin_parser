@@ -10,15 +10,21 @@ const resultContent = byId("result-content");
 const imageDialog = byId("image-dialog");
 const expandedImage = byId("expanded-image");
 const toast = byId("toast");
+const parseButton = byId("parse-button");
+const platformSearchButton = byId("platform-search-button");
+const actionHint = byId("action-hint");
+const platformSearchResults = byId("platform-search-results");
 let toastTimer;
 let statusKey;
 let locale;
 let currentJob;
 let busy = false;
+let isComposing = false;
 let inputText = "";
 let resultData;
 let media = [];
 const mediaUpdates = [];
+let selectedPlatform;
 
 function updateStatus(key, error = false) {
   statusKey = key;
@@ -215,11 +221,51 @@ function showResult() {
   translate(results);
 }
 
+function inferInputAction(text = input.value) {
+  const value = text.trim();
+  if (!value) return "none";
+  if (
+    /(?:https?:\/\/|www\.)\S+/i.test(value)
+    || /(?:^|\s)[\w.-]+\.[a-z]{2,}(?:\/\S*)?/i.test(value)
+    || /\b(?:BV[0-9a-z]{10}|av\d+|ac\d+|pid\d+|pixivid\d+)\b/i.test(value)
+  ) {
+    return "parse";
+  }
+  return selectedPlatform?.supports_search ? "search" : "none";
+}
+
+function updateInputActions() {
+  const hasText = Boolean(input.value.trim());
+  const defaultAction = inferInputAction();
+  parseButton.disabled = busy || !hasText;
+  platformSearchButton.hidden = !selectedPlatform?.supports_search;
+  platformSearchButton.disabled = busy || !hasText || !selectedPlatform?.supports_search;
+  parseButton.classList.toggle("is-default", defaultAction === "parse");
+  platformSearchButton.classList.toggle("is-default", defaultAction === "search");
+  input.enterKeyHint = defaultAction === "search" ? "search" : "go";
+  input.placeholder = defaultAction === "search" ? t("searchPlaceholder") : t("placeholder");
+  actionHint.textContent = !hasText
+    ? t("inputHint")
+    : defaultAction === "search"
+      ? `${t("enterSearchHint")} ${selectedPlatform.display_name}`
+      : defaultAction === "parse"
+        ? t("enterParseHint")
+        : t("noAutomaticAction");
+}
+
+function runDefaultAction() {
+  const action = inferInputAction();
+  if (action === "search") return searchInput();
+  if (action === "parse") return parseInput(input.value);
+}
+
 async function parseInput(text, platform) {
   if (busy || !text.trim()) return;
   busy = true;
   samples.setBusy(true);
+  updateInputActions();
   inputText = text.trim();
+  platformSearchResults.hidden = true;
   resultContent.replaceChildren();
   resultData = undefined;
   mediaUpdates.length = 0;
@@ -251,23 +297,93 @@ async function parseInput(text, platform) {
   } finally {
     busy = false;
     samples.setBusy(false);
+    updateInputActions();
+  }
+}
+
+async function searchInput() {
+  const keyword = input.value.trim();
+  if (busy || !keyword || !selectedPlatform?.supports_search) return;
+  busy = true;
+  samples.setBusy(true);
+  updateInputActions();
+  platformSearchResults.hidden = false;
+  platformSearchResults.replaceChildren(makeElement("p", "status", t("searching")));
+  try {
+    const items = await bridge.apiPost("search", {
+      platform: selectedPlatform.name,
+      keyword,
+    });
+    platformSearchResults.replaceChildren();
+    if (!items.length) {
+      platformSearchResults.append(makeElement("p", "status", t("noSearchResults")));
+      return;
+    }
+    for (const item of items) {
+      const button = makeElement("button", "search-result");
+      button.type = "button";
+      if (item.thumbnail) {
+        const image = makeElement("img", "search-thumbnail");
+        image.src = item.thumbnail;
+        image.alt = "";
+        image.loading = "lazy";
+        button.append(image);
+      }
+      const details = makeElement("span", "search-result-details");
+      details.append(makeElement("span", "search-result-title", item.title));
+      if (item.subtitle) details.append(makeElement("span", "search-result-subtitle", item.subtitle));
+      button.append(details);
+      button.addEventListener("click", () => {
+        platformSearchResults.hidden = true;
+        input.value = item.url;
+        updateInputActions();
+        parseInput(item.url, selectedPlatform.name);
+      });
+      platformSearchResults.append(button);
+    }
+  } catch (error) {
+    platformSearchResults.replaceChildren(
+      makeElement("p", "status", t(error?.message === "unsupported" ? "unsupported" : "searchFailed")),
+    );
+  } finally {
+    busy = false;
+    samples.setBusy(false);
+    updateInputActions();
   }
 }
 
 byId("parse-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  parseInput(input.value);
+  runDefaultAction();
 });
+
+parseButton.addEventListener("click", () => parseInput(input.value));
+platformSearchButton.addEventListener("click", searchInput);
 
 input.addEventListener("keydown", (event) => {
   if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
-  parseInput(input.value);
+  runDefaultAction();
 });
 
 const samples = setupSamples((text, platform) => {
   input.value = text;
+  updateInputActions();
   return parseInput(text, platform);
+}, (platform) => {
+  selectedPlatform = platform;
+  platformSearchResults.hidden = true;
+  updateInputActions();
+});
+
+input.addEventListener("compositionstart", () => { isComposing = true; });
+input.addEventListener("compositionend", () => {
+  isComposing = false;
+  updateInputActions();
+});
+input.addEventListener("input", (event) => {
+  if (isComposing || event.isComposing) return;
+  updateInputActions();
 });
 
 for (const node of document.querySelectorAll("[data-icon]")) setIcon(node, node.dataset.icon);
@@ -291,10 +407,12 @@ bridge.onContext((context) => {
   }
   localizeLogin();
   samples.localize();
+  updateInputActions();
 });
 updateStatus("loading");
 try {
   await samples.load();
+  updateInputActions();
   updateStatus(samples.platform ? null : "noPlatforms");
 } catch {
   updateStatus("requestFailed", true);
