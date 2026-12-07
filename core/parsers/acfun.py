@@ -9,7 +9,7 @@ from ..config import PluginConfig
 from ..constants import COMMON_HEADER
 from ..downloaders import AiohttpDownloader, YtDlpDownloader
 from ..exception import ParseException
-from ..models import Author, Content, ImageContent, VideoContent
+from ..models import Author, Content, ImageContent, SearchResult, VideoContent
 from ..utils.cookie import CookieJar
 from .base import BaseParser, Platform, handle
 
@@ -33,6 +33,86 @@ class AcfunParser(BaseParser):
         )
         self.ytdlp = YtDlpDownloader(config, headers=self.headers, proxy=self.proxy)
         self._resources.push_async_callback(self.downloader.close)
+
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[SearchResult]:
+        """Search AcFun videos and normalize the returned items.
+
+        Args:
+            keyword: Text to search for.
+            page: One-based result page.
+            count: Maximum number of results to return.
+
+        Returns:
+            Search results that can be parsed by their video URLs.
+
+        Raises:
+            ParseException: The search API returned an unsuccessful response.
+        """
+        search_count = getattr(self.mycfg, "search_count", None) or 18
+
+        async with self.session.get(
+            "https://www.acfun.cn/rest/pc-direct/search/video",
+            params={"keyword": keyword, "pCursor": max(1, page)},
+            headers=self.headers,
+        ) as response:
+            response.raise_for_status()
+            payload = await response.json(content_type=None)
+
+        if not isinstance(payload, dict) or payload.get("result") != 0:
+            raise ParseException("AcFun video search failed")
+
+        rows = payload.get("videoList")
+        if not isinstance(rows, list):
+            raise ParseException("AcFun video search returned an invalid response")
+
+        results = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            content_id = str(row.get("contentId") or row.get("id") or "").strip()
+            if not content_id:
+                continue
+
+            title = str(row.get("title") or row.get("emTitle") or "").strip()
+            author = str(row.get("userName") or "").strip()
+            duration = str(row.get("playDuration") or "").strip()
+            play_count = row.get("viewCount")
+            try:
+                play_count = int(play_count or 0)
+            except (TypeError, ValueError):
+                play_count = 0
+            subtitle = " · ".join(
+                value
+                for value in (
+                    author,
+                    duration,
+                    str(row.get("viewCountInfo") or "").strip(),
+                )
+                if value
+            )
+            results.append(
+                SearchResult(
+                    platform="acfun",
+                    item_id=content_id,
+                    title=title,
+                    url=f"{self.BASE_URL}/v/ac{content_id}",
+                    subtitle=subtitle,
+                    thumbnail=str(row.get("coverUrl") or "").strip(),
+                    author=author,
+                    duration=duration,
+                    play_count=play_count,
+                )
+            )
+            if len(results) >= search_count:
+                break
+        return results
+
+    def search_thumbnail(self, result: SearchResult) -> ImageContent | None:
+        if not result.thumbnail:
+            return None
+        return ImageContent(self.downloader.download_img(result.thumbnail))
 
     @handle(
         "acfun.cn/communityCircle/moment",
