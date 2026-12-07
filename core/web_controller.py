@@ -117,6 +117,7 @@ class ParseJob:
     result: dict | None = None
     error: str | None = None
     media: list[WebMedia] = field(default_factory=list)
+    card: int | None = None
     task: asyncio.Task[None] | None = None
     expires: float = 0
 
@@ -175,6 +176,8 @@ class WebController:
             or platform not in {item.name for item in self.service.enabled_platforms()}
         ):
             return error_response("unsupported", status_code=400)
+        mode = payload.get("mode")
+        render_card = mode == "card"
 
         now = monotonic()
         self.jobs = {
@@ -191,7 +194,9 @@ class WebController:
         key = uuid4().hex
         job = ParseJob(owner=request.username)
         self.jobs[key] = job
-        job.task = asyncio.create_task(self._parse_job(job, text.strip(), platform))
+        job.task = asyncio.create_task(
+            self._parse_job(job, text.strip(), platform, render_card=render_card)
+        )
         return json_response({"id": key})
 
     async def samples(self):
@@ -237,6 +242,8 @@ class WebController:
                 "status": job.status,
                 "result": job.result,
                 "error": job.error,
+                "card": job.card,
+                "forward_threshold": int(self.config.send.forward_threshold),
                 "media": [item.to_payload() for item in job.media],
             }
         )
@@ -252,7 +259,12 @@ class WebController:
         return file_response(item.path, filename=item.name or item.path.name)
 
     async def _parse_job(
-        self, job: ParseJob, text: str, platform: str | None = None
+        self,
+        job: ParseJob,
+        text: str,
+        platform: str | None = None,
+        *,
+        render_card: bool = False,
     ) -> None:
         media_by_source: dict[MediaSource, list[WebMedia]] = {}
 
@@ -298,12 +310,18 @@ class WebController:
                 "timestamp": result.timestamp,
                 "url": result.url,
                 "items": indexes,
+                "card_truncated": bool(result.card_truncated),
+                "force_merge": any(
+                    group.force_merge for group in result.send_groups
+                ),
                 "repost": serialize(result.repost) if result.repost else None,
             }
 
         try:
             async with asyncio.timeout(180):
                 result = await self.service.parse_url(text, platform_name=platform)
+                if render_card:
+                    await self._attach_card(job, result)
                 job.result = serialize(result)
                 if media_by_source:
                     job.status = "media"
@@ -361,6 +379,24 @@ class WebController:
             if job.error:
                 job.status = "done" if job.result else "failed"
             job.expires = monotonic() + self.config.result_ttl
+
+    async def _attach_card(self, job: ParseJob, result: ParseResult) -> None:
+        """把信息卡渲染成图片并挂到任务结果里，供测试页的「卡片模式」展示。"""
+        try:
+            card_path = await self.service.renderer.render_card(result)
+            if card_path is None:
+                return
+            item = WebMedia(
+                "image",
+                ImageContent(MediaSource.from_path(card_path), alt="卡片预览"),
+            )
+            job.card = len(job.media)
+            job.media.append(item)
+            await self._publish_media(item, card_path, card_path.stat().st_size)
+        except Exception as exc:
+            logger.warning(
+                "Parser WebUI could not render card (%s)", type(exc).__name__
+            )
 
     async def _publish_media(
         self, item: WebMedia, path: Path, size_bytes: int | None

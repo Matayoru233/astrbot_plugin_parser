@@ -63,6 +63,13 @@ export function setupSamples(run) {
     updateScrollButtons();
   }
 
+  function fillSample() {
+    const sample = samplesByPlatform?.get(selectedPlatform)?.[0];
+    if (!sample) return false;
+    input.value = sample.text;
+    return true;
+  }
+
   for (const [control, direction] of [[left, -1], [right, 1]]) {
     control.addEventListener("click", () => {
       picker.scrollBy({ left: picker.clientWidth * direction });
@@ -98,6 +105,7 @@ export function setupSamples(run) {
 
   return {
     get platform() { return selectedPlatform; },
+    fillSample,
     localize,
     setBusy(value) {
       busy = value;
@@ -120,8 +128,8 @@ export function setupSamples(run) {
           tab.scrollIntoView({ block: "nearest", inline: "nearest" });
           toggleDropdown(false);
           renderSamples();
-          const firstSample = samplesByPlatform?.get(selectedPlatform)?.[0];
-          if (firstSample) run(firstSample.text, selectedPlatform);
+          // 只把默认测试链接填进输入框，等用户点「测试」再开始
+          fillSample();
         });
         picker.append(tab);
       }
@@ -129,8 +137,7 @@ export function setupSamples(run) {
       const groups = await samples;
       samplesByPlatform = groups && new Map(groups.map((group) => [group.name, group.samples]));
       renderSamples();
-      const firstSample = samplesByPlatform?.get(selectedPlatform)?.[0];
-      if (firstSample) await run(firstSample.text, selectedPlatform);
+      fillSample();
     },
   };
 }

@@ -22,20 +22,32 @@
         data-icon="scan" data-label="login" aria-haspopup="dialog" aria-controls="platforms-dialog"></button>
     </nav>
     <form id="parse-form" class="parse-form">
-      <div class="input-controls">
-        <div class="input-row">
-          <span class="input-icon" data-icon="link"></span>
-          <textarea id="source" rows="1" maxlength="8000" data-label="sourceLabel"
-            enterkeyhint="go" spellcheck="false" placeholder="粘贴链接、分享文案或作品编号"></textarea>
-          <button class="icon-button search-button" type="submit" data-icon="search" data-label="Search"></button>
-        </div>
+      <div class="input-row">
+        <span class="input-icon" data-icon="link"></span>
+        <textarea id="source" rows="1" maxlength="8000" data-label="sourceLabel"
+          enterkeyhint="go" spellcheck="false" placeholder="粘贴链接、分享文案或作品编号"></textarea>
+      </div>
+      <div class="test-toolbar">
         <div id="samples" class="sample-picker">
-          <button id="samples-button" class="icon-button" type="button" data-icon="chevron-down"
-            data-label="testLinks" aria-expanded="false" aria-controls="sample-dropdown" disabled></button>
+          <button id="samples-button" class="button secondary" type="button" data-icon="chevron-down"
+            data-label="testLinks" aria-expanded="false" aria-controls="sample-dropdown" disabled>
+            <span data-i18n="testLinks">测试链接</span>
+          </button>
           <div id="sample-dropdown" class="sample-dropdown" hidden>
             <ul id="sample-list" class="sample-list"></ul>
           </div>
         </div>
+        <div id="mode-switch" class="mode-switch" role="group" data-label="outputMode">
+          <button class="mode-option" type="button" data-mode="plain" aria-pressed="true">
+            <span data-i18n="modePlain">普通模式</span>
+          </button>
+          <button class="mode-option" type="button" data-mode="card" aria-pressed="false">
+            <span data-i18n="modeCard">卡片模式</span>
+          </button>
+        </div>
+        <button id="run-test" class="button primary" type="button" data-icon="play" data-label="runTest" disabled>
+          <span data-i18n="runTest">测试</span>
+        </button>
       </div>
     </form>
     <section id="results" class="results" data-label="result">
