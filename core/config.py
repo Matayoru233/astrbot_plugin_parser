@@ -204,6 +204,7 @@ class ParserConfig(ConfigNodeContainer):
     kuaishou: ParserItem
     metube: ParserItem
     nga: ParserItem
+    pixiv: ParserItem
     qqmusic: ParserItem
     ncm: ParserItem
     tiktok: ParserItem

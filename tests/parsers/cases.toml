@@ -182,6 +182,14 @@ url = "https://bbs.nga.cn/read.php?tid=45263995"
 webui = false
 
 # Source: insolitude610/astrbot_plugin_qzone_reader, commit 5fd202e.
+[pixiv.novel]
+desc = "识别小说链接并将正文转换为文本文件。"
+url = "https://www.pixiv.net/novel/show.php?id=29789175"
+
+[pixiv.illustration]
+desc = "公开插画"
+url = "https://www.pixiv.net/artworks/100000000"
+
 [qzone.public_share]
 desc = "识别公开动态分享页并提取作者、正文和图片。"
 url = "https://mobile.qzone.qq.com/l?g=100&g_f=2000000034&res_uin=3150645611&appid=311&cellid=6b09cbbb7d94cf6a3e260700&source_g=84"

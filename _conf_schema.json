@@ -460,6 +460,39 @@
           }
         }
       },
+      "pixiv": {
+        "name": "Pixiv 解析器",
+        "items": {
+          "enable": {
+            "description": "启用",
+            "type": "bool",
+            "default": true
+          },
+          "use_proxy": {
+            "description": "使用代理",
+            "type": "bool",
+            "default": true
+          },
+          "cookies": {
+            "description": "Cookies",
+            "hint": "选填。公开作品可尝试免登录解析，仅支持非限制级作品。",
+            "type": "text",
+            "default": ""
+          },
+          "max_page": {
+            "description": "漫画最大页数",
+            "hint": "超出时只返回作品信息和封面。设为 0 表示不限页数。",
+            "type": "int",
+            "default": 0
+          },
+          "enable_translate": {
+            "description": "翻译标题与简介",
+            "hint": "含外文时自动翻译成中文，并在卡片中附上原文；标签保留原文不翻译",
+            "type": "bool",
+            "default": true
+          }
+        }
+      },
       "nga": {
         "name": "NGA解析器",
         "items": {
