@@ -65,7 +65,7 @@ class AcfunParser(BaseParser):
 
         rows = payload.get("videoList")
         if not isinstance(rows, list):
-            return []
+            raise ParseException("AcFun video search returned an invalid response")
 
         results = []
         for row in rows:
@@ -83,7 +83,7 @@ class AcfunParser(BaseParser):
                 play_count = int(play_count or 0)
             except (TypeError, ValueError):
                 play_count = 0
-            subtitle = " 路 ".join(
+            subtitle = " · ".join(
                 value
                 for value in (
                     author,
