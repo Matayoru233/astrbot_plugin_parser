@@ -1,5 +1,6 @@
 """Provide isolated dependencies for parser tests."""
 
+import inspect
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -31,9 +32,22 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
+def _downloader_mock(cls: type) -> Mock:
+    # Python 3.13 的 Mock(spec=...) 会把 @defer_media 的同步包装误判为协程，
+    # 这里按 __wrapped__ 识别并强制改回普通 Mock（包装运行时是同步返回 MediaSource）。
+    mock = Mock(spec=cls)
+    for name in dir(cls):
+        attr = getattr(cls, name, None)
+        if inspect.isfunction(attr) and inspect.iscoroutinefunction(
+            getattr(attr, "__wrapped__", None)
+        ):
+            setattr(mock, name, Mock())
+    return mock
+
+
 @pytest.fixture
 def downloader(tmp_path: Path) -> Mock:
-    mock = Mock(spec=AiohttpDownloader)
+    mock = _downloader_mock(AiohttpDownloader)
     mock.download_img.return_value = MediaSource.from_path(tmp_path / "image.jpg")
     mock.download_video.return_value = MediaSource.from_path(tmp_path / "video.mp4")
     return mock
@@ -41,7 +55,7 @@ def downloader(tmp_path: Path) -> Mock:
 
 @pytest.fixture
 def ytdlp_downloader(tmp_path: Path) -> Mock:
-    mock = Mock(spec=YtDlpDownloader)
+    mock = _downloader_mock(YtDlpDownloader)
     mock.download_video.return_value = MediaSource.from_path(tmp_path / "video.mp4")
     mock.download_audio.return_value = MediaSource.from_path(tmp_path / "audio.flac")
     return mock

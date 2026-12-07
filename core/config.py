@@ -132,6 +132,9 @@ class ParserItem(ConfigNode):
     max_page: int | None
     image_send_mode: str | None
     send_blue_links: bool | None
+    quality: str | None
+    ask_quality: bool | None
+    enable_translate: bool | None
 
     @property
     def name(self) -> str:
@@ -148,6 +151,8 @@ class ParserConfig(ConfigNodeContainer):
     metube: ParserItem
     nga: ParserItem
     pixiv: ParserItem
+    qqmusic: ParserItem
+    ncm: ParserItem
     tiktok: ParserItem
     weibo: ParserItem
     x: ParserItem

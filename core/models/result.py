@@ -88,6 +88,8 @@ class SendGroup:
     """Ordered content group consumed as part of one outgoing message."""
 
     contents: list[Content] = field(default_factory=list)
+    force_merge: bool | None = None
+    render_card: bool | None = None
 
 
 @dataclass(repr=False, slots=True)
@@ -192,6 +194,23 @@ class ParseResult:
     @property
     def text_contents(self) -> list[TextContent]:
         return [cont for cont in self.contents if isinstance(cont, TextContent)]
+
+    @property
+    async def cover_path(self) -> Path | None:
+        """卡片封面：优先视频封面，无封面时退用第一张图片。"""
+        for cont in self.contents:
+            if isinstance(cont, VideoContent) and cont.cover is not None:
+                try:
+                    return await cont.cover.get_path()
+                except Exception:
+                    pass
+        for cont in self.contents:
+            if isinstance(cont, ImageContent):
+                try:
+                    return await cont.get_path()
+                except Exception:
+                    pass
+        return None
 
     def formatted_datetime(self, fmt: str = "%Y-%m-%d %H:%M:%S") -> str | None:
         """格式化时间戳"""

@@ -28,7 +28,12 @@ def make_parser_config(tmp_path: Path) -> Callable[..., PluginConfig]:
                 common_timeout=1, download_retry_times=1, download_timeout=60, proxy=""
             ),
             rules=SimpleNamespace(source_max_size=10, debounce_interval=0),
-            send=SimpleNamespace(render_card=False, forward_threshold=4),
+            send=SimpleNamespace(
+                render_card=False,
+                forward_threshold=4,
+                audio_to_file=True,
+                show_download_fail_tip=True,
+            ),
             parser=SimpleNamespace(**{name: SimpleNamespace(**settings)}),
         )
         return cast(PluginConfig, config)

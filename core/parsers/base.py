@@ -10,7 +10,20 @@ from aiohttp import ClientSession, ClientTimeout
 
 from ..config import PluginConfig
 from ..exception import ParseException
-from ..models import LoginEvent, ParseResult, ParseResultKwargs, Platform
+from ..models import (
+    Author,
+    AudioContent,
+    DynamicContent,
+    FileContent,
+    GraphicsContent,
+    ImageContent,
+    LoginEvent,
+    MediaSource,
+    ParseResult,
+    ParseResultKwargs,
+    Platform,
+    VideoContent,
+)
 from ..utils.redirect import resolve_redirect
 
 T = TypeVar("T", bound="BaseParser")
@@ -158,3 +171,121 @@ class BaseParser:
     def result(cls, **kwargs: Unpack[ParseResultKwargs]) -> ParseResult:
         """构建解析结果"""
         return ParseResult(platform=cls.platform, **kwargs)
+
+    # ---- 内容构造辅助层（沿用 fork 接口，媒体改为上游 MediaSource 惰性下载）----
+    # 依赖子类在 __init__ 中按上游约定创建 self.downloader。
+
+    def create_author(
+        self,
+        name: str,
+        avatar_url: str | None = None,
+        description: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Author:
+        avatar = (
+            self.downloader.download_img(avatar_url, headers=headers)
+            if avatar_url
+            else None
+        )
+        return Author(name=name, avatar=avatar, description=description or "")
+
+    def create_video_content(
+        self,
+        url_or_source: str | MediaSource,
+        cover_url: str | None = None,
+        duration: float = 0.0,
+        headers: dict[str, str] | None = None,
+    ) -> VideoContent:
+        cover = (
+            self.downloader.download_img(cover_url, headers=headers)
+            if cover_url
+            else None
+        )
+        source = (
+            self.downloader.download_video(url_or_source, headers=headers)
+            if isinstance(url_or_source, str)
+            else url_or_source
+        )
+        return VideoContent(source, cover=cover, duration=duration)
+
+    def create_video_content_by_task(
+        self,
+        source: MediaSource,
+        cover_url: str | None = None,
+        duration: float = 0.0,
+        headers: dict[str, str] | None = None,
+    ) -> VideoContent:
+        """调用方自备媒体来源（上游 MediaSource 等价于 fork 的下载任务）。"""
+        return self.create_video_content(source, cover_url, duration, headers)
+
+    def create_image_contents(
+        self,
+        image_urls: list[str],
+        headers: dict[str, str] | None = None,
+    ) -> list[ImageContent]:
+        return [
+            ImageContent(self.downloader.download_img(url, headers=headers))
+            for url in image_urls
+        ]
+
+    def create_dynamic_contents(
+        self,
+        dynamic_urls: list[str],
+        headers: dict[str, str] | None = None,
+    ) -> list[DynamicContent]:
+        return [
+            DynamicContent(self.downloader.download_video(url, headers=headers))
+            for url in dynamic_urls
+        ]
+
+    def create_audio_content(
+        self,
+        url_or_source: str | MediaSource,
+        duration: float = 0.0,
+        headers: dict[str, str] | None = None,
+        name: str | None = None,
+        artists: str = "",
+        album: str = "",
+        cover: MediaSource | None = None,
+    ) -> AudioContent:
+        source = (
+            self.downloader.download_audio(url_or_source, headers=headers)
+            if isinstance(url_or_source, str)
+            else url_or_source
+        )
+        return AudioContent(
+            source,
+            duration=duration,
+            title=name or "",
+            artists=artists,
+            album=album,
+            cover=cover,
+        )
+
+    def create_graphics_content(
+        self,
+        image_url: str,
+        text: str | None = None,
+        alt: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> GraphicsContent:
+        return GraphicsContent(
+            self.downloader.download_img(image_url, headers=headers),
+            text=text or "",
+            alt=alt or "",
+        )
+
+    def create_file_content(
+        self,
+        url_or_source: str | MediaSource,
+        name: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> FileContent:
+        source = (
+            self.downloader.download_file(
+                url_or_source, file_name=name, headers=headers
+            )
+            if isinstance(url_or_source, str)
+            else url_or_source
+        )
+        return FileContent(source, name=name or "")
