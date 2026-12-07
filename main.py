@@ -216,7 +216,8 @@ class ParserPlugin(Star):
             url(string): 待解析的媒体链接
         """
         try:
-            await self.parse_and_send(event, url)
+            if not await self.parse_and_send(event, url):
+                return "链接解析完成，但消息发送失败"
             return "链接解析成功并已发送"
         except Exception as e:
             logger.error(f"[LLM Tool] Failed to parse URL {url}: {e}")
