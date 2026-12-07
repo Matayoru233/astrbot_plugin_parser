@@ -160,9 +160,8 @@ class MessageSender:
             render_card = has_text or has_visual or is_single_heavy
 
         media_count = len(light) + len(heavy)
-        # 与配置说明一致：总消息数「超过」阈值才合并转发，等于阈值时正常发送。
-        # 卡片本身也算一条消息，所以「卡片 + 2 图」= 3 条，阈值 3 时不合并。
-        force_merge = (media_count + (1 if render_card else 0)) > self.cfg.send.forward_threshold
+        # 与上游一致：总消息数达到或超过阈值时合并转发（例如阈值 2 时「卡片 + 1 视频」也合并）。
+        force_merge = (media_count + (1 if render_card else 0)) >= self.cfg.send.forward_threshold
         if force_merge_override is not None:
             force_merge = force_merge_override
 
@@ -404,23 +403,44 @@ class MessageSender:
             logger.warning(f"音频重命名失败: {exc}")
         return path
 
+    def _split_media_chains(
+        self,
+        segs: list[BaseMessageComponent],
+    ) -> list[list[BaseMessageComponent]]:
+        """将扁平消息段按媒体切分为多条消息链：每条链最多包含一个媒体。"""
+        chains: list[list[BaseMessageComponent]] = []
+        chain: list[BaseMessageComponent] = []
+        has_media = False
+        for seg in segs:
+            is_media = isinstance(seg, (Image, Video, Record, File))
+            if is_media and has_media:
+                chains.append(chain)
+                chain = []
+                has_media = False
+            chain.append(seg)
+            has_media = has_media or is_media
+        if chain:
+            chains.append(chain)
+        return chains
+
     def _merge_segments_if_needed(
         self,
         event: AstrMessageEvent,
         segs: list[BaseMessageComponent],
         force_merge: bool,
-    ) -> list[BaseMessageComponent]:
+    ) -> list[list[BaseMessageComponent]]:
+        if not segs:
+            return []
         if (
             not force_merge
-            or not segs
             or not isinstance(event, AiocqhttpMessageEvent)
         ):
-            return segs
+            return self._split_media_chains(segs)
         nodes = Nodes([])
         self_id = event.get_self_id()
         for seg in segs:
             nodes.nodes.append(Node(uin=self_id, name="解析器", content=[seg]))
-        return [nodes]
+        return [[nodes]]
 
     @staticmethod
     def _build_text_fallback(result: ParseResult) -> list[BaseMessageComponent]:
@@ -459,16 +479,18 @@ class MessageSender:
         card = await self._send_preview_card(event, card_result, plan)
         # 卡片成功发出后，卡内已渲染过的正文不再重复发送
         segs = await self._build_segments(result, plan, card=card)
-        segs = self._merge_segments_if_needed(event, segs, plan["force_merge"])
-        if not segs:
+        chains = self._merge_segments_if_needed(event, segs, plan["force_merge"])
+        if not chains:
             return card.sent
-        try:
-            await event.send(event.chain_result(segs))
-            return True
-        except Exception as e:
-            seg_meta = self._collect_seg_meta(segs)
-            logger.error(f"发送解析结果失败： error={e}, segments={seg_meta}")
-            return False
+        sent = False
+        for chain in chains:
+            try:
+                await event.send(event.chain_result(chain))
+                sent = True
+            except Exception as e:
+                seg_meta = self._collect_seg_meta(chain)
+                logger.error(f"发送解析结果失败： error={e}, segments={seg_meta}")
+        return sent or card.sent
 
     @staticmethod
     def _collect_seg_meta(segs: list[BaseMessageComponent]) -> list[dict[str, str]]:

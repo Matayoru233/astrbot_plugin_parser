@@ -71,8 +71,9 @@ async def test_send_keeps_remaining_attachments_after_failures(
 
     assert await sender.send_parse_result(event, result)
 
-    event.send.assert_awaited_once()
-    segments = event.send.call_args.args[0]
+    # 每媒体一链：图片与视频各自单独成链发送
+    assert event.send.await_count == 2
+    segments = [seg for call in event.send.call_args_list for seg in call.args[0]]
     expected = [Plain, Plain, Image, Plain, Video] if show_tip else [Image, Video]
     assert [type(segment) for segment in segments] == expected
     assert [
@@ -340,13 +341,35 @@ def test_merge_requires_force_merge_and_aiocqhttp(make_parser_config, monkeypatc
         cast(AstrMessageEvent, object()), segments, True
     )
 
-    assert len(merged) == 1 and isinstance(merged[0], Nodes)
-    assert len(merged[0].nodes) == 3
-    assert no_force == segments
-    assert non_aio == segments
+    assert len(merged) == 1 and len(merged[0]) == 1 and isinstance(merged[0][0], Nodes)
+    assert len(merged[0][0].nodes) == 3
+    assert no_force == [segments]
+    assert non_aio == [segments]
 
 
-def test_force_merge_plan_triggers_above_threshold(make_parser_config, tmp_path):
+def test_split_media_chains_separates_each_media(make_parser_config, tmp_path):
+    """连续媒体应拆成多条链，文字与紧随其后的媒体留在同一条链中。"""
+    from astrbot.core.message.components import Image
+
+    config = make_parser_config("weibo")
+    sender = sender_module.MessageSender(config, ParserService(config))
+    img1 = tmp_path / "1.jpg"
+    img2 = tmp_path / "2.jpg"
+    img1.write_bytes(b"1")
+    img2.write_bytes(b"2")
+    segs = [Plain("caption"), Image.fromFileSystem(str(img1)), Image.fromFileSystem(str(img2))]
+
+    chains = sender._split_media_chains(segs)
+
+    assert len(chains) == 2
+    assert len(chains[0]) == 2
+    assert isinstance(chains[0][0], Plain)
+    assert isinstance(chains[0][1], Image)
+    assert len(chains[1]) == 1
+    assert isinstance(chains[1][0], Image)
+
+
+def test_force_merge_plan_triggers_at_or_above_threshold(make_parser_config, tmp_path):
     config = make_parser_config("bilibili")
     config.send.forward_threshold = 3
     config.send.render_card = False
@@ -361,13 +384,17 @@ def test_force_merge_plan_triggers_above_threshold(make_parser_config, tmp_path)
     at_threshold = sender._build_send_plan(
         ParseResult(Platform("test", "Test"), contents=contents[:3])
     )
+    below = sender._build_send_plan(
+        ParseResult(Platform("test", "Test"), contents=contents[:2])
+    )
 
     assert above["force_merge"] is True
-    assert at_threshold["force_merge"] is False
+    assert at_threshold["force_merge"] is True
+    assert below["force_merge"] is False
 
 
-def test_card_plus_two_images_is_not_merged(make_parser_config, tmp_path):
-    """卡片算一条消息：1 张卡 + 2 张图 = 3 条，阈值 3 时不应合并。"""
+def test_card_plus_two_images_is_merged_at_threshold(make_parser_config, tmp_path):
+    """卡片算一条消息：1 张卡 + 2 张图 = 3 条，阈值 3 时触发合并转发。"""
     config = make_parser_config("weibo")
     config.send.forward_threshold = 3
     config.send.render_card = True
@@ -381,7 +408,7 @@ def test_card_plus_two_images_is_not_merged(make_parser_config, tmp_path):
     )
 
     assert plan["render_card"] is True
-    assert plan["force_merge"] is False
+    assert plan["force_merge"] is True
 
 
 def test_card_stays_outside_merged_forward(make_parser_config, tmp_path):
@@ -436,11 +463,13 @@ async def test_graphics_text_is_not_repeated_after_card(
 
     assert await sender.send_parse_result(event, result)
 
-    assert event.send.await_count == 2
+    assert event.send.await_count == 3
     card_segments = event.send.call_args_list[0].args[0]
-    media_segments = event.send.call_args_list[1].args[0]
+    media_segments = [
+        seg for call in event.send.call_args_list[1:] for seg in call.args[0]
+    ]
     assert [type(item) for item in card_segments] == [Image]
-    # 只剩图片，没有重复的 Plain 文本
+    # 只剩图片，没有重复的 Plain 文本，且每张图片独立成链
     assert [type(item) for item in media_segments] == [Image, Image]
 
 
@@ -582,5 +611,8 @@ async def test_bilibili_favlist_descriptions_are_not_repeated(
 
     assert await sender.send_parse_result(event, result)
 
-    media_segments = event.send.call_args.args[0]
+    assert event.send.await_count == 3
+    media_segments = [
+        seg for call in event.send.call_args_list[1:] for seg in call.args[0]
+    ]
     assert [type(item) for item in media_segments] == [Image, Image]
