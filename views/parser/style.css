@@ -124,10 +124,51 @@ button:disabled { opacity: .55; cursor: default; }
   line-height: 22px;
 }
 #source::placeholder { color: var(--muted); opacity: .72; }
-.search-button { color: var(--accent); margin-inline-end: 3px; }
+.input-actions { display: flex; flex: none; gap: 4px; padding: 0 4px; }
+.input-action { min-height: 34px; padding: 5px 9px; white-space: nowrap; }
+.input-action.is-default {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--border), var(--accent) 45%);
+  background: color-mix(in srgb, var(--surface), var(--accent) 12%);
+}
+.action-hint { margin: 6px 0 0 10px; color: var(--muted); font-size: 12px; }
+.input-action:disabled { cursor: default; }
+
 .sample-picker { position: relative; flex: none; }
 #samples-button { border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
 #samples-button[aria-expanded="true"] { color: var(--accent); }
+.platform-search-results {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+.search-result {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  text-align: start;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.search-result:hover { border-color: var(--accent); }
+.search-thumbnail {
+  width: 104px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--border);
+  flex: none;
+}
+.search-result-details { min-width: 0; display: grid; gap: 5px; }
+.search-result-title, .search-result-subtitle { overflow-wrap: anywhere; }
+.search-result-title { font-size: 14px; line-height: 1.45; }
+.search-result-subtitle { color: var(--muted); font-size: 12px; }
 .sample-dropdown {
   position: absolute;
   z-index: 2;
@@ -212,6 +253,12 @@ dialog::backdrop { background: rgb(0 0 0 / .55); }
   .workspace { width: calc(100% - 28px); padding-top: 12px; }
   .sample-dropdown { width: min(520px, calc(100vw - 28px)); }
   .result-heading h2 { font-size: 20px; }
+}
+
+@media (max-width: 380px) {
+  .input-controls { align-items: flex-start; }
+  .input-actions { gap: 2px; padding: 0 2px; }
+  .input-action { padding-inline: 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

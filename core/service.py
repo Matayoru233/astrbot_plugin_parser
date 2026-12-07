@@ -17,11 +17,13 @@ from .models import (
     Content,
     FileContent,
     GraphicsContent,
+    ImageContent,
     LoginEvent,
     MediaSource,
     MediaUpdate,
     ParseResult,
     Platform,
+    SearchResult,
     TextContent,
     VideoContent,
 )
@@ -296,6 +298,54 @@ class ParserService:
     def enabled_platforms(self) -> list[Platform]:
         """Return the platforms loaded by the service."""
         return [parser.platform for parser in self._parsers.values()]
+
+    def searchable_platforms(self) -> list[Platform]:
+        """Return enabled platforms that implement search."""
+        return [
+            parser.platform
+            for parser in self._parsers.values()
+            if parser.supports_search
+        ]
+
+    async def search(
+        self,
+        platform_name: str,
+        keyword: str,
+        *,
+        page: int = 1,
+        count: int = 10,
+    ) -> list[SearchResult]:
+        """Search items with an enabled platform parser.
+
+        Args:
+            platform_name: Exact parser identifier.
+            keyword: Search phrase.
+            page: One-based result page.
+            count: Maximum number of results.
+
+        Raises:
+            UnsupportedLinkError: The parser is disabled or does not search.
+        """
+        parser = self._parsers.get(platform_name)
+        if parser is None or not parser.supports_search:
+            raise UnsupportedLinkError(
+                f"Search is unavailable for platform: {platform_name}"
+            )
+        return await parser.search(keyword, page=page, count=count)
+
+    def search_thumbnail(self, result: SearchResult) -> ImageContent | None:
+        """Create a parser-managed thumbnail component for a search result.
+
+        Args:
+            result: Search result whose thumbnail should be loaded.
+
+        Returns:
+            An image media component, or None when its parser has no thumbnail.
+        """
+        parser = self._parsers.get(result.platform)
+        if parser is None:
+            return None
+        return parser.search_thumbnail(result)
 
     def find_login_platforms(self, query: str = "") -> list[Platform]:
         """Find enabled platforms with a login flow, preferring exact matches.

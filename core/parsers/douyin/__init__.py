@@ -17,11 +17,13 @@ from ...models import (
     Content,
     DynamicContent,
     ImageContent,
+    SearchResult,
     SendGroup,
     VideoContent,
 )
 from ...utils.cookie import CookieJar
 from ..base import BaseParser, ParseException, Platform, handle
+from .search import DouyinSearchClient
 
 if TYPE_CHECKING:
     from ...models import ParseResult
@@ -51,9 +53,43 @@ class DouyinParser(BaseParser):
         self.android_headers = ANDROID_HEADER.copy()
         self.mycfg = config.parser.douyin
         self.cookiejar = CookieJar(config, self.mycfg, domain="douyin.com")
+        self.search_client = DouyinSearchClient(
+            lambda: self.session,
+            self.cookiejar,
+            retry_times=config.network.download_retry_times,
+        )
         self._set_cookies()
         self.downloader = AiohttpDownloader(config, proxy=self.proxy)
         self._resources.push_async_callback(self.downloader.close)
+
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[SearchResult]:
+        """Search Douyin videos and return normalized parser results.
+
+        Args:
+            keyword: Text to search for.
+            page: One-based result page.
+            count: Maximum number of results.
+
+        Returns:
+            Search results that can be parsed by their video URLs.
+        """
+        search_count = self.mycfg.search_count or 18
+        return await self.search_client.search_videos(
+            keyword, page=page, count=search_count
+        )
+
+    def search_thumbnail(self, result: SearchResult) -> ImageContent | None:
+        if not result.thumbnail:
+            return None
+        headers = self._sync_headers_for_url(result.thumbnail)
+        headers["Referer"] = "https://www.douyin.com/"
+        if self.cookiejar.cookies_str:
+            headers["Cookie"] = self.cookiejar.cookies_str
+        return ImageContent(
+            self.downloader.download_img(result.thumbnail, headers=headers)
+        )
 
     def _set_cookies(self, cookies_str: str = ""):
         """设置cookie到请求头"""

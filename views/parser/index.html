@@ -25,9 +25,12 @@
       <div class="input-controls">
         <div class="input-row">
           <span class="input-icon" data-icon="link"></span>
-          <textarea id="source" rows="1" maxlength="8000" data-label="sourceLabel"
-            enterkeyhint="go" spellcheck="false" placeholder="粘贴链接、分享文案或作品编号"></textarea>
-          <button class="icon-button search-button" type="submit" data-icon="search" data-label="Search"></button>
+          <textarea id="source" rows="1" maxlength="8000" data-label="sourceLabel" aria-describedby="action-hint"
+            enterkeyhint="go" spellcheck="false" data-placeholder="placeholder"></textarea>
+          <div class="input-actions">
+            <button id="parse-button" class="button input-action" type="button" data-i18n="parseAction">&#x89e3;&#x6790;</button>
+            <button id="platform-search-button" class="button input-action secondary" type="button" data-i18n="searchAction" hidden>&#x641c;&#x7d22;</button>
+          </div>
         </div>
         <div id="samples" class="sample-picker">
           <button id="samples-button" class="icon-button" type="button" data-icon="chevron-down"
@@ -37,8 +40,10 @@
           </div>
         </div>
       </div>
+      <p id="action-hint" class="action-hint" aria-live="polite"></p>
     </form>
     <section id="results" class="results" data-label="result">
+      <div id="platform-search-results" class="platform-search-results" hidden></div>
       <p id="status" class="status result-status" role="status" hidden></p>
       <div id="result-content"></div>
     </section>

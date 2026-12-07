@@ -182,7 +182,7 @@ def test_merge_threshold_applies_only_to_aiocqhttp(make_parser_config, monkeypat
     assert len(merged) == 1 and len(merged[0]) == 1
     assert isinstance(merged[0][0], Nodes)
     assert [node.content for node in merged[0][0].nodes] == chains
-    assert at_threshold == chains[:2]
+    assert len(at_threshold) == 1 and isinstance(at_threshold[0][0], Nodes)
     assert unchanged == chains
     assert isinstance(forced[0][0], Nodes)
     assert isinstance(threshold_forward[0][0], Nodes)
@@ -271,3 +271,50 @@ async def test_forward_threshold_counts_messages_across_groups(
         [Plain("first")],
         [Plain("second")],
     ]
+
+
+@pytest.mark.asyncio
+async def test_card_and_video_at_forward_threshold_use_nodes(
+    make_parser_config, monkeypatch, tmp_path
+):
+    class AioEvent:
+        def __init__(self):
+            self.send = AsyncMock()
+
+        def chain_result(self, segments):
+            return segments
+
+        def get_self_id(self):
+            return "bot"
+
+    monkeypatch.setattr(sender_module, "AiocqhttpMessageEvent", AioEvent)
+    config = make_parser_config("bilibili")
+    config.send.render_card = True
+    config.send.forward_threshold = 2
+    sender = sender_module.MessageSender(config, ParserService(config))
+    card_path = tmp_path / "card.png"
+    video_path = tmp_path / "video.mp4"
+    card_path.write_bytes(b"card")
+    video_path.write_bytes(b"video")
+    monkeypatch.setattr(
+        sender.renderer,
+        "render_card",
+        AsyncMock(return_value=card_path),
+    )
+    monkeypatch.setattr(
+        sender_module,
+        "transcode_video_audio_to_lc",
+        AsyncMock(side_effect=lambda path: path),
+    )
+    event = AioEvent()
+    result = ParseResult(
+        Platform("test", "Test"),
+        contents=[VideoContent(MediaSource.from_path(video_path))],
+    )
+
+    assert await sender.send_parse_result(event, result)
+
+    event.send.assert_awaited_once()
+    [nodes] = event.send.call_args.args[0]
+    assert isinstance(nodes, Nodes)
+    assert [node.content[0].__class__ for node in nodes.nodes] == [Image, Video]
