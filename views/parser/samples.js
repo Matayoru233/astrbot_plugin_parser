@@ -1,6 +1,6 @@
 import { bridge, byId, makeElement, t } from "./ui.js";
 
-export function setupSamples(run) {
+export function setupSamples(run, onPlatformChange = () => {}) {
   const input = byId("source");
   const picker = byId("platform-picker");
   const rail = picker.parentElement;
@@ -28,7 +28,6 @@ export function setupSamples(run) {
 
   function renderSamples() {
     const samples = samplesByPlatform?.get(selectedPlatform) || [];
-    input.placeholder = t("placeholder");
     button.disabled = busy || !selectedPlatform || samplesByPlatform === undefined
       || (samplesByPlatform !== null && !samples.length);
     if (button.disabled) toggleDropdown(false);
@@ -108,6 +107,7 @@ export function setupSamples(run) {
       const samples = bridge.apiGet("samples").catch(() => null);
       const platforms = await bridge.apiGet("platforms");
       selectedPlatform = platforms[0]?.name;
+      onPlatformChange(platforms[0] || null);
       for (const platform of platforms) {
         const tab = makeElement("button", "platform-tab", platform.display_name);
         tab.type = "button";
@@ -115,13 +115,12 @@ export function setupSamples(run) {
         tab.addEventListener("click", () => {
           if (platform.name === selectedPlatform) return;
           selectedPlatform = platform.name;
+          onPlatformChange(platform);
           picker.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
           tab.setAttribute("aria-pressed", "true");
           tab.scrollIntoView({ block: "nearest", inline: "nearest" });
           toggleDropdown(false);
           renderSamples();
-          const firstSample = samplesByPlatform?.get(selectedPlatform)?.[0];
-          if (firstSample) run(firstSample.text, selectedPlatform);
         });
         picker.append(tab);
       }
@@ -129,8 +128,6 @@ export function setupSamples(run) {
       const groups = await samples;
       samplesByPlatform = groups && new Map(groups.map((group) => [group.name, group.samples]));
       renderSamples();
-      const firstSample = samplesByPlatform?.get(selectedPlatform)?.[0];
-      if (firstSample) await run(firstSample.text, selectedPlatform);
     },
   };
 }

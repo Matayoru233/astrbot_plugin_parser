@@ -132,6 +132,7 @@ class WebController:
         routes = (
             ("/platforms", self.platforms, ["GET"], "List enabled parsers"),
             ("/samples", self.samples, ["GET"], "List parser test samples"),
+            ("/search", self.search, ["POST"], "Search parser videos"),
             ("/parse", self.parse, ["POST"], "Start link parsing"),
             ("/result", self.result, ["GET"], "Read a parse result"),
             ("/media/download", self.download, ["GET"], "Download parsed media"),
@@ -155,12 +156,47 @@ class WebController:
         login_names = {
             platform.name for platform in self.service.find_login_platforms()
         }
+        search_names = {
+            platform.name for platform in self.service.searchable_platforms()
+        }
         return json_response(
             [
-                {**asdict(platform), "can_login": platform.name in login_names}
+                {
+                    **asdict(platform),
+                    "can_login": platform.name in login_names,
+                    "supports_search": platform.name in search_names,
+                }
                 for platform in self.service.enabled_platforms()
             ]
         )
+
+    async def search(self):
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("invalidInput", status_code=400)
+        platform = payload.get("platform")
+        keyword = payload.get("keyword")
+        page = payload.get("page", 1)
+        if (
+            not isinstance(platform, str)
+            or not isinstance(keyword, str)
+            or not keyword.strip()
+            or len(keyword) > 200
+            or not isinstance(page, int)
+            or isinstance(page, bool)
+            or page < 1
+        ):
+            return error_response("invalidInput", status_code=400)
+        if platform not in {item.name for item in self.service.searchable_platforms()}:
+            return error_response("unsupported", status_code=400)
+        try:
+            results = await self.service.search(
+                platform, keyword.strip(), page=page, count=12
+            )
+        except Exception:
+            logger.exception("Parser search failed for %s", platform)
+            return error_response("requestFailed", status_code=502)
+        return json_response([result.to_dict() for result in results])
 
     async def parse(self):
         payload = await request.json(default={})

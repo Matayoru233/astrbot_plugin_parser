@@ -21,6 +21,7 @@ from .result import (
     Platform,
     SendGroup,
 )
+from .search import SearchResult
 
 __all__ = [
     "AudioContent",
@@ -40,4 +41,5 @@ __all__ = [
     "SendGroup",
     "TextContent",
     "VideoContent",
+    "SearchResult",
 ]

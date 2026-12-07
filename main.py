@@ -13,9 +13,11 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
 )
 from astrbot.core.star.filter.command import GreedyStr
+from astrbot.core.utils.session_waiter import SessionController, session_waiter
 
 from .core.config import PluginConfig
 from .core.models import LoginStatus, ParseResult
+from .core.search_renderer import SearchCandidateRenderer
 from .core.sender import MessageSender
 from .core.service import ParserService
 from .core.utils.arbiter import ArbiterContext, EmojiLikeArbiter
@@ -29,6 +31,7 @@ class ParserPlugin(Star):
         self.cfg = PluginConfig(config, context=context)
         self.service = ParserService(self.cfg)
         self.sender = MessageSender(self.cfg, self.service)
+        self.search_renderer = SearchCandidateRenderer(self.cfg)
         self.arbiter = EmojiLikeArbiter()
         self.web_controller = WebController(context, self.cfg, self.service)
 
@@ -74,6 +77,93 @@ class ParserPlugin(Star):
         """关闭当前会话的解析"""
         self.cfg.add_blacklist(event.unified_msg_origin)
         yield event.plain_result("已关闭，本会话不再触发链接解析")
+
+    @filter.command("解析搜索")
+    async def search_items(self, event: AstrMessageEvent, query: GreedyStr):
+        """解析搜索 <平台> <关键词>"""
+        parts = query.strip().split(maxsplit=1)
+        platforms = self.service.searchable_platforms()
+        if len(parts) < 2:
+            options = "、".join(
+                f"{platform.display_name} ({platform.name})" for platform in platforms
+            )
+            yield event.plain_result(
+                f"用法：解析搜索 <平台> <关键词>。支持搜索的平台：{options or '暂无'}"
+            )
+            return
+
+        platform_query, search_term = parts
+        platform = next(
+            (
+                item
+                for item in platforms
+                if platform_query.casefold()
+                in (item.name.casefold(), item.display_name.casefold())
+            ),
+            None,
+        )
+        if platform is None:
+            yield event.plain_result("该平台未启用搜索，请检查平台名称")
+            return
+
+        try:
+            results = await self.service.search(platform.name, search_term, count=10)
+        except Exception as exc:
+            logger.warning("Platform search failed for %s: %s", platform.name, exc)
+            yield event.plain_result("搜索失败，请稍后重试")
+            return
+        if not results:
+            yield event.plain_result("没有找到相关内容")
+            return
+
+        try:
+            image = await self.search_renderer.render(
+                results, thumbnail_loader=self.service.search_thumbnail
+            )
+            yield event.chain_result([Image.fromBytes(image)])
+        except Exception:
+            logger.exception("Failed to render parser search candidates")
+            lines = [f"{platform.display_name} 搜索结果"]
+            lines.extend(
+                f"{index}. {item.title}\n   {item.subtitle}"
+                for index, item in enumerate(results, start=1)
+            )
+            yield event.plain_result("\n".join(lines))
+
+        session_id = event.unified_msg_origin
+        sender_id = event.get_sender_id()
+
+        @session_waiter(timeout=60)
+        async def wait_selection(
+            controller: SessionController,
+            selection_event: AstrMessageEvent,
+        ) -> None:
+            if (
+                selection_event.unified_msg_origin != session_id
+                or selection_event.get_sender_id() != sender_id
+            ):
+                return
+            value = selection_event.message_str.strip()
+            if not value.isdigit():
+                return
+            index = int(value) - 1
+            if not 0 <= index < len(results):
+                return
+            controller.stop()
+            try:
+                await self.parse_and_send(selection_event, results[index].url)
+            except Exception as exc:
+                logger.warning("Failed to parse selected search item: %s", exc)
+                await selection_event.send(
+                    selection_event.plain_result("所选内容解析失败，请检查链接后重试")
+                )
+
+        try:
+            await wait_selection(event)
+        except TimeoutError:
+            logger.info("Search result selection timed out for %s", platform.name)
+        finally:
+            event.stop_event()
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("解析登录")
