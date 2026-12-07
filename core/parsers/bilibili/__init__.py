@@ -40,6 +40,8 @@ BLOCKED_PCDN_DOMAINS = (
     "mountaintoys.cn",
     "nexusedgeio.com",
     "ahdohpiechei.com",
+    # 第三方 PCDN 节点：分片常下到一半被掐断（ContentLengthError）
+    "solseed.cn",
 )
 
 _VIDEO_PAGE_QUERY = (
