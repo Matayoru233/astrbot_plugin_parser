@@ -106,6 +106,10 @@ def make_parser(
 ):
     def create(parser_type: type[Parser], **options: object) -> Parser:
         config = make_parser_config(parser_type.platform.name, **options)
+        # 知乎等平台已改为跟随全局上限，用例里写的 card_text_limit 要同步到
+        # send 分组，否则断言看的仍是默认 2000。
+        if "card_text_limit" in options:
+            config.send.card_text_limit = options["card_text_limit"]
         module = modules[parser_type.__module__]
         with monkeypatch.context() as constructors:
             for downloader_type in (AiohttpDownloader, CurlCffiDownloader):

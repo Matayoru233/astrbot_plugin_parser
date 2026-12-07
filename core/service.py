@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 from .config import PluginConfig
 from .exception import ParseException, SizeLimitException, UnsupportedLinkError
+from .long_text import CARD_TEXT_LIMIT, apply_long_text_rule
 from .models import (
     AudioContent,
     Content,
@@ -204,13 +205,31 @@ class ParserService:
                 keyword, match = parser.search_url(url)
             except ParseException as exc:
                 raise UnsupportedLinkError(str(exc)) from exc
-            return await self._parse_with_recovery(parser, keyword, match)
+            result = await self._parse_with_recovery(parser, keyword, match)
+        else:
+            matched = self._match_text(url)
+            if matched is None:
+                raise UnsupportedLinkError(f"未匹配到支持的解析器: {url}")
+            keyword, match = matched
+            result = await self._parser_map[keyword].parse(keyword, match)
+        self._apply_long_text(result)
+        return result
 
-        matched = self._match_text(url)
-        if matched is None:
-            raise UnsupportedLinkError(f"未匹配到支持的解析器: {url}")
-        keyword, match = matched
-        return await self._parser_map[keyword].parse(keyword, match)
+    def _apply_long_text(self, result: ParseResult) -> None:
+        """Apply the shared card/forward rule to every platform.
+
+        平台自己声明了 ``card_text_limit`` 时优先，否则用发送设置里的全局值。
+        关闭预览卡片时也照常分段：正文仍要按 1200 字切开合并转发，
+        否则一整段超长文本会被 QQ 客户端直接截掉。
+        """
+        parser = self._parsers.get(result.platform.name)
+        platform_limit = getattr(getattr(parser, "mycfg", None), "card_text_limit", None)
+        global_limit = self._config.send.card_text_limit
+        # 旧配置缺字段时读到 None，不能当成 0（0 表示不限制），回落到默认值
+        if global_limit is None:
+            global_limit = CARD_TEXT_LIMIT
+        limit = global_limit if platform_limit is None else int(platform_limit)
+        apply_long_text_rule(result, limit=int(limit))
 
     async def load_media(
         self,
@@ -356,6 +375,7 @@ class ParserService:
         if self._debouncer.hit_resource(session_id, resource_id):
             logger.warning(f"[parser] Skipping duplicate resource: {resource_id}")
             return None
+        self._apply_long_text(result)
         return result
 
     def enabled_platforms(self) -> list[Platform]:

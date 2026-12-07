@@ -19,6 +19,7 @@ from ...models import (
 )
 from ..base import BaseParser, handle
 from . import game, post
+from .card import find_split, split_card_text, split_forward_text
 from .constants import V4_DATA, V4_EP
 from .signature import sign_path
 
@@ -109,28 +110,55 @@ class XiaoheiheParser(BaseParser):
         # 注意：旧配置缺少这些字段时，ConfigNode 会返回 None 而非触发 getattr 默认值，
         # 因此仅将显式的 False 视为关闭，None（未配置）按默认开启处理。
         mixed_layout = getattr(self.mycfg, "mixed_layout", None) is not False
+
+        # 卡片开启且正文参与发送时，走「卡片显示前 N 字 + 完整图文合并转发」；
+        # 正文没超限时卡片已含全文，只补发原图；否则沿用旧排版，避免卡片关闭时丢正文。
+        card_mode = show_body_text and self.cfg.send.render_card
+        card_text = body_text
+        card_images: list[ImageContent] | None = None
+        truncated = False
         contents: list[Content] = []
 
-        if mixed_layout:
+        if card_mode:
+            limit = getattr(self.mycfg, "card_text_limit", 2000)
+            card_text, cut = split_card_text(body_text, limit)
+            truncated = cut < len(body_text)
+            if truncated:
+                split_index, _ = find_split(segments, cut)
+                card_images = [
+                    ImageContent(self.downloader.download_img(value))
+                    for index, (kind, value) in enumerate(segments)
+                    if kind == "image" and index < split_index
+                ]
+                # 卡片只是预览：完整正文与全部图片按原文顺序进合并转发
+                contents = self._build_forward_contents(
+                    segments, mixed_layout=mixed_layout
+                )
+            else:
+                contents = [
+                    ImageContent(self.downloader.download_img(value))
+                    for kind, value in segments
+                    if kind == "image"
+                ]
+        elif mixed_layout:
             # 图文混排：文字块与图片块按原文顺序交错
             for kind, value in segments:
                 if kind == "image":
                     contents.append(ImageContent(self.downloader.download_img(value)))
                 elif kind == "text" and show_body_text:
                     contents.append(TextContent(value))
-            if video_content is not None:
-                contents.append(video_content)
         else:
             # 旧排版：先发完全部图片（含视频），再统一发文字
             for kind, value in segments:
                 if kind == "image":
                     contents.append(ImageContent(self.downloader.download_img(value)))
-            if video_content is not None:
-                contents.append(video_content)
             if show_body_text:
                 for kind, value in segments:
                     if kind == "text":
                         contents.append(TextContent(value))
+
+        if video_content is not None:
+            contents.append(video_content)
 
         send_groups: list[SendGroup] = []
         primary_contents = [
@@ -138,7 +166,12 @@ class XiaoheiheParser(BaseParser):
         ]
         video_contents = [cont for cont in contents if isinstance(cont, VideoContent)]
         if primary_contents:
-            send_groups.append(SendGroup(contents=primary_contents))
+            send_groups.append(
+                SendGroup(
+                    contents=primary_contents,
+                    force_merge=True if truncated else None,
+                )
+            )
         for content in video_contents:
             send_groups.append(SendGroup(contents=[content]))
 
@@ -150,11 +183,13 @@ class XiaoheiheParser(BaseParser):
 
         return self.result(
             title=title or "",
-            text="" if show_body_text else body_text,
+            text=card_text if card_mode else ("" if show_body_text else body_text),
             url=final_url,
             author=author,
             contents=contents,
             send_groups=send_groups,
+            card_images=card_images,
+            card_truncated=truncated,
             extra={
                 "info": "，".join(info_parts) if info_parts else None,
                 "body_image_urls": image_urls,
@@ -376,6 +411,48 @@ class XiaoheiheParser(BaseParser):
             avatar=self.downloader.download_img(avatar) if avatar else None,
             description=" · ".join(desc_parts),
         )
+
+    def _build_forward_contents(
+        self,
+        segments: list[tuple[str, str]],
+        *,
+        mixed_layout: bool,
+    ) -> list[Content]:
+        """Build the forwarded body with ordered images and chunked text.
+
+        Args:
+            segments: Ordered text and image segments.
+            mixed_layout: Whether to keep text and images interleaved.
+
+        Returns:
+            Contents to send after the card, in document order.
+        """
+        ordered: list[Content] = []
+        images: list[ImageContent] = []
+        pending: list[str] = []
+
+        def flush() -> None:
+            text = "\n\n".join(pending).strip()
+            pending.clear()
+            for chunk in split_forward_text(text):
+                ordered.append(TextContent(chunk))
+
+        for kind, value in segments:
+            if kind == "image":
+                flush()
+                image = ImageContent(self.downloader.download_img(value))
+                images.append(image)
+                ordered.append(image)
+            elif value.strip():
+                pending.append(value.strip())
+        flush()
+
+        if mixed_layout:
+            return ordered
+        return [
+            *images,
+            *(content for content in ordered if isinstance(content, TextContent)),
+        ]
 
     def _build_video_content(self, link: dict[str, Any]):
         if not link.get("has_video"):

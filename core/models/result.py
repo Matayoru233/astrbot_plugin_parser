@@ -123,6 +123,17 @@ class ParseResult:
     """转发的内容"""
     render_image: Path | None = None
     """渲染图片"""
+    card_images: list["ImageContent"] | None = None
+    """卡片中展示的图片。
+
+    长文按字数截断时，前段图片只进卡片做缩略图，`contents` 保留完整图文用于转发；
+    为 None 时沿用 `contents` 里的图片。
+    """
+    card_truncated: bool = False
+    """正文是否因超出卡片上限被截断。
+
+    为 True 时卡片只是预览，完整正文与全部图片由 `contents` / `send_groups` 转发。
+    """
 
     def iter_media_sources(self) -> Iterator[MediaSource]:
         """Yield sources from the post, its attachments, and any repost."""
@@ -131,6 +142,7 @@ class ParseResult:
             if result.author and result.author.avatar is not None:
                 yield result.author.avatar.origin
             for contents in (
+                result.card_images or (),
                 result.contents,
                 *(group.contents for group in result.send_groups),
             ):
@@ -178,6 +190,8 @@ class ParseResult:
 
     @property
     def img_contents(self) -> list[ImageContent]:
+        if self.card_images is not None:
+            return list(self.card_images)
         return [cont for cont in self.contents if isinstance(cont, ImageContent)]
 
     @property
@@ -209,12 +223,11 @@ class ParseResult:
                     return await cont.cover.get_path()
                 except Exception:
                     pass
-        for cont in self.contents:
-            if isinstance(cont, ImageContent):
-                try:
-                    return await cont.get_path()
-                except Exception:
-                    pass
+        for cont in self.img_contents:
+            try:
+                return await cont.get_path()
+            except Exception:
+                pass
         return None
 
     def formatted_datetime(self, fmt: str = "%Y-%m-%d %H:%M:%S") -> str | None:
@@ -250,3 +263,5 @@ class ParseResultKwargs(TypedDict, total=False):
     author: Author | None
     extra: dict[str, Any]
     repost: ParseResult | None
+    card_images: list[ImageContent] | None
+    card_truncated: bool
