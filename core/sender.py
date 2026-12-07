@@ -178,7 +178,7 @@ class MessageSender:
         forward: bool = False,
     ) -> list[list[BaseMessageComponent]]:
         if not isinstance(event, AiocqhttpMessageEvent) or not (
-            forward or len(chains) > self.cfg.send.forward_threshold
+            forward or len(chains) >= self.cfg.send.forward_threshold
         ):
             return chains
 
@@ -257,7 +257,7 @@ class MessageSender:
         message_count = sum(len(chains) for _, chains in delivery_chains)
         if (
             isinstance(event, AiocqhttpMessageEvent)
-            and message_count > self.cfg.send.forward_threshold
+            and message_count >= self.cfg.send.forward_threshold
         ):
             all_chains = [chain for _, chains in delivery_chains for chain in chains]
             delivery_chains = [(SendGroup(forward=True), all_chains)]
