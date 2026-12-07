@@ -61,7 +61,7 @@ async def test_search_maps_video_results_and_uses_acfun_pagination(
     assert item.item_id == "30405460"
     assert item.title == "Python tutorial"
     assert item.url == "https://www.acfun.cn/v/ac30405460"
-    assert item.subtitle == "Example creator 路 36:41 路 5588次播放"
+    assert item.subtitle == "Example creator \u00b7 36:41 \u00b7 5588\u6b21\u64ad\u653e"
     assert item.thumbnail == "https://cdn.example/cover.jpg"
     assert item.author == "Example creator"
     assert item.duration == "36:41"
@@ -83,6 +83,35 @@ async def test_search_rejects_unsuccessful_acfun_response(make_parser, http, res
 
     with pytest.raises(ParseException, match="AcFun video search failed"):
         await parser.search("python")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"result": 0},
+        {"result": 0, "videoList": None},
+        {"result": 0, "videoList": {}},
+    ],
+)
+async def test_search_rejects_malformed_video_list(
+    payload, make_parser, http, response
+):
+    parser = make_parser(AcfunParser)
+    http.get.side_effect = None
+    http.get.return_value = response(payload)
+
+    with pytest.raises(ParseException, match="invalid response"):
+        await parser.search("python")
+
+
+@pytest.mark.asyncio
+async def test_search_accepts_empty_video_list(make_parser, http, response):
+    parser = make_parser(AcfunParser)
+    http.get.side_effect = None
+    http.get.return_value = response({"result": 0, "videoList": []})
+
+    assert await parser.search("python") == []
 
 
 def test_search_thumbnail_uses_parser_downloader(make_parser):
