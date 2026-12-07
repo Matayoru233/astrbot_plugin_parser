@@ -104,6 +104,28 @@
         "hint": "关闭后将不再发送与下载失败相关的提示（如“此项媒体下载失败”、“超过文件大小限制”）",
         "type": "bool",
         "default": true
+      },
+      "quality_prompt_timeout": {
+        "description": "音质选择超时（秒）",
+        "hint": "发起人在该时间内回复数字或关键词选择音质，超时按默认音质发送",
+        "type": "int",
+        "slider": {
+          "min": 5,
+          "max": 120,
+          "step": 5
+        },
+        "default": 30
+      },
+      "card_text_limit": {
+        "description": "卡片正文字数上限",
+        "hint": "正文不超过此字数时全部放进卡片，卡片下方只补发原图；超过时卡片只作预览，完整正文与全部图片合并转发。微博文章、B站图文动态同样按此上限截断。设为 0 不限制。小黑盒、Pixiv 可在各自解析器里单独设置，优先生效",
+        "type": "int",
+        "slider": {
+          "min": 0,
+          "max": 6000,
+          "step": 100
+        },
+        "default": 2000
       }
     }
   },
@@ -333,6 +355,12 @@
             "type": "bool",
             "default": true
           },
+          "card_text_limit": {
+            "description": "卡片正文字数上限",
+            "hint": "帖子正文超出上限时，卡片显示截断正文，余下正文按 1200 字分段并与图片按原顺序合并转发。设为 0 表示不限制",
+            "type": "int",
+            "default": 2000
+          },
           "use_original_image": {
             "description": "原图模式",
             "hint": "开启后去掉CDN的imageMogr2压缩参数，获取平台留存的原图（长边约1280）；关闭则发送压缩缩略图，省流量但大图会糊。",
@@ -397,12 +425,6 @@
             "hint": "公开内容可尝试直接解析，部分内容需要登录",
             "type": "text",
             "default": ""
-          },
-          "card_text_limit": {
-            "description": "卡片正文字数上限",
-            "hint": "知乎专栏和回答超出上限时，卡片显示截断正文，全文和图片合并转发。设为 0 表示不限制",
-            "type": "int",
-            "default": 2000
           }
         }
       },
@@ -866,16 +888,5 @@
         }
       }
     }
-  },
-  "quality_prompt_timeout": {
-    "description": "音质选择超时（秒）",
-    "hint": "发起人在该时间内回复数字或关键词选择音质，超时按默认音质发送",
-    "type": "int",
-    "slider": {
-      "min": 5,
-      "max": 120,
-      "step": 5
-    },
-    "default": 30
   }
 }

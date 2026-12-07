@@ -1,6 +1,11 @@
 """旧版扁平配置迁移到 v2 分组的测试。"""
 
+import json
+from pathlib import Path
+
 from data.plugins.astrbot_plugin_parser.core.config import migrate_flat_config
+
+PLUGIN_DIR = Path(__file__).resolve().parents[1]
 
 
 def test_flat_config_moves_into_groups():
@@ -34,8 +39,9 @@ def test_flat_config_moves_into_groups():
     assert config["send"]["forward_threshold"] == 3
     assert config["rules"]["source_max_size"] == 320
     assert config["network"]["download_retry_times"] == 2
-    # 顶层专属项不动
-    assert config["quality_prompt_timeout"] == 30
+    # 音质超时也并入发送设置
+    assert config["send"]["quality_prompt_timeout"] == 30
+    assert "quality_prompt_timeout" not in config
     assert config["parsers_template"] == []
 
 
@@ -66,3 +72,13 @@ def test_empty_config_is_noop():
     config: dict = {}
     assert migrate_flat_config(config) == []
     assert config == {}
+
+
+def test_quality_timeout_belongs_to_send_group():
+    """音质超时应放在「发送设置」里，而不是顶层单独一项。"""
+    schema = json.loads(
+        (PLUGIN_DIR / "_conf_schema.json").read_text(encoding="utf-8-sig")
+    )
+
+    assert "quality_prompt_timeout" in schema["send"]["items"]
+    assert "quality_prompt_timeout" not in schema

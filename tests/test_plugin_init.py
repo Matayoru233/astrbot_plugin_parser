@@ -35,7 +35,7 @@ def _build_config(tmp_path: Path) -> AstrBotConfig:
 def test_plugin_constructs_with_context_and_config(tmp_path: Path):
     plugin = ParserPlugin(context=_StubContext(), config=_build_config(tmp_path))
 
-    assert plugin.cfg.quality_prompt_timeout
+    assert plugin.cfg.send.quality_prompt_timeout
     assert plugin.cfg.parser.enabled_platforms()
     # 翻译依赖的上下文必须真的传进 service，而不是被 getattr 吞成 None
     assert plugin.service._context is plugin.context

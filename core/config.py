@@ -25,6 +25,8 @@ _FLAT_GROUP_KEYS: dict[str, tuple[str, ...]] = {
         "forward_threshold",
         "audio_to_file",
         "show_download_fail_tip",
+        "quality_prompt_timeout",
+        "card_text_limit",
     ),
     "rules": (
         "whitelist",
@@ -44,6 +46,13 @@ _FLAT_GROUP_KEYS: dict[str, tuple[str, ...]] = {
     ),
 }
 """v1.x 的扁平配置键，按 v2 的分组归位。"""
+
+_PARITY_LIMIT_PLATFORMS = ("zhihu",)
+"""已取消独立字数上限、统一跟随 `send.card_text_limit` 的平台。
+
+知乎原来是单独可调的，升级后这个残留字段仍会盖住全局设置，
+因此要在加载时清掉，否则用户在面板上改全局值对知乎不起作用。
+"""
 
 
 def migrate_flat_config(config: MutableMapping[str, Any]) -> list[str]:
@@ -73,9 +82,29 @@ def migrate_flat_config(config: MutableMapping[str, Any]) -> list[str]:
     return migrated
 
 
+def drop_retired_platform_limits(template: list[dict[str, Any]]) -> list[str]:
+    """Remove per-platform card limits that now follow the global setting.
+
+    Args:
+        template: Parser template entries as stored in the plugin config.
+
+    Returns:
+        Names of the platforms whose stale limit was removed.
+    """
+    dropped: list[str] = []
+    for item in template:
+        name = item.get("__template_key")
+        if name in _PARITY_LIMIT_PLATFORMS and "card_text_limit" in item:
+            item.pop("card_text_limit", None)
+            dropped.append(name)
+    return dropped
+
+
 class ConfigNode:
     _SCHEMA_CACHE: dict[type, dict[str, type]] = {}
     _FIELDS_CACHE: dict[type, set[str]] = {}
+    # 子类可关闭「缺字段」警告（解析器条目按平台只带部分字段，属正常情况）
+    _warn_missing = True
 
     @classmethod
     def _schema(cls) -> dict[str, type]:
@@ -92,7 +121,7 @@ class ConfigNode:
         object.__setattr__(self, "_data", data)
         object.__setattr__(self, "_children", {})
         for key in self._fields():
-            if key not in data:
+            if key not in data and self._warn_missing:
                 logger.warning(f"[{self.__class__.__name__}] miss key: {key}")
 
     def __getattr__(self, key: str) -> Any:
@@ -163,6 +192,8 @@ class ConfigNodeContainer:
 
 
 class ParserItem(ConfigNode):
+    _warn_missing = False
+
     __template_key: str
     enable: bool
     use_proxy: bool
@@ -249,6 +280,8 @@ class SendConfig(ConfigNode):
     forward_threshold: int
     audio_to_file: bool
     show_download_fail_tip: bool
+    quality_prompt_timeout: int
+    card_text_limit: int
 
 
 class NetworkConfig(ConfigNode):
@@ -266,7 +299,6 @@ class PluginConfig(ConfigNode):
     network: NetworkConfig
 
     parsers_template: list[dict[str, Any]]
-    quality_prompt_timeout: int
 
     _plugin_name = "astrbot_plugin_parser"
 
@@ -283,7 +315,9 @@ class PluginConfig(ConfigNode):
         self.context = context
         self.admins_id = self.context.get_config().get("admins_id", [])
 
-        self.emoji_cdn = "https://cdn.jsdelivr.net/npm/emoji-datasource-facebook@14.0.0/img/facebook/64/"
+        # emojicdn 以「表情字符 + style 参数」取图；jsdelivr 那类仓库按码点命名，
+        # 用字符拼 URL 会 404，缺字形的表情就只能画成方框。
+        self.emoji_cdn = "https://emojicdn.elk.sh"
         self.emoji_style = "FACEBOOK"
 
         self.max_duration = self.rules.source_max_minute * 60
@@ -310,6 +344,11 @@ class PluginConfig(ConfigNode):
         if not self.parsers_template:
             self.parsers_template[:] = self.load_parser_template(
                 self.default_template_file
+            )
+            self.save_config()
+        elif dropped := drop_retired_platform_limits(self.parsers_template):
+            logger.info(
+                f"[parser] 已取消独立字数上限，改跟随全局: {', '.join(dropped)}"
             )
             self.save_config()
 
