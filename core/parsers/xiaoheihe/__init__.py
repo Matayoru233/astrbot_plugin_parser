@@ -138,7 +138,7 @@ class XiaoheiheParser(BaseParser):
         ]
         video_contents = [cont for cont in contents if isinstance(cont, VideoContent)]
         if primary_contents:
-            send_groups.append(SendGroup(contents=primary_contents))
+            send_groups.append(SendGroup(contents=primary_contents, render=True))
         for content in video_contents:
             send_groups.append(SendGroup(contents=[content]))
 
@@ -207,7 +207,7 @@ class XiaoheiheParser(BaseParser):
         ]
         video_contents = [cont for cont in contents if isinstance(cont, VideoContent)]
         if primary_contents:
-            send_groups.append(SendGroup(contents=primary_contents))
+            send_groups.append(SendGroup(contents=primary_contents, render=True))
         for content in video_contents:
             send_groups.append(SendGroup(contents=[content]))
 

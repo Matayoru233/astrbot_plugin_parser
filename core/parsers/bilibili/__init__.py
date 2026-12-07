@@ -344,7 +344,7 @@ class BilibiliParser(BaseParser):
         if repost or (text and contents):
             media = contents + (repost.contents if repost else [])
             if media:
-                send_groups.append(SendGroup(contents=media))
+                send_groups.append(SendGroup(contents=media, render=True))
 
         return self.result(
             url=f"https://t.bilibili.com/{dynamic_info.id_str}",
@@ -428,7 +428,6 @@ class BilibiliParser(BaseParser):
             contents=contents,
             text=current_text.strip(),
             # Keep text and images in their parsed order.
-            send_groups=([SendGroup(contents=contents)] if contents else []),
         )
 
     async def parse_live(self, room_id: int):

@@ -28,7 +28,7 @@
                 "description": "艾特触发",
                 "hint": "开启后，群聊中都只有@机器人的消息才会触发解析",
                 "type": "bool",
-                "default": true
+                "default": false
             },
             "enable_reply_parse": {
                 "description": "引用解析",
@@ -80,7 +80,7 @@
                 "description": "渲染信息卡",
                 "hint": "开启后，会在解析内容前渲染并发送信息卡",
                 "type": "bool",
-                "default": false
+                "default": true
             },
             "forward_threshold": {
                 "description": "转发阈值",

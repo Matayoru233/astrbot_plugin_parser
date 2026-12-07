@@ -34,6 +34,7 @@ from .models import (
     ImageContent,
     MediaSource,
     ParseResult,
+    SendGroup,
     TextContent,
     VideoContent,
 )
@@ -86,19 +87,22 @@ class MessageSender:
         self,
         result: ParseResult,
         contents,
+        *,
+        render_card: bool,
     ) -> list[BaseMessageComponent]:
         """Build chat segments in send order, skipping failed attachments.
 
         Args:
             result: Parsed content containing the media sources.
             contents: The parser's ordered content.
+            render_card: Whether to prepend the result preview card.
 
         Returns:
             The prepared chat segments, including optional failure notices.
         """
         segs: list[BaseMessageComponent] = []
 
-        if self.cfg.send.render_card:
+        if render_card:
             try:
                 if image_path := await self.renderer.render_card(result):
                     segs.append(self._image_from_path(image_path))
@@ -167,24 +171,22 @@ class MessageSender:
 
         return segs
 
-    def _merge_segments_if_needed(
+    def _merge_chains_if_needed(
         self,
         event: AstrMessageEvent,
-        segs: list[BaseMessageComponent],
-    ) -> list[BaseMessageComponent]:
-        if (
-            not isinstance(event, AiocqhttpMessageEvent)
-            or len(segs) <= self.cfg.send.forward_threshold
+        chains: list[list[BaseMessageComponent]],
+        forward: bool = False,
+    ) -> list[list[BaseMessageComponent]]:
+        if not isinstance(event, AiocqhttpMessageEvent) or not (
+            forward or len(chains) > self.cfg.send.forward_threshold
         ):
-            return segs
+            return chains
 
         nodes = Nodes([])
         self_id = event.get_self_id()
-
-        for seg in segs:
-            nodes.nodes.append(Node(uin=self_id, name="解析器", content=[seg]))
-
-        return [nodes]
+        for chain in chains:
+            nodes.nodes.append(Node(uin=self_id, name="解析器", content=chain))
+        return [[nodes]]
 
     @staticmethod
     def _build_text_fallback(result: ParseResult) -> list[BaseMessageComponent]:
@@ -220,19 +222,56 @@ class MessageSender:
         event: AstrMessageEvent,
         result: ParseResult,
     ) -> bool:
-        contents = list(self._iter_contents(result))
-        segs = await self._build_segments(result, contents)
-        if not segs:
-            segs = self._build_text_fallback(result)
-        if not segs:
-            logger.warning("发送结果为空，不执行发送")
+        groups = result.send_groups or [
+            SendGroup(contents=list(self._iter_contents(result)))
+        ]
+        delivery_chains: list[tuple[SendGroup, list[list[BaseMessageComponent]]]] = []
+        for index, group in enumerate(groups):
+            render_card = group.render or (index == 0 and self.cfg.send.render_card)
+            segs = await self._build_segments(
+                result, group.contents, render_card=render_card
+            )
+            chains: list[list[BaseMessageComponent]] = []
+            chain: list[BaseMessageComponent] = []
+            has_media = False
+            for seg in segs:
+                is_media = isinstance(seg, (Image, Video, Record, File))
+                if is_media and has_media:
+                    chains.append(chain)
+                    chain = []
+                    has_media = False
+                chain.append(seg)
+                has_media = has_media or is_media
+            if chain:
+                chains.append(chain)
+            if chains:
+                delivery_chains.append((group, chains))
+
+        if not delivery_chains:
+            if fallback := self._build_text_fallback(result):
+                delivery_chains.append((SendGroup(), [fallback]))
+        if not delivery_chains:
+            logger.warning("Parser result is empty. Skipping send.")
             return False
 
-        segs = self._merge_segments_if_needed(event, segs)
-        try:
-            await event.send(event.chain_result(segs))
-            return True
-        except Exception as e:
-            seg_meta = self._collect_seg_meta(segs)
-            logger.error(f"发送解析结果失败： error={e}, segments={seg_meta}")
-            return False
+        message_count = sum(len(chains) for _, chains in delivery_chains)
+        if (
+            isinstance(event, AiocqhttpMessageEvent)
+            and message_count > self.cfg.send.forward_threshold
+        ):
+            all_chains = [chain for _, chains in delivery_chains for chain in chains]
+            delivery_chains = [(SendGroup(forward=True), all_chains)]
+
+        all_sent = True
+        for group, chains in delivery_chains:
+            chains = self._merge_chains_if_needed(event, chains, group.forward)
+            for chain in chains:
+                try:
+                    await event.send(event.chain_result(chain))
+                except Exception as e:
+                    seg_meta = self._collect_seg_meta(chain)
+                    logger.error(
+                        f"Failed to send parser result: {e}, segments={seg_meta}"
+                    )
+                    all_sent = False
+        return all_sent
