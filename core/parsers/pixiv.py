@@ -533,7 +533,9 @@ class PixivParser(TranslateMixin, BaseParser):
                 if part
             )
 
-        limit = getattr(self.mycfg, "card_text_limit", 2000)
+        limit = self.cfg.send.card_text_limit
+        if limit is None:
+            limit = 2000
         url = f"{PIXIV_BASE}/novel/show.php?id={nid}"
         send_groups: list[SendGroup] = []
         overflow: list[str] = []

@@ -518,12 +518,6 @@
             "hint": "含外文时自动翻译成中文，并在卡片中附上原文；标签保留原文不翻译",
             "type": "bool",
             "default": true
-          },
-          "card_text_limit": {
-            "description": "卡片正文上限",
-            "hint": "小说简介超过该字数时截断卡片，剩余内容合并转发；设为 0 表示不限制",
-            "type": "int",
-            "default": 2000
           }
         }
       },
