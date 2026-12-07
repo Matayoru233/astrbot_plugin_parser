@@ -443,8 +443,9 @@ class PixivParser(BaseParser):
                         name=txt_path.name,
                         size=txt_path.stat().st_size,
                     )
-                ]
-            ),
+                ],
+                render=True,
+            )
         ]
 
         extra: dict[str, Any] = {}
@@ -484,8 +485,6 @@ class PixivParser(BaseParser):
             if ugoira_meta is None:
                 illust_type = 0  # 回退为普通插画处理
 
-        send_groups: list[SendGroup] = []
-
         content_contents: list[Content] = []
         if illust_type == 2 and ugoira_meta is not None:
             content_contents.append(
@@ -516,7 +515,7 @@ class PixivParser(BaseParser):
                 )
             if not content_contents:
                 raise ParseException("未找到插画图片")
-        send_groups.append(SendGroup(contents=content_contents))
+        send_groups = [SendGroup(contents=content_contents, render=True)]
 
         extra: dict[str, Any] = {}
         if page_count > 1:
@@ -574,9 +573,7 @@ class PixivParser(BaseParser):
                 text=text,
                 url=f"{PIXIV_BASE}/artworks/{pid}",
                 contents=cover_contents,
-                send_groups=[
-                    SendGroup(contents=cover_contents),
-                ],
+                send_groups=[SendGroup(contents=cover_contents, render=True)],
                 timestamp=PixivHelper.parse_timestamp(create_date),
                 extra=extra,
             )
@@ -599,7 +596,10 @@ class PixivParser(BaseParser):
         )
 
         send_groups: list[SendGroup] = [
-            SendGroup(contents=[FileContent(pdf_source, name=f"pixiv_{pid}.pdf")]),
+            SendGroup(
+                contents=[FileContent(pdf_source, name=f"pixiv_{pid}.pdf")],
+                render=True,
+            )
         ]
 
         extra: dict[str, Any] = {}

@@ -46,7 +46,7 @@ async def test_moment_extracts_text_and_uses_each_image_once(
     assert result.text == "Community post"
     assert result.author and result.author.name == "Alice"
     assert len(result.img_contents) == 1
-    assert result.send_groups[0].contents == result.img_contents
+    assert result.send_groups == []
     assert http.get.call_args.kwargs["params"] == {
         "momentId": urlsplit(MOMENT.url).path.rstrip("/").rsplit("/", 1)[-1]
     }
@@ -114,8 +114,8 @@ async def test_video_extracts_playlist_and_separates_preview_card(
     assert result.title == "Sample video"
     assert result.text == "Video description"
     assert result.author and result.author.name == "Alice"
-    (media_group,) = result.send_groups
-    assert media_group.contents == [video]
+    assert result.contents == [video]
+    assert result.send_groups == []
 
 
 @pytest.mark.asyncio

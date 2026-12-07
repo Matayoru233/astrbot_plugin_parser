@@ -85,9 +85,17 @@ class Author:
 
 @dataclass(repr=False, slots=True)
 class SendGroup:
-    """Ordered content group consumed as part of one outgoing message."""
+    """Ordered delivery batch with optional card and forward overrides.
+
+    Contents may expand into several message chains when sent.
+    """
 
     contents: list[Content] = field(default_factory=list)
+    """Content in this delivery batch, in send order."""
+    forward: bool = False
+    """Whether to force a forward message before the configured threshold."""
+    render: bool = False
+    """Whether to include the whole-result preview card in this batch."""
 
 
 @dataclass(repr=False, slots=True)
@@ -109,7 +117,7 @@ class ParseResult:
     contents: list[Content] = field(default_factory=list)
     """媒体内容"""
     send_groups: list[SendGroup] = field(default_factory=list)
-    """可选的发送分组；为空时沿用默认发送流程"""
+    """Optional authoritative send order; empty uses contents and repost."""
     extra: dict[str, Any] = field(default_factory=dict)
     """额外信息"""
     repost: "ParseResult | None" = None

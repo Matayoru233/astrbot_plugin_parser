@@ -9,7 +9,7 @@ from ..config import PluginConfig
 from ..constants import COMMON_HEADER
 from ..downloaders import AiohttpDownloader, YtDlpDownloader
 from ..exception import ParseException
-from ..models import Author, Content, ImageContent, SendGroup, VideoContent
+from ..models import Author, Content, ImageContent, VideoContent
 from ..utils.cookie import CookieJar
 from .base import BaseParser, Platform, handle
 
@@ -106,16 +106,12 @@ class AcfunParser(BaseParser):
             ImageContent(self.downloader.download_img(url))
             for url in dict.fromkeys(image_urls)
         ]
-        groups = []
-        if contents:
-            groups.append(SendGroup(contents))
         return self.result(
             url=f"https://m.acfun.cn/communityCircle/moment/{moment_id}",
             text=body,
             author=author,
             timestamp=self._parse_timestamp(str(moment.get("createTime") or "")),
             contents=contents,
-            send_groups=groups,
         )
 
     def _parse_timestamp(self, value: str) -> int | None:
@@ -189,9 +185,6 @@ class AcfunParser(BaseParser):
             author=author,
             timestamp=self._parse_timestamp(upload_time),
             contents=[video],
-            send_groups=[
-                SendGroup(contents=[video]),
-            ],
         )
 
     async def parse_video_info(

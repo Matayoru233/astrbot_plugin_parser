@@ -433,8 +433,8 @@ class ZhihuParser(BaseParser):
         groups = []
         if text_in_card:
             if primary:
-                groups.append(SendGroup(contents=primary))
+                groups.append(SendGroup(contents=primary, render=True))
         elif primary:
-            groups.append(SendGroup(contents=primary))
+            groups.append(SendGroup(contents=primary, render=True))
         groups.extend(SendGroup(contents=[video]) for video in videos)
         return contents, groups

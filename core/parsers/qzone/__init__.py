@@ -185,7 +185,7 @@ class QZoneParser(BaseParser):
             timestamp=post.timestamp,
             url=url,
             contents=contents,
-            send_groups=([SendGroup(contents=contents)] if contents else []),
+            send_groups=[SendGroup(contents=contents, render=True)] if contents else [],
             extra=extra,
         )
         if not self._send_blue_links or not post.link_urls:
