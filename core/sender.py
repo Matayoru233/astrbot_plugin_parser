@@ -1,6 +1,7 @@
 """Deliver parsed results to chat."""
 
 import asyncio
+import copy
 import re
 import shutil
 from contextlib import aclosing
@@ -98,8 +99,13 @@ class MessageSender:
         *,
         force_merge_override: bool | None = None,
         render_card_override: bool | None = None,
+        allow_card: bool = True,
     ) -> dict:
-        """只做策略决策，不做 IO。"""
+        """只做策略决策，不做 IO。
+
+        allow_card 由调用方按「第几组」决定：显式分组时只在首组出卡片，
+        后续组不再重复渲染。
+        """
         light, heavy = [], []
         iterable = contents if contents is not None else self._iter_contents(result)
         for cont in iterable:
@@ -111,16 +117,31 @@ class MessageSender:
                 case _:
                     light.append(cont)
 
-        has_explicit_groups = bool(result.send_groups)
+        has_text = bool(
+            (result.title or "").strip()
+            or (result.text or "").strip()
+            or any(
+                isinstance(cont, TextContent) and cont.text.strip() for cont in light
+            )
+        )
+        has_visual = any(
+            isinstance(cont, (ImageContent, GraphicsContent)) for cont in light
+        )
         is_single_heavy = len(heavy) == 1 and not light
-        # 统一开关 send.render_card 是总闸：关闭时一律不出卡片（上游式）；
-        # 打开时按 fork 逻辑——单重媒体且无显式分组才出卡片，显式分组由组标志决定。
+
+        # 统一开关 send.render_card 是总闸：
+        # - 关闭时一律不出卡片（上游式）
+        # - 打开时按 fork 行为——有正文或图片就出卡片，单条重媒体也保留
+        # 显式分组（send_groups）不再阻止首组出卡：v2 的分组用于分页与正文
+        # 分离，和 fork 的「卡片组」语义不同，卡片统一由首组负责。
         if not self.cfg.send.render_card:
             render_card = False
+        elif render_card_override is not None:
+            render_card = render_card_override and allow_card
+        elif not allow_card:
+            render_card = False
         else:
-            render_card = is_single_heavy and not has_explicit_groups
-            if render_card_override is not None:
-                render_card = render_card_override
+            render_card = has_text or has_visual or is_single_heavy
 
         media_count = len(light) + len(heavy)
         force_merge = (media_count + (1 if render_card else 0)) >= self.cfg.send.forward_threshold
@@ -135,6 +156,39 @@ class MessageSender:
             "force_merge": force_merge,
         }
 
+    _PLATFORM_NOUN = {
+        "douyin": "作品",
+        "kuaishou": "作品",
+        "xiaohongshu": "笔记",
+        "weibo": "微博",
+        "qzone": "说说",
+        "xiaoheihe": "帖子",
+        "acfun": "动态",
+        "tiktok": "视频",
+        "shipinhao": "视频",
+        "ncm": "笔记",
+        "x": "推文",
+        "bilibili": "动态",
+    }
+    """无正文时占位说明里的称呼，按平台习惯取名。"""
+
+    @classmethod
+    def _media_placeholder(cls, result: ParseResult, plan: dict) -> str:
+        """正文为空但有媒体时补一句说明，避免卡片只剩作者与时间。"""
+        contents = list(plan["light"]) + list(plan["heavy"])
+        images = sum(
+            isinstance(cont, (ImageContent, GraphicsContent)) for cont in contents
+        )
+        videos = sum(isinstance(cont, VideoContent) for cont in contents)
+        noun = cls._PLATFORM_NOUN.get(result.platform.name, "内容")
+        if images and videos:
+            return f"（本条{noun}没有文字，共 {images} 张图片、{videos} 个视频）"
+        if images:
+            return f"（本条{noun}没有文字，共 {images} 张图片）"
+        if videos:
+            return f"（本条{noun}没有文字，仅含视频）"
+        return ""
+
     async def _send_preview_card(
         self,
         event: AstrMessageEvent,
@@ -143,6 +197,22 @@ class MessageSender:
     ) -> bool:
         if not plan["preview_card"]:
             return False
+        if not (result.title or "").strip() and not (result.text or "").strip():
+            # 有些平台把正文放进 TextContent（长文分片、正文主体），
+            # 卡片用的副本要回填，否则卡片只剩作者和时间。
+            card_text = "\n".join(
+                cont.text
+                for cont in plan["light"]
+                if isinstance(cont, TextContent) and cont.text.strip()
+            ).strip()
+            placeholder = card_text or self._media_placeholder(result, plan)
+            if placeholder:
+                # 只改卡片用的副本，正文发送流程仍按原结果走
+                result = copy.copy(result)
+                if card_text:
+                    result.text = card_text
+                else:
+                    result.title = placeholder
         image_path = await self.renderer.render_card(result)
         if not image_path:
             logger.warning("预览卡片渲染失败，跳过发送")
@@ -307,12 +377,15 @@ class MessageSender:
         event: AstrMessageEvent,
         result: ParseResult,
         group: SendGroup,
+        *,
+        allow_card: bool = True,
     ) -> bool:
         plan = self._build_send_plan(
             result,
             group.contents,
             force_merge_override=group.force_merge,
             render_card_override=group.render_card,
+            allow_card=allow_card,
         )
         card_sent = await self._send_preview_card(event, result, plan)
         segs = await self._build_segments(result, plan)
@@ -347,8 +420,14 @@ class MessageSender:
     ) -> bool:
         groups = self._resolve_groups(result)
         sent = False
-        for group in groups:
-            sent = await self._send_group(event, result, group) or sent
+        for index, group in enumerate(groups):
+            # 卡片只在首组渲染，后续组（分页、蓝链等）不再重复出卡
+            sent = (
+                await self._send_group(
+                    event, result, group, allow_card=index == 0
+                )
+                or sent
+            )
 
         if not sent:
             segs = self._build_text_fallback(result)
