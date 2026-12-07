@@ -26,6 +26,7 @@ from ..models import (
     SendGroup,
 )
 from ..utils.cookie import CookieJar
+from ..utils.translate import TranslateMixin
 from .base import BaseParser, handle
 
 PIXIV_BASE = "https://www.pixiv.net"
@@ -259,7 +260,7 @@ class PixivHelper:
         )
 
 
-class PixivParser(BaseParser):
+class PixivParser(TranslateMixin, BaseParser):
     """Pixiv 解析器"""
 
     platform: ClassVar[Platform] = Platform(name="pixiv", display_name="Pixiv")
@@ -318,6 +319,37 @@ class PixivParser(BaseParser):
         except (TypeError, ValueError):
             return "ignore"
         return None if restriction_level == 0 else "ignore"
+
+    async def _build_card_text(self, body: dict[str, Any], title: str) -> str:
+        """组装卡片正文：简介按推特的方式翻译，标签保留原文。
+
+        标签不参与翻译：模型容易把 ``#原神(ゲンシン)`` 一起译掉，
+        失去原文检索意义；渲染器会把 ``#标签`` 单独标蓝。
+
+        Returns:
+            卡片正文；无简介无标签时返回空串。
+        """
+        description = PixivHelper.clean_html(body.get("description", ""))
+        tags_text = PixivHelper.format_tags(body.get("tags", {}))
+
+        translated = None
+        if description or title:
+            source = "\n".join(part for part in (title, description) if part)
+            translated = await self._translate(source)
+
+        parts: list[str] = []
+        if translated:
+            body_text, _lang, label = translated
+            parts.append(f"【{label}】\n{body_text}")
+        elif description:
+            parts.append(f"简介: {description}")
+        if tags_text:
+            parts.append(f"标签: {tags_text}")
+
+        text = "\n\n".join(parts)
+        if translated and description:
+            text += f"\n\n────────────────────\n\n【原文】\n{description}"
+        return text
 
     async def _get_author(self, uid: str) -> Author:
         """获取作者信息"""
@@ -419,7 +451,7 @@ class PixivParser(BaseParser):
         author = await self._get_author(user_id)
 
         title = body.get("title") or ""
-        text = PixivHelper.build_text(body)
+        text = await self._build_card_text(body, title)
         character_count = int(body.get("characterCount", 0))
 
         # 封面
@@ -469,7 +501,7 @@ class PixivParser(BaseParser):
         author = await self._get_author(user_id)
 
         title = body.get("title") or ""
-        text = PixivHelper.build_text(body)
+        text = await self._build_card_text(body, title)
         page_count = int(body.get("pageCount", 1))
         illust_type = int(body.get("illustType", 0))
         cover_url = body.get("urls", {}).get("regular", "")
@@ -548,7 +580,7 @@ class PixivParser(BaseParser):
         author = await self._get_author(user_id)
 
         title = body.get("title") or ""
-        text = PixivHelper.build_text(body)
+        text = await self._build_card_text(body, title)
         page_count = int(body.get("pageCount", 1))
         cover_url = body.get("urls", {}).get("regular", "")
         create_date = body.get("createDate", "")
