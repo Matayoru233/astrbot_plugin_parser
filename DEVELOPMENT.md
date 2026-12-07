@@ -17,7 +17,11 @@ astrbot_plugin_parser/
 │   ├── web_controller.py           # WebUI API 和解析任务
 │   ├── sender.py                   # 将解析结果转换为聊天消息
 │   ├── renderer.py                 # 预览卡片渲染
-│   ├── models/                     # 解析结果、内容和媒体来源模型
+│   ├── models/                     # 共享的数据模型
+│   │   ├── __init__.py             # 导出公共模型
+│   │   ├── content.py              # 内容组件和媒体来源
+│   │   ├── result.py               # 解析结果、平台、作者和发送分组
+│   │   └── search.py               # 可选平台搜索结果
 │   ├── parsers/
 │   │   ├── __init__.py             # 导入并导出所有平台解析器
 │   │   ├── base.py                 # BaseParser、链接匹配和公共解析能力
@@ -46,6 +50,14 @@ astrbot_plugin_parser/
 新增平台时，解析实现从 `core/parsers/` 开始。导入新解析器后，`ParserService` 会发现其 `BaseParser` 子类，并按配置实例化已启用的平台。平台的配置定义分别位于 `_conf_schema.json` 和 `default_template.json`，配置读取类型位于 `core/config.py`。解析结果与消息发送格式优先复用 `core/models/` 中的模型，媒体下载优先复用 `core/downloaders/`。
 
 如果新增或修改 WebUI 能力，入口分别在 `core/web_controller.py`、`views/parser/` 和 `main.py`。回归测试放在 `tests/parsers/`，链接输入样本统一维护在 `tests/parsers/cases.toml`。
+
+## 可选搜索能力
+
+搜索由各平台解析器选择性实现。`BaseParser.search()` 默认表示不支持搜索，覆盖该方法的平台会自动出现在 `ParserService.searchable_platforms()` 中。搜索结果使用 `SearchResult`，至少提供平台名、条目 ID、标题和可由该平台现有规则解析的 URL；作者、时长、播放量、封面和副标题按平台数据填写。搜索结果选中后，命令和 WebUI 都通过 URL 进入现有解析流程。 [搜索基类](core/parsers/base.py) · [搜索结果模型](core/models/search.py) · [搜索服务](core/service.py)
+
+在解析器中实现 `async def search(self, keyword, *, page=1, count=10)`，将平台响应转换为 `list[SearchResult]`。页码从 1 开始，`count` 表示最多返回数量。若需要展示封面，可覆盖 `search_thumbnail(result)` 并返回由解析器下载器构造的 `ImageContent`，使封面请求沿用平台请求头并按需下载。当前 B 站和抖音是搜索实现示例，平台接口细节分别位于 [B 站搜索](core/parsers/bilibili/api.py) 和 [抖音搜索](core/parsers/douyin/search.py)。
+
+搜索无需新增平台级全局开关。仅启用并实现搜索接口的平台会被列出；平台专属的 Cookie 或结果数量设置按需放入对应解析器配置。新增搜索逻辑时，在 `tests/parsers/` 添加离线响应归一化、解析器委托和失败响应用例，并更新 README 与变更日志。
 
 ## 新增平台
 
@@ -80,7 +92,7 @@ astrbot_plugin_parser/
 
 ### 5. 添加测试并更新说明
 
-在 `tests/parsers/test_<平台名>.py` 添加离线用例。面向用户发布新平台支持时，更新 README 的适配矩阵和 `CHANGELOG.md`。
+在 `tests/parsers/test_<平台名>.py` 添加离线用例。面向用户发布新平台支持时，更新 README 的适配矩阵和 `CHANGELOG.md`。如平台同时支持搜索，也应更新搜索能力说明和对应测试。
 
 参考 [测试目录](tests/parsers)、[适配矩阵](README.md) 和 [更新日志](CHANGELOG.md)。
 
