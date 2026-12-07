@@ -16,6 +16,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from data.plugins.astrbot_plugin_parser.core import sender as sender_module
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.models import (
+    GraphicsContent,
     ImageContent,
     MediaSource,
     ParseResult,
@@ -345,21 +346,241 @@ def test_merge_requires_force_merge_and_aiocqhttp(make_parser_config, monkeypatc
     assert non_aio == segments
 
 
-def test_force_merge_plan_triggers_at_threshold(make_parser_config, tmp_path):
+def test_force_merge_plan_triggers_above_threshold(make_parser_config, tmp_path):
     config = make_parser_config("bilibili")
     config.send.forward_threshold = 3
     config.send.render_card = False
     sender = sender_module.MessageSender(config, ParserService(config))
     contents = [
+        ImageContent(MediaSource.from_path(tmp_path / f"{i}.jpg")) for i in range(4)
+    ]
+
+    above = sender._build_send_plan(
+        ParseResult(Platform("test", "Test"), contents=contents)
+    )
+    at_threshold = sender._build_send_plan(
+        ParseResult(Platform("test", "Test"), contents=contents[:3])
+    )
+
+    assert above["force_merge"] is True
+    assert at_threshold["force_merge"] is False
+
+
+def test_card_plus_two_images_is_not_merged(make_parser_config, tmp_path):
+    """卡片算一条消息：1 张卡 + 2 张图 = 3 条，阈值 3 时不应合并。"""
+    config = make_parser_config("weibo")
+    config.send.forward_threshold = 3
+    config.send.render_card = True
+    sender = sender_module.MessageSender(config, ParserService(config))
+    contents = [
+        ImageContent(MediaSource.from_path(tmp_path / f"{i}.jpg")) for i in range(2)
+    ]
+
+    plan = sender._build_send_plan(
+        ParseResult(Platform("test", "Test"), contents=contents)
+    )
+
+    assert plan["render_card"] is True
+    assert plan["force_merge"] is False
+
+
+def test_card_stays_outside_merged_forward(make_parser_config, tmp_path):
+    """媒体超阈值时只合并媒体，卡片仍单独发送。"""
+    config = make_parser_config("weibo")
+    config.send.forward_threshold = 2
+    config.send.render_card = True
+    sender = sender_module.MessageSender(config, ParserService(config))
+    contents = [
         ImageContent(MediaSource.from_path(tmp_path / f"{i}.jpg")) for i in range(3)
     ]
 
-    at_threshold = sender._build_send_plan(
+    plan = sender._build_send_plan(
         ParseResult(Platform("test", "Test"), contents=contents)
     )
-    below = sender._build_send_plan(
-        ParseResult(Platform("test", "Test"), contents=contents[:2])
+
+    assert plan["force_merge"] is True
+    assert plan["preview_card"] is True
+
+@pytest.mark.asyncio
+async def test_graphics_text_is_not_repeated_after_card(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """微博文章把正文挂在每张图上，卡片已完整渲染，卡外不应再发一遍文字。"""
+    config = make_parser_config("weibo")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+
+    card_path = tmp_path / "card.jpg"
+    card_path.write_bytes(b"card")
+    monkeypatch.setattr(
+        sender.renderer, "render_card", AsyncMock(return_value=card_path)
+    )
+    monkeypatch.setattr(
+        sender, "_image_from_path", lambda path: Image.fromFileSystem(str(path))
+    )
+    images = []
+    for index in range(2):
+        path = tmp_path / f"p{index}.jpg"
+        path.write_bytes(b"img")
+        images.append(
+            GraphicsContent(
+                MediaSource.from_path(path),
+                text=f"第{index}段正文",
+                alt=f"图注{index}",
+            )
+        )
+
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    result = ParseResult(Platform("weibo", "微博"), contents=images)
+
+    assert await sender.send_parse_result(event, result)
+
+    assert event.send.await_count == 2
+    card_segments = event.send.call_args_list[0].args[0]
+    media_segments = event.send.call_args_list[1].args[0]
+    assert [type(item) for item in card_segments] == [Image]
+    # 只剩图片，没有重复的 Plain 文本
+    assert [type(item) for item in media_segments] == [Image, Image]
+
+
+@pytest.mark.asyncio
+async def test_graphics_text_kept_when_card_fails(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """卡片没发出去时，配文必须照常发送，不能丢内容。"""
+    config = make_parser_config("weibo")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    monkeypatch.setattr(sender.renderer, "render_card", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        sender, "_image_from_path", lambda path: Image.fromFileSystem(str(path))
+    )
+    path = tmp_path / "only.jpg"
+    path.write_bytes(b"img")
+    result = ParseResult(
+        Platform("weibo", "微博"),
+        contents=[GraphicsContent(MediaSource.from_path(path), text="唯一一段正文")],
     )
 
-    assert at_threshold["force_merge"] is True
-    assert below["force_merge"] is False
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+
+    assert await sender.send_parse_result(event, result)
+
+    segments = event.send.call_args.args[0]
+    assert [type(item) for item in segments] == [Image, Plain]
+    assert segments[1].text == "唯一一段正文"
+
+
+@pytest.mark.asyncio
+async def test_text_content_matching_card_body_is_not_repeated(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """allcpp 把同一段正文既写进 text 又塞进 contents，卡外不应再发一遍。"""
+    config = make_parser_config("allcpp")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+
+    card_path = tmp_path / "card.jpg"
+    card_path.write_bytes(b"card")
+    monkeypatch.setattr(
+        sender.renderer, "render_card", AsyncMock(return_value=card_path)
+    )
+    monkeypatch.setattr(
+        sender, "_image_from_path", lambda path: Image.fromFileSystem(str(path))
+    )
+
+    body = "标题\n作者：某人\n详情正文"
+    result = ParseResult(
+        Platform("allcpp", "CPP"),
+        title="标题",
+        text=body,
+        contents=[TextContent(body)],
+    )
+
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+
+    assert await sender.send_parse_result(event, result)
+
+    # 只有卡片一条：正文与卡片完全一致，媒体也没有
+    assert event.send.await_count == 1
+    assert [type(item) for item in event.send.call_args.args[0]] == [Image]
+
+
+@pytest.mark.asyncio
+async def test_forward_chunk_identical_to_card_preview_is_kept(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """卡片截断后转发的第一段，内容等于卡片预览，必须照常发出。"""
+    config = make_parser_config("zhihu")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+
+    card_path = tmp_path / "card.jpg"
+    card_path.write_bytes(b"card")
+    monkeypatch.setattr(
+        sender.renderer, "render_card", AsyncMock(return_value=card_path)
+    )
+    monkeypatch.setattr(
+        sender, "_image_from_path", lambda path: Image.fromFileSystem(str(path))
+    )
+
+    preview = "这是卡片上显示的预览正文"
+    rest = "这是合并转发里的后续正文"
+    result = ParseResult(
+        Platform("zhihu", "知乎"),
+        text=preview,
+        contents=[TextContent(preview), TextContent(rest)],
+        send_groups=[
+            SendGroup(contents=[TextContent(preview), TextContent(rest)], force_merge=True)
+        ],
+        # 知乎在卡片放不下时会把 card_truncated 置位，卡片只是预览
+        card_truncated=True,
+    )
+
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+
+    assert await sender.send_parse_result(event, result)
+
+    body_segments = event.send.call_args.args[0]
+    texts = [item.text for item in body_segments if isinstance(item, Plain)]
+    assert texts == [preview, rest]
+
+
+@pytest.mark.asyncio
+async def test_bilibili_favlist_descriptions_are_not_repeated(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """B 站收藏夹把每个视频简介挂在封面上，卡片已渲染就不该卡外再发。"""
+    config = make_parser_config("bilibili")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+
+    card_path = tmp_path / "card.jpg"
+    card_path.write_bytes(b"card")
+    monkeypatch.setattr(
+        sender.renderer, "render_card", AsyncMock(return_value=card_path)
+    )
+    monkeypatch.setattr(
+        sender, "_image_from_path", lambda path: Image.fromFileSystem(str(path))
+    )
+
+    contents = []
+    for index in range(2):
+        path = tmp_path / f"fav{index}.jpg"
+        path.write_bytes(b"img")
+        contents.append(
+            GraphicsContent(MediaSource.from_path(path), text=f"第{index}个视频简介")
+        )
+    result = ParseResult(Platform("bilibili", "B站"), title="我的收藏夹", contents=contents)
+
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+
+    assert await sender.send_parse_result(event, result)
+
+    media_segments = event.send.call_args.args[0]
+    assert [type(item) for item in media_segments] == [Image, Image]

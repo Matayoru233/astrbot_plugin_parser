@@ -7,6 +7,7 @@ import shutil
 from contextlib import aclosing
 from itertools import chain
 from pathlib import Path
+from typing import NamedTuple
 
 from astrbot.api import logger
 from astrbot.core.message.components import (
@@ -45,6 +46,21 @@ from .models import (
 )
 from .service import ParserService
 from .utils.transcode import transcode_video_audio_to_lc
+
+
+class CardReport(NamedTuple):
+    """预览卡片的发送结果，以及卡面究竟呈现了哪些内容。
+
+    - ``sent``：卡片是否成功发出
+    - ``texts``：卡上出现过的正文片段（整段比对用）
+    - ``graphics``：配文是否随图逐张渲染到了卡上
+    - ``complete``：卡上是否已含完整正文（未被截断）
+    """
+
+    sent: bool
+    texts: tuple[str, ...]
+    graphics: bool
+    complete: bool
 
 
 class MessageSender:
@@ -144,7 +160,9 @@ class MessageSender:
             render_card = has_text or has_visual or is_single_heavy
 
         media_count = len(light) + len(heavy)
-        force_merge = (media_count + (1 if render_card else 0)) >= self.cfg.send.forward_threshold
+        # 与配置说明一致：总消息数「超过」阈值才合并转发，等于阈值时正常发送。
+        # 卡片本身也算一条消息，所以「卡片 + 2 图」= 3 条，阈值 3 时不合并。
+        force_merge = (media_count + (1 if render_card else 0)) > self.cfg.send.forward_threshold
         if force_merge_override is not None:
             force_merge = force_merge_override
 
@@ -152,7 +170,8 @@ class MessageSender:
             "light": light,
             "heavy": heavy,
             "render_card": render_card,
-            "preview_card": render_card and not force_merge,
+            # 卡片始终单独发送，不塞进合并转发；合并只针对媒体
+            "preview_card": render_card,
             "force_merge": force_merge,
         }
 
@@ -194,9 +213,17 @@ class MessageSender:
         event: AstrMessageEvent,
         result: ParseResult,
         plan: dict,
-    ) -> bool:
+    ) -> CardReport:
+        """发送预览卡片，并回报卡片究竟吃掉了哪些正文。
+
+        返回值告诉调用方两件事：卡片是否发出、卡上出现了哪些文字，
+        调用方据此跳过重复内容，避免「卡片已显示全文、卡外再发一遍」。
+        """
         if not plan["preview_card"]:
-            return False
+            return CardReport(False, (), False, False)
+        # 以解析器原本给出的标题/正文为准。回填的占位文字不算「卡上已有」，
+        # 否则正文只存在于 TextContent 的平台会少发一条消息。
+        rendered = self._rendered_parts(result)
         if not (result.title or "").strip() and not (result.text or "").strip():
             # 有些平台把正文放进 TextContent（长文分片、正文主体），
             # 卡片用的副本要回填，否则卡片只剩作者和时间。
@@ -216,28 +243,64 @@ class MessageSender:
         image_path = await self.renderer.render_card(result)
         if not image_path:
             logger.warning("预览卡片渲染失败，跳过发送")
-            return False
+            return CardReport(False, (), False, False)
+        graphics = self._card_renders_graphics(result)
+        # 卡片被截断时只是预览，后面转发的正文（哪怕开头与预览相同）必须照发
+        complete = not result.card_truncated
         try:
             await event.send(event.chain_result([self._image_from_path(image_path)]))
-            return True
+            return CardReport(True, rendered, graphics, complete)
         except Exception as exc:
             logger.error(f"预览卡片发送失败: {type(exc).__name__}: {exc!r}")
+            return CardReport(False, (), False, False)
+
+    @staticmethod
+    def _rendered_parts(result: ParseResult) -> tuple[str, ...]:
+        """卡片上出现过的正文片段：标题与正文各算一段。"""
+        parts = []
+        for value in (result.title, result.text):
+            text = (value or "").strip()
+            if text:
+                parts.append(text)
+        return tuple(parts)
+
+    @staticmethod
+    def _card_renders_graphics(result: ParseResult) -> bool:
+        """卡片是否逐张渲染了 GraphicsContent 的配文。
+
+        渲染器只有在没有任何 ImageContent、也没有视频封面时才会走图文分支，
+        其余情况配文不会出现在卡上，发送时就得照常补发。
+        """
+        if result.img_contents:
             return False
+        return not any(
+            isinstance(cont, VideoContent) and cont.cover is not None
+            for cont in result.contents
+        )
+
+    @staticmethod
+    def _shown_in_card(rendered: tuple[str, ...], text: str) -> bool:
+        """这段文字是否已随卡片完整出现过。
+
+        allcpp 这类平台把同一段正文既写进 ``result.text`` 又塞进 ``contents``，
+        卡片渲染了前者，发送时后者会再发一遍。这里用「整段完全相同」判断，
+        而不是子串包含——知乎、小黑盒在卡片截断后转发的第一段正文，内容正是
+        卡片预览的开头，用子串判断会把真正的转发正文误删。
+        """
+        stripped = text.strip()
+        return bool(stripped) and stripped in rendered
 
     async def _build_segments(
         self,
         result: ParseResult,
         plan: dict,
+        *,
+        card: CardReport | None = None,
     ) -> list[BaseMessageComponent]:
         segs: list[BaseMessageComponent] = []
-
-        # 合并转发时卡片内联为一个消息段
-        if plan["render_card"] and plan["force_merge"]:
-            try:
-                if image_path := await self.renderer.render_card(result):
-                    segs.append(self._image_from_path(image_path))
-            except Exception:
-                logger.exception("Failed to prepare parser preview card")
+        in_card = bool(card and card.sent)
+        rendered = card.texts if card and card.complete else ()
+        graphics_in_card = bool(card and card.sent and card.complete and card.graphics)
 
         media = [
             cont
@@ -260,7 +323,9 @@ class MessageSender:
         # 轻媒体
         for cont in plan["light"]:
             if isinstance(cont, TextContent):
-                if cont.text:
+                if cont.text and not (
+                    in_card and self._shown_in_card(rendered, cont.text)
+                ):
                     segs.append(Plain(cont.text))
                 continue
             path, error = outcome(cont)
@@ -280,9 +345,11 @@ class MessageSender:
             elif isinstance(cont, GraphicsContent):
                 try:
                     segs.append(self._image_from_path(path))
-                    if cont.text:
+                    # 配文与图注确实出现在卡上时不再重复输出，否则「带全文的卡片」
+                    # 后面会跟一遍同样的文字。
+                    if cont.text and not (in_card and graphics_in_card):
                         segs.append(Plain(cont.text))
-                    if cont.alt:
+                    if cont.alt and not (in_card and graphics_in_card):
                         segs.append(Plain(cont.alt))
                 except Exception:
                     logger.exception("Failed to prepare graphics segment for %s", path)
@@ -389,12 +456,12 @@ class MessageSender:
             render_card_override=group.render_card,
             allow_card=allow_card,
         )
-        card_result = group.card or result
-        card_sent = await self._send_preview_card(event, card_result, plan)
-        segs = await self._build_segments(result, plan)
+        card = await self._send_preview_card(event, card_result, plan)
+        # 卡片成功发出后，卡内已渲染过的正文不再重复发送
+        segs = await self._build_segments(result, plan, card=card)
         segs = self._merge_segments_if_needed(event, segs, plan["force_merge"])
         if not segs:
-            return card_sent
+            return card.sent
         try:
             await event.send(event.chain_result(segs))
             return True
