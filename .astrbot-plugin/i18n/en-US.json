@@ -7,7 +7,7 @@
       "title": "Link Parser",
       "description": "Parse shared links, preview and download media",
       "platforms": "Platforms",
-      "sourceLabel": "Link or share text",
+      "sourceLabel": "Link, share text, or search keyword",
       "placeholder": "Paste a link, share text, or a content ID",
       "testLinks": "Test links",
       "outputMode": "Output mode",
@@ -60,7 +60,18 @@
         "timeout": "Sign-in timed out.",
         "failed": "Sign-in failed.",
         "busy": "Sign-in is already in progress."
-      }
+      },
+      "parseAction": "Parse",
+      "searchAction": "Search",
+      "homeAction": "Back to home / search results",
+      "enterParseHint": "Press Enter to parse the link or share text",
+      "enterSearchHint": "Press Enter to search",
+      "searchPlaceholder": "Enter a search query",
+      "searching": "Searching…",
+      "noSearchResults": "No results found",
+      "searchFailed": "Search failed. Try again shortly.",
+      "inputHint": "Paste a link to parse or a keyword to search",
+      "noAutomaticAction": "Enter a link to parse, or choose a searchable platform for keywords"
     }
   }
 }

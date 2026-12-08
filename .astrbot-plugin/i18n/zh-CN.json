@@ -7,7 +7,7 @@
       "title": "万能解析器",
       "description": "解析分享链接、预览并下载媒体",
       "platforms": "解析平台",
-      "sourceLabel": "链接或分享文案",
+      "sourceLabel": "链接、分享文案或搜索关键词",
       "placeholder": "粘贴链接、分享文案或作品编号",
       "testLinks": "测试链接",
       "outputMode": "输出模式",
@@ -60,7 +60,18 @@
         "timeout": "登录超时",
         "failed": "登录失败",
         "busy": "此平台已有登录流程"
-      }
+      },
+      "parseAction": "解析",
+      "searchAction": "搜索",
+      "homeAction": "返回首页 / 候选列表",
+      "enterParseHint": "按 Enter 解析链接或分享文案",
+      "enterSearchHint": "按 Enter 搜索",
+      "searchPlaceholder": "输入关键词搜索",
+      "searching": "正在搜索…",
+      "noSearchResults": "没有找到相关内容",
+      "searchFailed": "搜索失败，请稍后重试",
+      "inputHint": "粘贴链接或分享文案可解析，输入关键词可搜索",
+      "noAutomaticAction": "输入链接后可解析，或选择支持搜索的平台搜索关键词"
     }
   }
 }
