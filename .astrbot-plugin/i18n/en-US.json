@@ -71,7 +71,9 @@
       "noSearchResults": "No results found",
       "searchFailed": "Search failed. Try again shortly.",
       "inputHint": "Paste a link to parse or a keyword to search",
-      "noAutomaticAction": "Enter a link to parse, or choose a searchable platform for keywords"
+      "noAutomaticAction": "Enter a link to parse, or choose a searchable platform for keywords",
+      "chooseQuality": "Choose quality",
+      "startParse": "Start parsing"
     }
   }
 }

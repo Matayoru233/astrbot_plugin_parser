@@ -426,3 +426,38 @@ dialog::backdrop { background: rgb(0 0 0 / .55); }
   border-top: 1px solid var(--border);
   background: var(--surface);
 }
+
+/* 音乐解析的音质选择：先探测歌名与可选档位，再让用户决定下载哪一档 */
+.quality-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+.quality-label {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.quality-select {
+  min-width: 150px;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 14px;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.quality-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
