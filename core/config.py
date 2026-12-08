@@ -113,7 +113,6 @@ class ParserItem(ConfigNode):
     enable: bool
     use_proxy: bool
     cookies: str | None
-    search_count: int | None
     show_body_text: bool | None
     use_original_image: bool | None
     mixed_layout: bool | None

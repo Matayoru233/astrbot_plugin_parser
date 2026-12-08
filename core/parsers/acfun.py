@@ -50,8 +50,6 @@ class AcfunParser(BaseParser):
         Raises:
             ParseException: The search API returned an unsuccessful response.
         """
-        search_count = getattr(self.mycfg, "search_count", None) or 18
-
         async with self.session.get(
             "https://www.acfun.cn/rest/pc-direct/search/video",
             params={"keyword": keyword, "pCursor": max(1, page)},
@@ -105,7 +103,7 @@ class AcfunParser(BaseParser):
                     play_count=play_count,
                 )
             )
-            if len(results) >= search_count:
+            if len(results) >= count:
                 break
         return results
 
