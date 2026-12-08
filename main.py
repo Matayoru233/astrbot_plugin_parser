@@ -22,8 +22,8 @@ from .core.public_api import ParserApi
 from .core.search_renderer import SearchCandidateRenderer
 from .core.sender import MessageSender
 from .core.service import ParserService
-from .core.tools.search_selection import SearchSelectionFilter
 from .core.utils.arbiter import ArbiterContext, EmojiLikeArbiter
+from .core.utils.selection import SearchSelectionFilter
 from .core.utils.share import extract_json_url
 from .core.web_controller import WebController
 

@@ -7,7 +7,7 @@ import pytest
 
 from astrbot.core.utils.session_waiter import SessionController
 from data.plugins.astrbot_plugin_parser import main as parser_main
-from data.plugins.astrbot_plugin_parser.core.tools.search_selection import (
+from data.plugins.astrbot_plugin_parser.core.utils.selection import (
     SearchSelectionFilter,
 )
 
