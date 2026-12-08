@@ -26,7 +26,7 @@ MOMENT = CASES["acfun"]["moment"]
 async def test_search_maps_video_results_and_uses_acfun_pagination(
     make_parser, http, response
 ):
-    parser = make_parser(AcfunParser, search_count=1)
+    parser = make_parser(AcfunParser)
     http.get.side_effect = None
     http.get.return_value = response(
         {
@@ -54,7 +54,7 @@ async def test_search_maps_video_results_and_uses_acfun_pagination(
         }
     )
 
-    (item,) = await parser.search("python", page=2, count=10)
+    (item,) = await parser.search("python", page=2, count=1)
 
     assert parser.supports_search
     assert item.platform == "acfun"

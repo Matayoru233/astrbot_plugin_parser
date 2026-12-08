@@ -4,7 +4,6 @@
     "enable": true,
     "use_proxy": false,
     "cookies": "",
-    "search_count": 18,
     "video_codec_list": [
       "AVC",
       "AV1",

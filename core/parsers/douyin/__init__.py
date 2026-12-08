@@ -75,10 +75,7 @@ class DouyinParser(BaseParser):
         Returns:
             Search results that can be parsed by their video URLs.
         """
-        search_count = self.mycfg.search_count or 18
-        return await self.search_client.search_videos(
-            keyword, page=page, count=search_count
-        )
+        return await self.search_client.search_videos(keyword, page=page, count=count)
 
     def search_thumbnail(self, result: SearchResult) -> ImageContent | None:
         if not result.thumbnail:
