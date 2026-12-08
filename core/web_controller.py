@@ -219,6 +219,11 @@ class WebController:
             return error_response("unsupported", status_code=400)
         mode = payload.get("mode")
         render_card = mode == "card"
+        quality = payload.get("quality")
+        if quality is not None and (
+            not isinstance(quality, str) or not quality.strip() or len(quality) > 16
+        ):
+            return error_response("invalidInput", status_code=400)
 
         now = monotonic()
         self.jobs = {
@@ -236,7 +241,13 @@ class WebController:
         job = ParseJob(owner=request.username)
         self.jobs[key] = job
         job.task = asyncio.create_task(
-            self._parse_job(job, text.strip(), platform, render_card=render_card)
+            self._parse_job(
+                job,
+                text.strip(),
+                platform,
+                render_card=render_card,
+                quality=quality.strip() if isinstance(quality, str) else None,
+            )
         )
         return json_response({"id": key})
 
@@ -306,6 +317,7 @@ class WebController:
         platform: str | None = None,
         *,
         render_card: bool = False,
+        quality: str | None = None,
     ) -> None:
         media_by_source: dict[MediaSource, list[WebMedia]] = {}
 
@@ -364,12 +376,27 @@ class WebController:
                 "force_merge": any(
                     group.forward for group in result.send_groups
                 ),
+                # 待选音质：仅在「先探测再选」的第一趟出现，前端据此渲染选择框
+                "quality": (
+                    {
+                        "options": result.extra.get("quality_options") or [],
+                        "default": result.extra.get("quality_default"),
+                        "selected": quality,
+                    }
+                    if result.extra.get("quality_options")
+                    else None
+                ),
                 "repost": serialize(result.repost) if result.repost else None,
             }
 
         try:
             async with asyncio.timeout(180):
-                result = await self.service.parse_url(text, platform_name=platform)
+                result = await self.service.parse_url(
+                    text,
+                    platform_name=platform,
+                    quality=quality,
+                    defer_quality=quality is None,
+                )
                 if render_card:
                     await self._attach_card(job, result)
                 job.result = serialize(result)

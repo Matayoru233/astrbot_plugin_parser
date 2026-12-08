@@ -186,13 +186,22 @@ class ParserService:
                 await asyncio.sleep(1)
 
     async def parse_url(
-        self, url: str, *, platform_name: str | None = None
+        self,
+        url: str,
+        *,
+        platform_name: str | None = None,
+        quality: str | None = None,
+        defer_quality: bool = False,
     ) -> ParseResult:
         """Parse an explicitly requested link.
 
         Args:
             url: Link or platform-specific identifier to parse.
             platform_name: Restrict matching to this enabled parser when provided.
+            quality: Preferred audio quality key chosen by the caller.
+            defer_quality: Return the selectable quality list instead of
+                downloading. Used by the plugin view, which lets the user pick
+                a quality before the real parse runs.
 
         Returns:
             Metadata and media sources, ready for on-demand loading.
@@ -219,7 +228,21 @@ class ParserService:
             )
         # 非交互入口（LLM 工具、WebUI 测试页）无法挂起等用户回复，直接按默认音质解析
         if prompt := (result.extra or {}).get("quality_prompt"):
-            result = await prompt["rebuild"](prompt["default"])
+            options = prompt["options"]
+            selected = (quality or "").lower()
+            if selected not in {key for key, _ in options}:
+                selected = prompt["default"]
+            if defer_quality and quality is None:
+                # 只把可选音质交给前端展示，真正下载等用户选完再来一次。
+                # quality_prompt 里是 rebuild 回调，不能进 JSON，这里换成纯数据。
+                result.extra["quality_options"] = [
+                    {"value": key, "label": label} for key, label in options
+                ]
+                result.extra["quality_default"] = prompt["default"]
+                result.extra.pop("quality_prompt", None)
+                self._apply_long_text(result)
+                return result
+            result = await prompt["rebuild"](selected)
         self._apply_long_text(result)
         return result
 

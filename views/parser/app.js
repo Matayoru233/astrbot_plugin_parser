@@ -30,6 +30,7 @@ let outputMode = "plain";
 let forwardThreshold = 4;
 const mediaUpdates = [];
 let selectedPlatform;
+let currentPlatform;
 let searchKeyword = "";
 let showingSearchCandidates = false;
 
@@ -167,6 +168,31 @@ function renderMedia(index, parent, showCaptions = true) {
   });
 }
 
+function renderQualityPicker(quality) {
+  // 第一趟解析只拉了歌曲信息，这里让用户先定音质，选完再真正下载。
+  // 注意：文案节点不能包住 select —— translate() 会把 data-i18n 的
+  // textContent 整体替换掉，子元素会被清空。
+  const section = makeElement("section", "quality-picker");
+  const caption = makeElement("span", "quality-label", "");
+  caption.dataset.i18n = "chooseQuality";
+  const select = makeElement("select", "quality-select");
+  for (const option of quality.options) {
+    const item = makeElement("option", "", option.label);
+    item.value = option.value;
+    if (option.value === quality.default) item.selected = true;
+    select.append(item);
+  }
+  const start = makeElement("button", "button secondary", "");
+  start.type = "button";
+  start.dataset.i18n = "startParse";
+  start.addEventListener("click", () => {
+    if (busy) return;
+    parseInput(inputText, currentPlatform, select.value);
+  });
+  section.append(caption, select, start);
+  return section;
+}
+
 function renderResult(data, fallbackUrl = "") {
   const panel = makeElement("article", "result");
   const header = makeElement("div", "result-header");
@@ -206,6 +232,9 @@ function renderResult(data, fallbackUrl = "") {
 
   header.append(heading, actions);
   panel.append(header);
+  if (data.quality?.options?.length) {
+    panel.append(renderQualityPicker(data.quality));
+  }
   const showCard = outputMode === "card" && cardIndex !== null && media[cardIndex]?.url;
   if (showCard) {
     const figure = makeElement("figure", "card-preview");
@@ -312,12 +341,13 @@ function runDefaultAction() {
   if (action === "parse") return parseInput(input.value);
 }
 
-async function parseInput(text, platform) {
+async function parseInput(text, platform, quality) {
   if (busy || !text.trim()) return;
   busy = true;
   samples.setBusy(true);
   updateInputActions();
   inputText = text.trim();
+  currentPlatform = platform;
   platformSearchResults.hidden = true;
   resultContent.replaceChildren();
   resultData = undefined;
@@ -327,6 +357,7 @@ async function parseInput(text, platform) {
   try {
     const payload = { text: inputText, mode: outputMode };
     if (platform) payload.platform = platform;
+    if (quality) payload.quality = quality;
     const { id } = await bridge.apiPost("parse", payload);
     currentJob = id;
     while (true) {

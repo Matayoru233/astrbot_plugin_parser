@@ -71,7 +71,9 @@
       "noSearchResults": "没有找到相关内容",
       "searchFailed": "搜索失败，请稍后重试",
       "inputHint": "粘贴链接或分享文案可解析，输入关键词可搜索",
-      "noAutomaticAction": "输入链接后可解析，或选择支持搜索的平台搜索关键词"
+      "noAutomaticAction": "输入链接后可解析，或选择支持搜索的平台搜索关键词",
+      "chooseQuality": "选择音质",
+      "startParse": "开始解析"
     }
   }
 }
