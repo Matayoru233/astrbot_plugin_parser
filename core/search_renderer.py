@@ -57,7 +57,7 @@ class SearchCandidateRenderer:
         self, config: PluginConfig, theme: SearchCardTheme | None = None
     ) -> None:
         self.cfg = config
-        self.theme = theme or SearchCardTheme()
+        self.theme = theme or SearchCardTheme(cards_per_row=config.search.cards_per_row)
         self._font: ImageFont.FreeTypeFont | None = None
 
     async def render(

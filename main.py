@@ -1,5 +1,6 @@
 import re
 from contextlib import aclosing
+from dataclasses import replace
 from functools import partial
 
 from astrbot.api import logger
@@ -16,10 +17,12 @@ from astrbot.core.star.filter.command import GreedyStr
 from astrbot.core.utils.session_waiter import SessionController, session_waiter
 
 from .core.config import PluginConfig
-from .core.models import LoginStatus, ParseResult
+from .core.models import LoginStatus
+from .core.public_api import ParserApi
 from .core.search_renderer import SearchCandidateRenderer
 from .core.sender import MessageSender
 from .core.service import ParserService
+from .core.tools.search_selection import SearchSelectionFilter
 from .core.utils.arbiter import ArbiterContext, EmojiLikeArbiter
 from .core.utils.share import extract_json_url
 from .core.web_controller import WebController
@@ -31,6 +34,7 @@ class ParserPlugin(Star):
         self.cfg = PluginConfig(config, context=context)
         self.service = ParserService(self.cfg)
         self.sender = MessageSender(self.cfg, self.service)
+        self.parser_api = ParserApi(self.service, self.sender)
         self.search_renderer = SearchCandidateRenderer(self.cfg)
         self.arbiter = EmojiLikeArbiter()
         self.web_controller = WebController(context, self.cfg, self.service)
@@ -78,92 +82,206 @@ class ParserPlugin(Star):
         self.cfg.add_blacklist(event.unified_msg_origin)
         yield event.plain_result("已关闭，本会话不再触发链接解析")
 
-    @filter.command("解析搜索")
-    async def search_items(self, event: AstrMessageEvent, query: GreedyStr):
-        """解析搜索 <平台> <关键词>"""
-        parts = query.strip().split(maxsplit=1)
+    @filter.command("找片")
+    async def search_items(self, event: AstrMessageEvent):
+        """找片 <搜索词>，也可用 B站找片、抖音找片、A站找片..."""
+        # 此处仅用于显式注册命令
+        pass
+
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def on_search_command(self, event: AstrMessageEvent):
+        """监听 XX找片 命令，并对候选列表进行选择"""
+        if not event.is_at_or_wake_command:
+            return
+        initial_command = event.message_str.partition(" ")[0].casefold()
         platforms = self.service.searchable_platforms()
-        if len(parts) < 2:
-            options = "、".join(
-                f"{platform.display_name} ({platform.name})" for platform in platforms
-            )
-            yield event.plain_result(
-                f"用法：解析搜索 <平台> <关键词>。支持搜索的平台：{options or '暂无'}"
-            )
+        platform_routes = {
+            f"{platform.display_name}找片".casefold(): platform
+            for platform in platforms
+        }
+        if initial_command != "找片" and initial_command not in platform_routes:
             return
-
-        platform_query, search_term = parts
-        platform = next(
-            (
-                item
-                for item in platforms
-                if platform_query.casefold()
-                in (item.name.casefold(), item.display_name.casefold())
-            ),
-            None,
+        selection_id, selection_filter = await self.sender.search_selections.begin(
+            event
         )
-        if platform is None:
-            yield event.plain_result("该平台未启用搜索，请检查平台名称")
-            return
+        while self.sender.search_selections.is_current(event, selection_id):
+            if not event.is_at_or_wake_command:
+                return
+            command, _, search_term = event.message_str.partition(" ")
+            command = command.casefold()
+            search_term = search_term.strip()
+            if not command.endswith("找片"):
+                return
 
-        try:
-            results = await self.service.search(platform.name, search_term, count=10)
-        except Exception as exc:
-            logger.warning("Platform search failed for %s: %s", platform.name, exc)
-            yield event.plain_result("搜索失败，请稍后重试")
-            return
-        if not results:
-            yield event.plain_result("没有找到相关内容")
-            return
+            if command == "找片":
+                selected_platforms = platforms
+                is_generic_search = True
+            elif command in platform_routes:
+                selected_platforms = [platform_routes[command]]
+                is_generic_search = False
+            else:
+                return
 
-        try:
-            image = await self.search_renderer.render(
-                results, thumbnail_loader=self.service.search_thumbnail
+            if not search_term:
+                yield event.plain_result("请输入搜索关键词")
+                await self.sender.search_selections.clear(event, selection_id)
+                return
+            if not selected_platforms:
+                yield event.plain_result("当前没有启用的视频搜索平台")
+                await self.sender.search_selections.clear(event, selection_id)
+                return
+
+            batch = await self.service.search_batch(
+                search_term,
+                platform_name="" if is_generic_search else selected_platforms[0].name,
+                count=self.cfg.search.result_limit,
             )
-            yield event.chain_result([Image.fromBytes(image)])
-        except Exception:
-            logger.exception("Failed to render parser search candidates")
-            lines = [f"{platform.display_name} 搜索结果"]
-            lines.extend(
-                f"{index}. {item.title}\n   {item.subtitle}"
-                for index, item in enumerate(results, start=1)
+
+            if not self.sender.search_selections.is_current(event, selection_id):
+                return
+            results = batch.results
+            if not results:
+                attempted = ", ".join(batch.attempted_platforms) or "none"
+                yield event.plain_result(
+                    f"搜索失败或没有找到相关内容，已尝试平台：{attempted}"
+                )
+                await self.sender.search_selections.clear(event, selection_id)
+                return
+
+            if is_generic_search:
+                platform_names = {
+                    platform.name: platform.display_name
+                    for platform in self.service.searchable_platforms()
+                }
+                results = [
+                    replace(
+                        result,
+                        author=(
+                            f"{platform_names.get(result.platform, result.platform)} · {result.author}"
+                            if result.author
+                            else platform_names.get(result.platform, result.platform)
+                        ),
+                    )
+                    for result in results
+                ]
+
+            try:
+                image = await self.search_renderer.render(
+                    results, thumbnail_loader=self.service.search_thumbnail
+                )
+                if not self.sender.search_selections.is_current(event, selection_id):
+                    return
+                message_id = await self.sender.send_search_candidates(event, image)
+                self.sender.search_selections.set_message(
+                    event, selection_id, message_id
+                )
+            except Exception:
+                logger.exception("Failed to render parser search candidates")
+                lines = ["搜索结果"]
+                lines.extend(
+                    f"{index}. {item.title}\n   {item.author} {item.subtitle}".rstrip()
+                    for index, item in enumerate(results, start=1)
+                )
+                yield event.plain_result("\n".join(lines))
+
+            replacement = await self._wait_for_search_selection(
+                event, selection_id, selection_filter, results, command
             )
-            yield event.plain_result("\n".join(lines))
+            event.stop_event()
+            if replacement is not None:
+                await self.sender.search_selections.clear(
+                    event, selection_id, recall=True
+                )
+            else:
+                await self.sender.search_selections.cancel_pending(event, selection_id)
+            if replacement is None:
+                return
+            event = replacement
+            selection_id, selection_filter = await self.sender.search_selections.begin(
+                event
+            )
 
-        session_id = event.unified_msg_origin
-        sender_id = event.get_sender_id()
+    async def _wait_for_search_selection(
+        self,
+        event: AstrMessageEvent,
+        selection_id: str,
+        selection_filter: SearchSelectionFilter,
+        results,
+        command: str,
+    ) -> AstrMessageEvent | None:
+        """Wait for a candidate number or return a replacement search request.
 
-        @session_waiter(timeout=60)
+        Args:
+            event: The event that sent the candidate menu.
+            selection_id: ID of the active menu.
+            selection_filter: Filter restricting replies to its requester.
+            results: Candidates in the order shown to the user.
+            command: Command used for the current search.
+
+        Returns:
+            A new search command event, or None when selection ends.
+        """
+        replacement = None
+
+        @session_waiter(timeout=self.cfg.search.timeout)
         async def wait_selection(
             controller: SessionController,
             selection_event: AstrMessageEvent,
         ) -> None:
-            if (
-                selection_event.unified_msg_origin != session_id
-                or selection_event.get_sender_id() != sender_id
-            ):
+            nonlocal replacement
+            if not self.sender.search_selections.is_current(event, selection_id):
+                controller.stop()
                 return
+
+            next_command, separator, _ = selection_event.message_str.partition(" ")
+            available_search_commands = {
+                f"{platform.display_name}找片".casefold()
+                for platform in self.service.searchable_platforms()
+            }
+            if separator and (
+                next_command.casefold() == "找片"
+                or next_command.casefold() in available_search_commands
+            ):
+                replacement = selection_event
+                controller.stop()
+                return
+
             value = selection_event.message_str.strip()
             if not value.isdigit():
                 return
             index = int(value) - 1
             if not 0 <= index < len(results):
                 return
+            if not self.sender.search_selections.claim(event, selection_id):
+                controller.stop()
+                return
             controller.stop()
             try:
-                await self.parse_and_send(selection_event, results[index].url)
+                result = await self.service.parse_url(results[index].url)
+                if not self.sender.search_selections.is_current(event, selection_id):
+                    return
+                sent = await self.sender.send_parse_result(selection_event, result)
+                if sent:
+                    await self.sender.search_selections.clear(
+                        event, selection_id, recall=True
+                    )
             except Exception as exc:
                 logger.warning("Failed to parse selected search item: %s", exc)
                 await selection_event.send(
-                    selection_event.plain_result("所选内容解析失败，请检查链接后重试")
+                    selection_event.plain_result(
+                        "The selected media could not be parsed."
+                    )
+                )
+            finally:
+                await self.sender.search_selections.clear(
+                    event, selection_id, recall=False
                 )
 
         try:
-            await wait_selection(event)
+            await wait_selection(event, selection_filter)
         except TimeoutError:
-            logger.info("Search result selection timed out for %s", platform.name)
-        finally:
-            event.stop_event()
+            logger.info("Search result selection timed out for %s", command)
+        return replacement
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("解析登录")
@@ -262,41 +380,98 @@ class ParserPlugin(Star):
         if result is not None:
             await self.sender.send_parse_result(event, result)
 
+    @filter.llm_tool(name="search_media")
+    async def llm_search_media(
+        self,
+        event: AstrMessageEvent,
+        keyword: str,
+        platform: str = "",
+    ) -> str:
+        """Search supported platforms and return media candidates with parseable URLs.
+
+        Args:
+            keyword(string): Search phrase for the media.
+            platform(string): Optional platform identifier such as bilibili, douyin,
+                or acfun. When omitted, searches platforms in configured order and
+                uses the first non-empty batch.
+
+        Returns:
+            Numbered media candidates with URLs that can be passed to
+            parse_media_url.
+        """
+        keyword = keyword.strip()
+        if not keyword:
+            return "Please provide a search keyword."
+
+        platforms = self.service.searchable_platforms()
+        requested_platform = platform.strip().casefold()
+        platform_name = ""
+        if requested_platform:
+            selected_platform = next(
+                (
+                    item
+                    for item in platforms
+                    if requested_platform
+                    in (item.name.casefold(), item.display_name.casefold())
+                ),
+                None,
+            )
+            if selected_platform is None:
+                options = ", ".join(
+                    f"{item.display_name} ({item.name})" for item in platforms
+                )
+                return f"Unsupported search platform. Available platforms: {options or 'none'}"
+            platform_name = selected_platform.name
+
+        try:
+            batch = await self.service.search_batch(
+                keyword,
+                platform_name=platform_name,
+                count=self.cfg.search.result_limit,
+            )
+        except Exception:
+            logger.exception("Media search failed")
+            return "Media search failed."
+
+        results = batch.results
+        if not results:
+            attempted = ", ".join(batch.attempted_platforms) or "none"
+            return f"No matching media found. Platforms tried: {attempted}."
+
+        platform_names = {item.name: item.display_name for item in platforms}
+        lines = [
+            f"Search platform: {platform_names.get(batch.platform, batch.platform)}",
+            f"Platforms tried: {', '.join(batch.attempted_platforms)}",
+            "Choose the candidate that best matches the user's request, then call parse_media_url with its URL to send the parsed media.",
+        ]
+        for index, result in enumerate(results, start=1):
+            details = [result.title]
+            if result.author:
+                details.append(f"Author: {result.author}")
+            if result.duration:
+                details.append(f"Duration: {result.duration}")
+            if result.subtitle:
+                details.append(result.subtitle)
+            details.append(f"URL: {result.url}")
+            lines.append(f"{index}. " + "\n   ".join(details))
+        return "\n".join(lines)
+
     @filter.llm_tool(name="parse_media_url")
     async def llm_parse_media_url(self, event: AstrMessageEvent, url: str) -> str:
-        """解析用户提供的视频、图集或音频链接并自动发送解析结果。
+        """Parse and send media from a video, image collection, or audio URL.
 
         Args:
-            url(string): 待解析的媒体链接
+            url(string): URL of the media to parse.
+
+        Returns:
+            A status message describing the parse and send result.
         """
         try:
-            if not await self.parse_and_send(event, url):
-                return "链接解析完成，但消息发送失败"
-            return "链接解析成功并已发送"
-        except Exception as e:
-            logger.error(f"[LLM Tool] Failed to parse URL {url}: {e}")
-            return f"解析链接失败: {e}"
-
-    async def parse_url(self, url: str) -> ParseResult:
-        """Parse a URL for other AstrBot plugins.
-
-        Args:
-            url: Link or platform-specific identifier to parse.
-
-        Returns:
-            The parsed media and metadata.
-        """
-        return await self.service.parse_url(url)
-
-    async def parse_and_send(self, event: AstrMessageEvent, url: str) -> bool:
-        """Parse a URL and send the result to the event's session.
-
-        Args:
-            event: The AstrBot event whose session receives the result.
-            url: Link or platform-specific identifier to parse.
-
-        Returns:
-            The result reported by the message sender.
-        """
-        result = await self.parse_url(url)
-        return await self.sender.send_parse_result(event, result)
+            result = await self.service.parse_url(url)
+            sent = await self.sender.send_parse_result(event, result)
+            if not sent:
+                return "Media parsing completed, but sending failed."
+            return "Media parsed and sent successfully."
+        except Exception as exc:
+            logger.error("[LLM Tool] Failed to parse URL %s: %s", url, exc)
+            return f"Failed to parse media URL: {exc}"

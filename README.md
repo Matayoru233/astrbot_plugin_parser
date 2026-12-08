@@ -74,12 +74,18 @@ _✨ 万能解析 ✨_
 | :------: | :-------------------: |  :---------------: |
 | `开启解析` |      ADMIN            |     开启当前会话的解析功能      |
 | `关闭解析` |      ADMIN            |    关闭当前会话的解析功能      |
-| `搜索 <关键词>、B站搜索 <关键词>、抖音搜索 <关键词>、A站搜索 <关键词>` | 所有人 | 通用搜索会合并已启用平台的结果，平台专属命令只搜索指定平台，输入序号选择结果，60 秒内有效 |
+| `找片 <关键词>、B站找片 <关键词>、抖音找片 <关键词>、A站找片 <关键词>` | 所有人 | 通用搜索依平台顺序试搜，使用首个有结果平台的候选批次；平台专属命令只搜索指定平台，输入序号选择结果，等待时间由 search 配置 |
 | `解析登录 <平台>` | ADMIN | 例如使用 `解析登录 B站`即可发起扫码登录。 |
 
 - 平台名可用显示名或内部名称，可忽略大小写。
 - 搜索功能仅支持搜索的平台可用，搜索功能适配情况见上方适配矩阵。
 
+
+## 插件 API
+
+插件实例通过 parser_api 提供版本化接口，当前版本为 1。其他插件可以通过 context.get_registered_star("astrbot_plugin_parser") 获取 StarMetadata 中的插件实例并访问 parser_api。
+
+API 包含 searchable_platforms()、`search(query, platform="")`、`search_detailed()`、`parse(url)`、`send_result(event, result)`和 `parse_and_send(event, url)`。省略 platform 时会按配置顺序回退到首个有结果的平台；search_detailed() 同时返回命中平台和已尝试平台。
 
 ### WebUI
 

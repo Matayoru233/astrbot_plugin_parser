@@ -184,6 +184,15 @@ class ParseRules(ConfigNode):
     source_max_minute: int
 
 
+class SearchConfig(ConfigNode):
+    """Configure candidate search and selection behavior."""
+
+    result_limit: int
+    cards_per_row: int
+    timeout: int
+    recall_results: bool
+
+
 class SendConfig(ConfigNode):
     """Configure how parsed media is sent to chat."""
 
@@ -204,6 +213,7 @@ class NetworkConfig(ConfigNode):
 
 class PluginConfig(ConfigNode):
     rules: ParseRules
+    search: SearchConfig
     send: SendConfig
     network: NetworkConfig
 
@@ -212,11 +222,6 @@ class PluginConfig(ConfigNode):
     _plugin_name = "astrbot_plugin_parser"
 
     def __init__(self, config: AstrBotConfig, context: Context):
-        send_config = config.get("send")
-        if isinstance(send_config, MutableMapping):
-            legacy_render_card = send_config.pop("single_heavy_render_card", None)
-            if legacy_render_card is not None and "render_card" not in send_config:
-                send_config["render_card"] = legacy_render_card
         super().__init__(config)
         self.context = context
         self.admins_id = self.context.get_config().get("admins_id", [])

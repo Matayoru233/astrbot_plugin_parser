@@ -23,6 +23,7 @@ from .models import (
     MediaUpdate,
     ParseResult,
     Platform,
+    SearchBatch,
     SearchResult,
     TextContent,
     VideoContent,
@@ -307,6 +308,53 @@ class ParserService:
             if parser.supports_search
         ]
 
+    async def search_batch(
+        self,
+        keyword: str,
+        *,
+        platform_name: str = "",
+        page: int = 1,
+        count: int = 10,
+    ) -> SearchBatch:
+        """Search one platform or fall back through searchable platforms in order.
+
+        Args:
+            keyword: Search phrase.
+            platform_name: Optional exclusive platform identifier.
+            page: One-based result page.
+            count: Maximum number of results from a platform.
+
+        Returns:
+            Results, the matching platform, and platforms attempted in order.
+
+        Raises:
+            UnsupportedLinkError: The requested platform is disabled or cannot search.
+        """
+        platforms = self.searchable_platforms()
+        if platform_name:
+            platform = next(
+                (item for item in platforms if item.name == platform_name), None
+            )
+            if platform is None:
+                raise UnsupportedLinkError(
+                    f"Search is unavailable for platform: {platform_name}"
+                )
+            platforms = [platform]
+
+        attempted_platforms = []
+        for platform in platforms:
+            attempted_platforms.append(platform.name)
+            try:
+                results = await self.search(
+                    platform.name, keyword, page=page, count=count
+                )
+            except Exception as exc:
+                logger.warning("Platform search failed for %s: %s", platform.name, exc)
+                continue
+            if results:
+                return SearchBatch(results, platform.name, attempted_platforms)
+        return SearchBatch(attempted_platforms=attempted_platforms)
+
     async def search(
         self,
         platform_name: str,
@@ -331,7 +379,8 @@ class ParserService:
             raise UnsupportedLinkError(
                 f"Search is unavailable for platform: {platform_name}"
             )
-        return await parser.search(keyword, page=page, count=count)
+        results = await parser.search(keyword, page=page, count=count)
+        return results[:count]
 
     def search_thumbnail(self, result: SearchResult) -> ImageContent | None:
         """Create a parser-managed thumbnail component for a search result.

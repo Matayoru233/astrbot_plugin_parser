@@ -71,9 +71,55 @@
             }
         }
     },
+    "search": {
+        "collapsed": true,
+        "description": "搜索配置",
+        "type": "object",
+        "items": {
+            "result_limit": {
+                "description": "搜索候选数量",
+                "hint": "每个搜索平台最多显示的候选数量，跨平台搜索的结果总数可能是此数量乘以启用平台数",
+                "type": "int",
+                "slider": {
+                    "min": 1,
+                    "max": 20,
+                    "step": 1
+                },
+                "default": 18
+            },
+            "cards_per_row": {
+                "description": "候选卡片列数",
+                "hint": "调整候选图片中每行的视频卡片数量",
+                "type": "int",
+                "slider": {
+                    "min": 1,
+                    "max": 5,
+                    "step": 1
+                },
+                "default": 3
+            },
+            "timeout": {
+                "description": "选择等待时间（秒）",
+                "hint": "候选结果发出后，等待用户回复序号的最长时间",
+                "type": "int",
+                "slider": {
+                    "min": 10,
+                    "max": 300,
+                    "step": 10
+                },
+                "default": 60
+            },
+            "recall_results": {
+                "description": "撤回候选消息",
+                "hint": "选中内容并成功发送解析结果后，尝试撤回候选图片。支持 OneBot v11 和 QQ 官方机器人平台",
+                "type": "bool",
+                "default": true
+            }
+        }
+    },
     "send": {
         "collapsed": true,
-        "description": "发送设置",
+        "description": "发送配置",
         "type": "object",
         "items": {
             "render_card": {
@@ -109,7 +155,7 @@
     },
     "network": {
         "collapsed": true,
-        "description": "网络设置",
+        "description": "网络配置",
         "type": "object",
         "items": {
             "common_timeout": {
@@ -562,7 +608,7 @@
                     },
                     "send_blue_links": {
                         "description": "发送额外内容",
-                        "hint":"打开后，额外发送动态中的外部链接标题和链接",
+                        "hint": "打开后，额外发送动态中的外部链接标题和链接",
                         "type": "bool",
                         "default": false
                     }
