@@ -10,43 +10,45 @@
 </head>
 <body>
   <main class="workspace">
-    <nav class="platform-bar" data-label="platforms">
-      <div class="platform-rail">
-        <button id="platforms-left" class="icon-button scroll-button" type="button"
-          data-icon="chevron-left" data-label="scrollLeft" aria-controls="platform-picker" hidden></button>
-        <div id="platform-picker" class="platform-picker" role="group" data-label="platforms"></div>
-        <button id="platforms-right" class="icon-button scroll-button" type="button"
-          data-icon="chevron-right" data-label="scrollRight" aria-controls="platform-picker" hidden></button>
-      </div>
-      <button id="platforms-button" class="icon-button platform-login" type="button"
-        data-icon="log-in" data-label="login" aria-haspopup="dialog" aria-controls="platforms-dialog"></button>
-    </nav>
-    <form id="parse-form" class="parse-form">
-      <div class="input-controls">
-        <button id="home-button" class="icon-button input-home" type="button" data-icon="home"></button>
-        <div id="samples" class="sample-picker">
-          <button id="samples-button" class="icon-button" type="button" data-icon="link"
-            data-label="testLinks" aria-expanded="false" aria-controls="sample-dropdown" disabled></button>
-          <div id="sample-dropdown" class="sample-dropdown" hidden>
-            <ul id="sample-list" class="sample-list"></ul>
+    <div class="workspace-card">
+      <nav class="platform-bar" data-label="platforms">
+        <div class="platform-rail">
+          <button id="platforms-left" class="icon-button scroll-button" type="button"
+            data-icon="chevron-left" data-label="scrollLeft" aria-controls="platform-picker" hidden></button>
+          <div id="platform-picker" class="platform-picker" role="group" data-label="platforms"></div>
+          <button id="platforms-right" class="icon-button scroll-button" type="button"
+            data-icon="chevron-right" data-label="scrollRight" aria-controls="platform-picker" hidden></button>
+        </div>
+        <button id="platforms-button" class="icon-button platform-login" type="button"
+          data-icon="scan-text" data-label="login" aria-haspopup="dialog" aria-controls="platforms-dialog"></button>
+      </nav>
+      <form id="parse-form" class="parse-form">
+        <div class="input-controls">
+          <button id="home-button" class="icon-button input-home" type="button" data-icon="home"></button>
+          <div id="samples" class="sample-picker">
+            <button id="samples-button" class="icon-button" type="button" data-icon="link"
+              data-label="testLinks" aria-expanded="false" aria-controls="sample-dropdown" disabled></button>
+            <div id="sample-dropdown" class="sample-dropdown" hidden>
+              <ul id="sample-list" class="sample-list"></ul>
+            </div>
+          </div>
+          <div class="input-row">
+            <textarea id="source" rows="1" maxlength="8000" data-label="sourceLabel" aria-describedby="action-hint"
+              enterkeyhint="go" spellcheck="false" data-placeholder="placeholder"></textarea>
+          </div>
+          <div class="input-actions">
+            <button id="parse-button" class="icon-button input-action" type="button" data-icon="play" data-label="parseAction"></button>
+            <button id="platform-search-button" class="icon-button input-action" type="button" data-icon="search" data-label="searchAction"></button>
           </div>
         </div>
-        <div class="input-row">
-          <textarea id="source" rows="1" maxlength="8000" data-label="sourceLabel" aria-describedby="action-hint"
-            enterkeyhint="go" spellcheck="false" data-placeholder="placeholder"></textarea>
-        </div>
-        <div class="input-actions">
-          <button id="parse-button" class="icon-button input-action" type="button" data-icon="scan-text" data-label="parseAction"></button>
-          <button id="platform-search-button" class="icon-button input-action" type="button" data-icon="search" data-label="searchAction"></button>
-        </div>
-      </div>
-      <p id="action-hint" class="action-hint" aria-live="polite"></p>
-    </form>
-    <section id="results" class="results" data-label="result">
-      <div id="platform-search-results" class="platform-search-results" hidden></div>
-      <p id="status" class="status result-status" role="status" hidden></p>
-      <div id="result-content"></div>
-    </section>
+        <p id="action-hint" class="action-hint" aria-live="polite"></p>
+      </form>
+      <section id="results" class="results" data-label="result">
+        <div id="platform-search-results" class="platform-search-results" hidden></div>
+        <p id="status" class="status result-status" role="status" hidden></p>
+        <div id="result-content"></div>
+      </section>
+    </div>
     <p id="toast" class="toast" role="status" hidden></p>
   </main>
   <dialog id="platforms-dialog" aria-labelledby="platforms-title">
