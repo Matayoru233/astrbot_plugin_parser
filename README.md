@@ -5,7 +5,7 @@
 
 # astrbot_plugin_parser
 
-_✨ 万能解析器 ✨_
+_✨ 万能解析 ✨_
 
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](https://www.python.org/)
@@ -74,7 +74,7 @@ _✨ 万能解析器 ✨_
 | :------: | :-------------------: |  :---------------: |
 | `开启解析` |      ADMIN            |     开启当前会话的解析功能      |
 | `关闭解析` |      ADMIN            |    关闭当前会话的解析功能      |
-| `解析搜索 <平台> <搜索词>` | 所有人 | 例如 `解析搜索 B站 Astrbot`。搜索候选按序号展示，60 秒内回复序号选择 |
+| `搜索 <关键词>、B站搜索 <关键词>、抖音搜索 <关键词>、A站搜索 <关键词>` | 所有人 | 通用搜索会合并已启用平台的结果，平台专属命令只搜索指定平台，输入序号选择结果，60 秒内有效 |
 | `解析登录 <平台>` | ADMIN | 例如使用 `解析登录 B站`即可发起扫码登录。 |
 
 - 平台名可用显示名或内部名称，可忽略大小写。
