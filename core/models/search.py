@@ -1,6 +1,6 @@
 """Models shared by optional platform search capabilities."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,7 +16,12 @@ class SearchResult:
     author: str = ""
     duration: str = ""
     play_count: int = 0
+    thumbnail_fallbacks: tuple[str, ...] = field(default_factory=tuple)
+    """备用封面直链，主图下不动时按顺序再试（不参与序列化）"""
 
     def to_dict(self) -> dict[str, str | int]:
         """Return a JSON-serializable representation of the search result."""
-        return asdict(self)
+        data = asdict(self)
+        data.pop("thumbnail_fallbacks", None)
+        return data
+
