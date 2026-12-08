@@ -37,9 +37,6 @@ class ConfigNode:
     def __init__(self, data: MutableMapping[str, Any]):
         object.__setattr__(self, "_data", data)
         object.__setattr__(self, "_children", {})
-        for key in self._fields():
-            if key not in data:
-                logger.warning(f"[{self.__class__.__name__}] miss key: {key}")
 
     def __getattr__(self, key: str) -> Any:
         if key not in self._fields():
