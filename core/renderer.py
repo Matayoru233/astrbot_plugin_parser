@@ -148,13 +148,21 @@ class SectionData:
     height: int
 
 
+@dataclass(frozen=True, slots=True)
+class TextLine:
+    """折行后的单行文本，记录是否由段落内软折行产生。"""
+
+    content: str
+    wrapped_from_prev: bool = False
+
+
 @dataclass(eq=False, frozen=True, slots=True)
 class HeaderSectionData(SectionData):
     """Header 部分数据"""
 
     avatar: PILImage | None
-    name_lines: list[str]
-    time_lines: list[str]
+    name_lines: list[TextLine]
+    time_lines: list[TextLine]
     text_height: int
 
 
@@ -162,7 +170,7 @@ class HeaderSectionData(SectionData):
 class TitleSectionData(SectionData):
     """标题部分数据"""
 
-    lines: list[str]
+    lines: list[TextLine]
 
 
 @dataclass(eq=False, frozen=True, slots=True)
@@ -176,14 +184,14 @@ class CoverSectionData(SectionData):
 class TextSectionData(SectionData):
     """文本部分数据"""
 
-    lines: list[str]
+    lines: list[TextLine]
 
 
 @dataclass(eq=False, frozen=True, slots=True)
 class ExtraSectionData(SectionData):
     """额外信息部分数据"""
 
-    lines: list[str]
+    lines: list[TextLine]
 
 
 @dataclass(eq=False, frozen=True, slots=True)
@@ -208,7 +216,7 @@ class ImageGridSectionData(SectionData):
 class GraphicsSectionData(SectionData):
     """图文内容部分数据"""
 
-    text_lines: list[str]
+    text_lines: list[TextLine]
     image: PILImage
     alt_text: str | None = None
 
@@ -290,7 +298,10 @@ class Renderer:
     """#标签、@提及、链接的高亮色（取自 Twitter 主色）"""
 
     _HIGHLIGHT_PATTERN: ClassVar[re.Pattern[str]] = re.compile(
-        r"https?://\S+"
+        # URL：只允许 ASCII 合法 URL 字符，避免把紧随链接后的中文或全角标点一并染蓝；
+        # 句末常见的英文标点（.,;:!?）如果后面不再跟 URL 字符也应排除在链接外。
+        r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*[A-Za-z0-9\-_~/#\[\]@$&*+=%]"
+        r"|https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+"
         # 话题标签：覆盖各平台写法——
         #   #话题 / #话题#（微博、网易云）/ #话题[话题]#（小红书）
         # 允许常见符号（+ & / . - ' ’ 等，如 #Poppin'Party），直到遇到空白或句末标点；
@@ -457,7 +468,7 @@ class Renderer:
         self,
         ctx: RenderContext,
         xy: tuple[int, int],
-        lines: list[str],
+        lines: list[TextLine] | list[str],
         font: FontInfo,
         fill: Color,
         *,
@@ -532,105 +543,40 @@ class Renderer:
     @classmethod
     def _build_line_colors(
         cls,
-        lines: list[str],
+        lines: list[TextLine] | list[str],
         fill: Color,
         highlight: bool,
     ) -> list[list[Color]]:
-        """把折行后的多行文本拼回整段来算高亮，再按每行长度切回对应颜色表。"""
-        if not highlight or not lines:
-            return [[fill] * len(line) for line in lines]
-        joined = "".join(lines)
-        flat_colors = cls._highlight_colors(joined, fill)
+        """按原始段落边界拼接软折行片段计算高亮，再按每行长度切回对应颜色表。
+
+        硬换行（原始文本中的 ``\\n``）会作为分隔保留，只有同一段内因宽度不足
+        产生的软折行（``wrapped_from_prev=True``）才会拼回同一段参与匹配，
+        避免把硬换行上一行末尾的链接/标签与下一行正文粘连染蓝。
+        """
+        normalized: list[TextLine] = [
+            line if isinstance(line, TextLine) else TextLine(line)
+            for line in lines
+        ]
+        if not highlight or not normalized:
+            return [[fill] * len(line.content) for line in normalized]
+
+        paragraphs: list[list[str]] = []
+        for line in normalized:
+            if line.wrapped_from_prev and paragraphs:
+                paragraphs[-1].append(line.content)
+            else:
+                paragraphs.append([line.content])
+
         result: list[list[Color]] = []
-        offset = 0
-        for line in lines:
-            end = offset + len(line)
-            result.append(flat_colors[offset:end])
-            offset = end
+        for para_lines in paragraphs:
+            joined = "".join(para_lines)
+            flat_colors = cls._highlight_colors(joined, fill)
+            offset = 0
+            for content in para_lines:
+                end = offset + len(content)
+                result.append(flat_colors[offset:end])
+                offset = end
         return result
-
-    @classmethod
-    def _line_ends_with_open_tag(cls, line: str) -> bool:
-        """该行是否以未闭合的 #标签 结尾（被折行截断）。
-
-        小红书的标签常写成 #话题[话题]#，折行时可能切成
-        「… #k」+「rkrdkdk[话题]#」，第二行没有前导 #，无法独立匹配。
-        """
-        stripped = line.rstrip()
-        if not stripped:
-            return False
-        idx = stripped.rfind("#")
-        if idx < 0:
-            return False
-        tail = stripped[idx:]
-        # tail 必须完全由标签字符组成（不含标点/空格），才算被折行截断；
-        # 否则「#tag#正文，带标点」会被误判成未闭合标签，下一行整行变蓝。
-        # 用 * 而非 +：折行位置可能恰好落在 # 与其后文字之间
-        # （行尾只剩孤立的 #，如「…#闺蜜 #」换行接「油腻」），
-        # 此时也应视为未闭合标签，把下一行开头接续标蓝。
-        return bool(
-            re.fullmatch(
-                r"#[A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff]*"
-                r"(?:[.\-][A-Za-z0-9_\u3040-\u30ff\u4e00-\u9fff]+)*",
-                tail,
-            )
-        )
-
-    @classmethod
-    def _mark_trailing_tag(cls, text: str, colors: list[Color]) -> None:
-        """把行尾未闭合的标签片段（含孤立的 #）补标为标签色。
-
-        `_highlight_colors` 只识别完整的「#tag」，行尾被折行切开时
-        （只剩一个 # 或 #加半个词）不会着色，导致下一行文字已经接续标蓝、
-        而作为起点的 # 仍是正文色。这里把该片段一并补齐。
-        """
-        idx = text.rstrip().rfind("#")
-        if idx < 0:
-            return
-        for i in range(idx, len(text)):
-            colors[i] = cls.LINK_COLOR
-
-    @classmethod
-    def _extend_tag_highlight(cls, text: str, colors: list[Color]) -> None:
-        """接续上一行被截断的标签，标蓝到闭合的 # 或空白为止"""
-        for i, ch in enumerate(text):
-            if ch.isspace():
-                break
-            colors[i] = cls.LINK_COLOR
-            if ch == "#":
-                break
-
-    @classmethod
-    def _url_continues(cls, line: str) -> bool:
-        """URL 延续到本行后是否还没结束（用于多行链接）。
-
-        与 _line_ends_with_url 不同，这里不要求片段以 http 开头，
-        因为折行后的中间行只剩 "hdm/xxx/?a=b&s" 这样的片段。
-        判据：行尾没有空白、中文或句读，说明还在链接中间。
-        """
-        stripped = line.rstrip()
-        if not stripped:
-            return False
-        return not re.search(
-            r"[\s\u4e00-\u9fff。，、；：！？）」』】]$", stripped
-        )
-
-    @classmethod
-    def _line_ends_with_url(cls, line: str) -> bool:
-        """该行是否以未闭合的链接结尾（被折行截断）。
-
-        折行会在任意字符处断开，URL 经常被切到下一行，
-        例如「…→ http://p」+「olicies.google.com/terms」。
-        判断依据：链接匹配一直延伸到行尾，说明后面还有内容。
-        """
-        stripped = line.rstrip()
-        if not stripped:
-            return False
-        matches = list(cls._HIGHLIGHT_PATTERN.finditer(stripped))
-        if not matches:
-            return False
-        last = matches[-1]
-        return last.end() == len(stripped) and last.group().startswith("http")
 
     # 不可见控制字符：字体里没有字形，直接绘制会变成方块
     _INVISIBLE_CHARS = str.maketrans(
@@ -660,7 +606,7 @@ class Renderer:
         self,
         image: PILImage,
         xy: tuple[int, int],
-        lines: list[str] | str,
+        lines: list[TextLine] | list[str] | str,
         font_info: FontInfo,
         fill: Color,
         *,
@@ -674,22 +620,31 @@ class Renderer:
         fallback = self._fallback_font_for(int(size))
 
         if isinstance(lines, str):
-            lines = lines.splitlines()
-        lines = [self._strip_invisible(line) for line in lines]
+            raw_lines = [TextLine(line) for line in lines.splitlines()]
+        else:
+            raw_lines = [
+                line if isinstance(line, TextLine) else TextLine(line)
+                for line in lines
+            ]
+        text_lines = [
+            TextLine(self._strip_invisible(line.content), line.wrapped_from_prev)
+            for line in raw_lines
+        ]
+        plain_lines = [line.content for line in text_lines]
 
-        line_colors_list = self._build_line_colors(lines, fill, highlight)
+        line_colors_list = self._build_line_colors(text_lines, fill, highlight)
 
-        if not contains_emoji(lines) or fallback is None:
-            for line, colors in zip(lines, line_colors_list):
+        if not contains_emoji(plain_lines) or fallback is None:
+            for line_text, colors in zip(plain_lines, line_colors_list):
                 self._draw_mixed_line(
-                    draw, x, y, line, main_font, fallback, fill, colors
+                    draw, x, y, line_text, main_font, fallback, fill, colors
                 )
                 y += line_height
             return
 
         # 含 emoji：emoji 走 CDN 贴图，普通文本按字形覆盖情况绘制；
-        # 颜色表已在折行前基于整段文本算好，按 node 字符长度同步切片即可。
-        nodes_lst = parse_lines(lines)
+        # 颜色表已在折行前基于原始段落算好，按 node 字符长度同步切片即可。
+        nodes_lst = parse_lines(plain_lines)
         emj_set = {
             node.content
             for nodes in nodes_lst
@@ -1508,7 +1463,7 @@ class Renderer:
 
         ctx.y_pos += section.height + self.SECTION_SPACING
 
-    async def _draw_title(self, ctx: RenderContext, lines: list[str]) -> None:
+    async def _draw_title(self, ctx: RenderContext, lines: list[TextLine]) -> None:
         """绘制标题"""
         ctx.y_pos += await self.text(
             ctx,
@@ -1538,7 +1493,7 @@ class Renderer:
 
         ctx.y_pos += cover_img.height + self.SECTION_SPACING
 
-    async def _draw_text(self, ctx: RenderContext, lines: list[str]) -> None:
+    async def _draw_text(self, ctx: RenderContext, lines: list[TextLine]) -> None:
         """绘制文本内容"""
         ctx.y_pos += await self.text(
             ctx,
@@ -1586,7 +1541,7 @@ class Renderer:
 
         ctx.y_pos += self.SECTION_SPACING
 
-    async def _draw_extra(self, ctx: RenderContext, lines: list[str]) -> None:
+    async def _draw_extra(self, ctx: RenderContext, lines: list[TextLine]) -> None:
         """绘制额外信息"""
         ctx.y_pos += await self.text(
             ctx,
@@ -1823,7 +1778,7 @@ class Renderer:
 
     def _wrap_text(
         self, text: str | None, max_width: int, font_info: FontInfo
-    ) -> list[str]:
+    ) -> list[TextLine]:
         """优化的文本自动换行算法，考虑中英文字符宽度相同
 
         Args:
@@ -1832,12 +1787,12 @@ class Renderer:
             font_info: 字体信息对象
 
         Returns:
-            换行后的文本列表
+            换行后的文本列表，每行保留是否由段落内软折行产生的标记
         """
         if not text:
             return []
 
-        lines: list[str] = []
+        lines: list[TextLine] = []
         paragraphs = text.splitlines()
 
         def is_punctuation(char: str) -> bool:
@@ -1848,12 +1803,13 @@ class Renderer:
 
         for paragraph in paragraphs:
             if not paragraph:
-                lines.append("")
+                lines.append(TextLine("", wrapped_from_prev=False))
                 continue
 
             current_line = ""
             current_line_width = 0
             remaining_text = paragraph
+            wrapped = False
 
             while remaining_text:
                 next_char = remaining_text[0]
@@ -1882,13 +1838,14 @@ class Renderer:
                     remaining_text = remaining_text[1:]
                 else:
                     # 宽度超限，需要断行
-                    lines.append(current_line)
+                    lines.append(TextLine(current_line, wrapped_from_prev=wrapped))
+                    wrapped = True
                     current_line = next_char
                     current_line_width = char_width
                     remaining_text = remaining_text[1:]
 
             # 保存最后一行
             if current_line:
-                lines.append(current_line)
+                lines.append(TextLine(current_line, wrapped_from_prev=wrapped))
 
         return lines
