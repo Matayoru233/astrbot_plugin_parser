@@ -60,14 +60,33 @@ def _is_pcdn_url(url: str) -> bool:
         return False
 
 
-def _select_stream_url(stream, filter_pcdn: bool) -> str:
-    original_url = stream.url
-    if not filter_pcdn:
-        return original_url
-    backup_urls = getattr(stream, "backup_url", []) or []
-    all_urls = [original_url] + backup_urls
-    clean_urls = [u for u in all_urls if not _is_pcdn_url(u)]
-    return clean_urls[0] if clean_urls else original_url
+def _stream_urls(stream, entries: list[dict], filter_pcdn: bool) -> tuple[str, ...]:
+    urls = [stream.url, *(getattr(stream, "backup_url", None) or [])]
+    for entry in entries:
+        if stream.url in (
+            entry.get("base_url"),
+            entry.get("baseUrl"),
+            entry.get("url"),
+        ):
+            urls.extend(entry.get("backup_url") or entry.get("backupUrl") or [])
+
+    candidates: list[str] = []
+    for url in urls:
+        if not url:
+            continue
+        parts = urlparse(url)
+        host = parts.hostname or ""
+        if parts.scheme == "http" and (
+            host == "bilivideo.com" or host.endswith(".bilivideo.com")
+        ):
+            url = parts._replace(scheme="https").geturl()
+        if url not in candidates:
+            candidates.append(url)
+    if filter_pcdn:
+        return tuple(url for url in candidates if not _is_pcdn_url(url)) or tuple(
+            candidates
+        )
+    return tuple(candidates)
 
 
 class BilibiliParser(BaseParser):
@@ -160,10 +179,13 @@ class BilibiliParser(BaseParser):
     async def _parse_bv_bm(self, searched: Match[str]):
         bvid = searched.group("bvid")
         page = int(searched.group("page_num") or 1)
-        _, a_url = await self.extract_download_urls(bvid=bvid, page_index=page - 1)
-        if not a_url:
+        _, audio_urls = await self.extract_download_urls(bvid=bvid, page_index=page - 1)
+        if not audio_urls:
             raise ParseException("未找到音频链接")
-        audio = AudioContent(self.downloader.download_audio(a_url))
+        a_url = audio_urls[0]
+        audio = AudioContent(
+            self.downloader.download_audio(a_url, backup_urls=audio_urls[1:])
+        )
         return self.result(
             title=f"BiliBili_audio_{bvid}",
             contents=[audio],
@@ -262,18 +284,26 @@ class BilibiliParser(BaseParser):
             output_path = self.cfg.temp_dir / f"{video_info.bvid}-{page_num}.mp4"
             if output_path.exists():
                 return output_path
-            v_url, a_url = await self.extract_download_urls(
-                video=video, page_index=page_info.index
-            )
             if page_info.duration > self.cfg.max_duration:
                 raise DurationLimitException
-            if a_url is not None:
+            video_urls, audio_urls = await self.extract_download_urls(
+                video=video, page_index=page_info.index
+            )
+            if not video_urls:
+                raise DownloadException("未找到视频下载地址")
+            v_url = video_urls[0]
+            if audio_urls:
                 return await self.downloader.download_av_and_merge(
-                    v_url, a_url, output_path=output_path
+                    v_url,
+                    audio_urls[0],
+                    output_path=output_path,
+                    video_backups=video_urls[1:],
+                    audio_backups=audio_urls[1:],
                 )
-            else:
-                source.url = v_url
-                return await self.downloader.streamd(v_url, file_name=output_path.name)
+            source.url = v_url
+            return await self.downloader.streamd(
+                v_url, file_name=output_path.name, backup_urls=video_urls[1:]
+            )
 
         source = MediaSource(download_video)
         dimensions = None
@@ -568,7 +598,7 @@ class BilibiliParser(BaseParser):
         bvid: str | None = None,
         avid: int | None = None,
         page_index: int = 0,
-    ) -> tuple[str, str | None]:
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """解析视频下载链接
 
         Args:
@@ -589,8 +619,10 @@ class BilibiliParser(BaseParser):
 
         # 获取下载数据
         download_url_data = await video.get_download_url(page_index=page_index)
+        source = download_url_data.get("video_info") or download_url_data
+        dash = source.get("dash") or {}
         # Normalize hvc1 streams so bilibili-api can recognize them as HEV.
-        for video_data in download_url_data.get("dash", {}).get("video", []):
+        for video_data in dash.get("video") or []:
             codecs = video_data.get("codecs", "")
             if isinstance(codecs, str) and codecs.startswith("hvc1"):
                 video_data["codecs"] = f"hev,{codecs}"
@@ -606,17 +638,21 @@ class BilibiliParser(BaseParser):
         video_stream = streams[0]
         filter_pcdn = bool(getattr(self.mycfg, "block_pcdn", False))
         if isinstance(video_stream, MP4StreamDownloadURL):
-            return _select_stream_url(video_stream, filter_pcdn), None
+            return _stream_urls(video_stream, source.get("durl") or [], filter_pcdn), ()
         if not isinstance(video_stream, VideoStreamDownloadURL):
             raise DownloadException("未找到可下载的视频流")
         logger.debug(
             f"视频流质量: {video_stream.video_quality.name}, 编码: {video_stream.video_codecs}"
         )
 
+        video_urls = _stream_urls(video_stream, dash.get("video") or [], filter_pcdn)
         audio_stream = streams[1] if len(streams) > 1 else None
         if not isinstance(audio_stream, AudioStreamDownloadURL):
-            return _select_stream_url(video_stream, filter_pcdn), None
+            return video_urls, ()
         logger.debug(f"音频流质量: {audio_stream.audio_quality.name}")
-        return _select_stream_url(video_stream, filter_pcdn), _select_stream_url(
-            audio_stream, filter_pcdn
-        )
+        audio_entries = list(dash.get("audio") or [])
+        flac_audio = (dash.get("flac") or {}).get("audio")
+        if flac_audio:
+            audio_entries.append(flac_audio)
+        audio_entries.extend((dash.get("dolby") or {}).get("audio") or [])
+        return video_urls, _stream_urls(audio_stream, audio_entries, filter_pcdn)
