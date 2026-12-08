@@ -27,6 +27,10 @@ from .core.utils.share import extract_json_url, redact_url_params
 from .core.web_controller import WebController
 
 
+SEARCH_SELECTION_TIMEOUT = 60
+"""搜索结果候选的有效期（秒），超时后需重新搜索"""
+
+
 def _requires_mention(
     event: AstrMessageEvent, mentioned_ids: set[str], self_id: str
 ) -> bool:
@@ -137,11 +141,16 @@ class ParserPlugin(Star):
             yield event.plain_result("没有找到相关内容")
             return
 
+        hint = (
+            f"请在 {SEARCH_SELECTION_TIMEOUT} 秒内回复序号选择要解析的内容"
+            "（超时需重新搜索）"
+        )
+
         try:
             image = await self.search_renderer.render(
                 results, thumbnail_loader=self.service.search_thumbnail
             )
-            yield event.chain_result([Image.fromBytes(image)])
+            yield event.chain_result([Image.fromBytes(image), Plain(hint)])
         except Exception:
             logger.exception("Failed to render parser search candidates")
             lines = [f"{platform.display_name} 搜索结果"]
@@ -149,12 +158,13 @@ class ParserPlugin(Star):
                 f"{index}. {item.title}\n   {item.subtitle}"
                 for index, item in enumerate(results, start=1)
             )
+            lines.append(hint)
             yield event.plain_result("\n".join(lines))
 
         session_id = event.unified_msg_origin
         sender_id = event.get_sender_id()
 
-        @session_waiter(timeout=60)
+        @session_waiter(timeout=SEARCH_SELECTION_TIMEOUT)
         async def wait_selection(
             controller: SessionController,
             selection_event: AstrMessageEvent,
