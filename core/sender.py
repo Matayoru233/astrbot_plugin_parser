@@ -46,7 +46,7 @@ from .models import (
     VideoContent,
 )
 from .service import ParserService
-from .tools.search_selection import SearchSelectionManager
+from .utils.selection import SearchSelectionManager
 from .utils.transcode import transcode_video_audio_to_lc
 
 
