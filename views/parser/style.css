@@ -135,7 +135,7 @@ button:disabled { opacity: .55; cursor: default; }
 .secondary { background: var(--surface); border-color: var(--border); }
 .secondary:hover, .icon-button:hover { background: var(--hover-tint); }
 .parse-form { margin: 14px 0 0; display: grid; gap: 10px; }
-.input-controls { position: relative; display: flex; align-items: stretch; gap: 6px; }
+.input-controls { position: relative; display: flex; align-items: stretch; gap: 6px; min-width: 0; }
 .input-row {
   flex: 1 1 auto;
   min-width: 0;
