@@ -42,6 +42,34 @@ PREFERRED_KEYWORDS = (
     "xiaohongshu.com",
 )
 
+QQ_CARD_TARGET_KEYS = (
+    "jump_url",
+    "jumpurl",
+    "qqdocurl",
+    "pcjumpurl",
+    "legacyurl",
+    "targeturl",
+    "shareurl",
+    "sourceurl",
+    "musicurl",
+    "_url",
+    "url",
+)
+QQ_CARD_ASSET_KEYS = {
+    "attachments",
+    "avatar",
+    "cover",
+    "icon",
+    "image",
+    "img",
+    "logo",
+    "pic",
+    "preview",
+    "source_logo",
+    "sourcelogo",
+}
+QQ_CARD_FIELD_RE = re.compile(r"^\s*([a-zA-Z0-9_]+)\s*[:：]\s*(.+)$")
+
 
 def _iter_json_string_values(obj: Any):
     if isinstance(obj, dict):
@@ -107,3 +135,61 @@ def extract_json_url(data: dict | str) -> str | None:
                 return url
 
     return candidates[0]
+
+
+def extract_qq_card_url(text: str, raw_data: object = None) -> str | None:
+    """Extract a target URL from a QQ Official share card.
+
+    Args:
+        text: Plain message or quoted text exposed by AstrBot.
+        raw_data: Raw QQ message payload or quoted message element.
+
+    Returns:
+        The preferred jump URL, or None if no card target is present.
+    """
+    data = raw_data if isinstance(raw_data, dict) else {}
+    ark = data.get("ark_data") or data.get("ark")
+    is_card = str(data.get("message_type")) == "3"
+    if not ark and not is_card and "卡片消息" not in text:
+        return None
+
+    # Ark fields can be direct keys or entries in a key/value list.
+    fields: list[tuple[str, str]] = []
+    pending = [ark or data] if ark or is_card else []
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            key, value = node.get("key"), node.get("value")
+            if isinstance(key, str) and key.lower() in QQ_CARD_ASSET_KEYS:
+                continue
+            if isinstance(key, str) and isinstance(value, str):
+                fields.append((key.lower(), value))
+            for key, value in node.items():
+                name = key.lower()
+                if name in QQ_CARD_TARGET_KEYS and isinstance(value, str):
+                    fields.append((name, value))
+            pending.extend(
+                value
+                for key, value in reversed(node.items())
+                if key.lower() not in QQ_CARD_ASSET_KEYS
+            )
+        elif isinstance(node, list):
+            pending.extend(reversed(node))
+        elif isinstance(node, str) and node.lstrip().startswith(("{", "[")):
+            try:
+                pending.append(json.loads(node))
+            except (ValueError, RecursionError):
+                continue
+
+    for line in text.splitlines():
+        if match := QQ_CARD_FIELD_RE.match(line):
+            fields.append((match[1].lower(), match[2]))
+
+    for target_key in QQ_CARD_TARGET_KEYS:
+        for key, value in fields:
+            if key == target_key:
+                # Preserve percent escapes within an already usable URL.
+                cleaned = value.strip().replace("\\/", "/")
+                if match := URL_RE.search(cleaned) or URL_RE.search(unquote(cleaned)):
+                    return match.group(0)
+    return None
