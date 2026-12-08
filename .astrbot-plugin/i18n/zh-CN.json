@@ -1,10 +1,10 @@
 {
   "metadata": {
-    "display_name": "万能解析器"
+    "display_name": "万能解析"
   },
   "views": {
     "parser": {
-      "title": "万能解析器",
+      "title": "万能解析",
       "description": "解析分享链接、预览并下载媒体",
       "platforms": "解析平台",
       "sourceLabel": "链接、分享文案或搜索关键词",
