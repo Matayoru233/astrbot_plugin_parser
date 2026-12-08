@@ -23,6 +23,7 @@ from .base import BaseParser, handle
 
 class XParser(BaseParser):
     """X 解析器"""
+
     platform: ClassVar[Platform] = Platform(name="x", display_name="X")
     XDOWN_BASE_URL: ClassVar[str] = "https://xdown.app"
 

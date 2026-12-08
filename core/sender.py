@@ -1,7 +1,11 @@
 """Deliver parsed results to chat."""
 
+import base64
 from contextlib import aclosing
 from pathlib import Path
+
+import botpy.message
+from botpy.http import Route
 
 from astrbot.api import logger
 from astrbot.core.message.components import (
@@ -17,6 +21,9 @@ from astrbot.core.message.components import (
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
+)
+from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
+    QQOfficialMessageEvent,
 )
 
 from .config import PluginConfig
@@ -39,6 +46,7 @@ from .models import (
     VideoContent,
 )
 from .service import ParserService
+from .tools.search_selection import SearchSelectionManager
 from .utils.transcode import transcode_video_audio_to_lc
 
 
@@ -55,6 +63,91 @@ class MessageSender:
         self.cfg = config
         self.service = service
         self.renderer = service.renderer
+        self.search_selections = SearchSelectionManager(self.recall_search_candidates)
+
+    async def send_search_candidates(
+        self, event: AstrMessageEvent, image_bytes: bytes
+    ) -> str | int | None:
+        """Send a search candidate image and return its message ID when available"""
+        if isinstance(event, AiocqhttpMessageEvent):
+            payload: dict = {
+                "message": [
+                    {
+                        "type": "image",
+                        "data": {
+                            "file": f"base64://{base64.b64encode(image_bytes).decode()}"
+                        },
+                    }
+                ]
+            }
+            if event.is_private_chat():
+                payload["user_id"] = event.get_sender_id()
+                action = "send_private_msg"
+            else:
+                payload["group_id"] = event.get_group_id()
+                action = "send_group_msg"
+            response = await event.bot.api.call_action(action, **payload)
+            message_id = (
+                response.get("message_id") if isinstance(response, dict) else None
+            )
+            return message_id if isinstance(message_id, (str, int)) else None
+
+        if isinstance(event, QQOfficialMessageEvent):
+            platform = getattr(event.bot, "platform", None)
+            if platform is None:
+                await event.send(event.chain_result([Image.fromBytes(image_bytes)]))
+                return None
+            await platform.send_by_session(
+                event.session,
+                event.chain_result([Image.fromBytes(image_bytes)]),
+            )
+            message_ids = getattr(platform, "_session_last_message_id", {})
+            message_id = message_ids.get(event.session_id)
+            return message_id if isinstance(message_id, (str, int)) else None
+
+        await event.send(event.chain_result([Image.fromBytes(image_bytes)]))
+        return None
+
+    async def recall_search_candidates(
+        self, event: AstrMessageEvent, message_id: str | int | None
+    ) -> None:
+        """Recall a selected candidate message on supported adapters."""
+        if not self.cfg.search.recall_results or message_id is None:
+            return
+        try:
+            if isinstance(event, AiocqhttpMessageEvent):
+                await event.bot.delete_msg(message_id=int(message_id))
+            elif isinstance(event, QQOfficialMessageEvent):
+                source = getattr(event.message_obj, "raw_message", None)
+                route_path = None
+                route_params = {}
+                if isinstance(source, botpy.message.GroupMessage):
+                    route_path = "/v2/groups/{group_openid}/messages/{message_id}"
+                    route_params["group_openid"] = source.group_openid
+                elif isinstance(source, botpy.message.C2CMessage):
+                    route_path = "/v2/users/{openid}/messages/{message_id}"
+                    route_params["openid"] = source.author.user_openid
+                elif isinstance(source, botpy.message.DirectMessage):
+                    route_path = "/dms/{guild_id}/messages/{message_id}"
+                    route_params["guild_id"] = source.guild_id
+                elif isinstance(source, botpy.message.Message):
+                    await event.bot.api.recall_message(
+                        channel_id=source.channel_id,
+                        message_id=str(message_id),
+                    )
+                    return
+
+                if route_path:
+                    await event.bot.api._http.request(
+                        Route(
+                            "DELETE",
+                            route_path,
+                            message_id=str(message_id),
+                            **route_params,
+                        )
+                    )
+        except Exception as exc:
+            logger.warning("Failed to recall parser search candidates: %s", exc)
 
     def _to_file_uri(self, path: Path) -> str:
         if not path.is_absolute():
@@ -203,7 +296,7 @@ class MessageSender:
 
     @staticmethod
     def _collect_seg_meta(segs: list[BaseMessageComponent]) -> list[dict[str, str]]:
-        """提取消息段元信息，用于失败日志定位。"""
+        """Extract message segment meta-information for failure log localization."""
         meta: list[dict[str, str]] = []
 
         for seg in segs:

@@ -103,3 +103,12 @@ def test_search_card_theme_can_override_layout():
     assert theme.card_width == 360
     assert theme.cards_per_row == 4
     assert theme.title_color == "#123456"
+
+
+def test_candidate_renderer_uses_search_config_columns(make_parser_config):
+    config = make_parser_config("bilibili")
+    config.search.cards_per_row = 4
+
+    renderer = SearchCandidateRenderer(config)
+
+    assert renderer.theme.cards_per_row == 4

@@ -318,3 +318,138 @@ async def test_card_and_video_at_forward_threshold_use_nodes(
     [nodes] = event.send.call_args.args[0]
     assert isinstance(nodes, Nodes)
     assert [node.content[0].__class__ for node in nodes.nodes] == [Image, Video]
+
+
+@pytest.mark.asyncio
+async def test_search_candidate_send_returns_recallable_onebot_message_id(
+    make_parser_config, monkeypatch
+):
+    class AioEvent:
+        def __init__(self):
+            self.bot = Mock()
+            self.bot.api.call_action = AsyncMock(return_value={"message_id": "42"})
+            self.bot.delete_msg = AsyncMock()
+
+        def is_private_chat(self):
+            return False
+
+        def get_group_id(self):
+            return "123"
+
+        def get_sender_id(self):
+            return "456"
+
+    monkeypatch.setattr(sender_module, "AiocqhttpMessageEvent", AioEvent)
+    config = make_parser_config("bilibili")
+    sender = sender_module.MessageSender(config, ParserService(config))
+    event = AioEvent()
+
+    message_id = await sender.send_search_candidates(event, b"image-bytes")
+    await sender.recall_search_candidates(event, message_id)
+
+    action = event.bot.api.call_action.await_args.args[0]
+    payload = event.bot.api.call_action.await_args.kwargs
+    assert action == "send_group_msg"
+    assert payload["group_id"] == "123"
+    assert payload["message"][0]["data"]["file"].startswith("base64://")
+    event.bot.delete_msg.assert_awaited_once_with(message_id=42)
+
+
+@pytest.mark.asyncio
+async def test_search_candidate_recall_can_be_disabled(make_parser_config, monkeypatch):
+    class AioEvent:
+        def __init__(self):
+            self.bot = Mock()
+            self.bot.delete_msg = AsyncMock()
+
+    monkeypatch.setattr(sender_module, "AiocqhttpMessageEvent", AioEvent)
+    config = make_parser_config("bilibili")
+    config.search.recall_results = False
+    sender = sender_module.MessageSender(config, ParserService(config))
+    event = AioEvent()
+
+    await sender.recall_search_candidates(event, "42")
+
+    event.bot.delete_msg.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_new_search_selection_replaces_previous_sender_selection(
+    make_parser_config, monkeypatch
+):
+    config = make_parser_config("bilibili")
+    sender = sender_module.MessageSender(config, ParserService(config))
+    recall = AsyncMock()
+    sender.search_selections._recall_candidates = recall
+    event = Mock(unified_msg_origin="session", get_sender_id=Mock(return_value="user"))
+
+    first_id, first_filter = await sender.search_selections.begin(event)
+    sender.search_selections.set_message(event, first_id, "message-1")
+    second_id, _ = await sender.search_selections.begin(event)
+
+    assert not first_filter.active
+    assert not sender.search_selections.is_current(event, first_id)
+    assert sender.search_selections.is_current(event, second_id)
+    recall.assert_awaited_once_with(event, "message-1")
+
+
+@pytest.mark.asyncio
+async def test_search_candidate_send_and_recall_support_qq_official_group(
+    make_parser_config, monkeypatch
+):
+    class GroupMessage:
+        group_openid = "group-openid"
+
+    class C2CMessage:
+        pass
+
+    class DirectMessage:
+        pass
+
+    class Message:
+        pass
+
+    class QQEvent:
+        def __init__(self):
+            self.session = object()
+            self.session_id = "group-session"
+            self.message_obj = Mock(raw_message=GroupMessage())
+            self.bot = Mock()
+            self.bot.api._http.request = AsyncMock()
+
+        def chain_result(self, segments):
+            return segments
+
+    class Platform:
+        def __init__(self):
+            self._session_last_message_id = {"group-session": "sent-message-id"}
+            self.send_by_session = AsyncMock()
+
+    class Route:
+        def __init__(self, method, path, **params):
+            self.method = method
+            self.path = path
+            self.params = params
+
+    monkeypatch.setattr(sender_module, "QQOfficialMessageEvent", QQEvent)
+    monkeypatch.setattr(sender_module.botpy.message, "GroupMessage", GroupMessage)
+    monkeypatch.setattr(sender_module.botpy.message, "C2CMessage", C2CMessage)
+    monkeypatch.setattr(sender_module.botpy.message, "DirectMessage", DirectMessage)
+    monkeypatch.setattr(sender_module.botpy.message, "Message", Message)
+    monkeypatch.setattr(sender_module, "Route", Route)
+    config = make_parser_config("bilibili")
+    sender = sender_module.MessageSender(config, ParserService(config))
+    event = QQEvent()
+    event.bot.platform = Platform()
+
+    message_id = await sender.send_search_candidates(event, b"image-bytes")
+    await sender.recall_search_candidates(event, message_id)
+
+    event.bot.platform.send_by_session.assert_awaited_once()
+    route = event.bot.api._http.request.await_args.args[0]
+    assert route.method == "DELETE"
+    assert route.path == "/v2/groups/{group_openid}/messages/{message_id}"
+    assert route.params == {
+        "group_openid": "group-openid",
+        "message_id": "sent-message-id",
+    }

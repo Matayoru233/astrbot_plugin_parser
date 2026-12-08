@@ -42,6 +42,7 @@ PREFERRED_KEYWORDS = (
     "xiaohongshu.com",
 )
 
+
 def _iter_json_string_values(obj: Any):
     if isinstance(obj, dict):
         for value in obj.values():

@@ -21,7 +21,7 @@ from .result import (
     Platform,
     SendGroup,
 )
-from .search import SearchResult
+from .search import SearchBatch, SearchResult
 
 __all__ = [
     "AudioContent",
@@ -39,6 +39,7 @@ __all__ = [
     "ParseResultKwargs",
     "Platform",
     "SendGroup",
+    "SearchBatch",
     "TextContent",
     "VideoContent",
     "SearchResult",
