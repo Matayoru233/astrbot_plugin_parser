@@ -13,6 +13,9 @@ from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
 )
+from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
+    QQOfficialMessageEvent,
+)
 from astrbot.core.star.filter.command import GreedyStr
 from astrbot.core.utils.session_waiter import SessionController, session_waiter
 
@@ -24,7 +27,7 @@ from .core.sender import MessageSender
 from .core.service import ParserService
 from .core.utils.arbiter import ArbiterContext, EmojiLikeArbiter
 from .core.utils.selection import SearchSelectionFilter
-from .core.utils.share import extract_json_url
+from .core.utils.share import extract_json_url, extract_qq_card_url
 from .core.web_controller import WebController
 
 
@@ -352,20 +355,37 @@ class ParserPlugin(Star):
         ):
             return
 
+        is_qq_official = isinstance(event, QQOfficialMessageEvent)
+        raw_data = None
+        if is_qq_official:
+            raw_data = getattr(event.message_obj.raw_message, "raw_data", None)
         for seg in chain:
             if isinstance(seg, Json) and (url := extract_json_url(seg.data)):
                 text = url
                 break
+        else:
+            if is_qq_official:
+                text = extract_qq_card_url(text, raw_data) or text
 
         reply_seg = next((seg for seg in chain if isinstance(seg, Reply)), None)
-        if rules.enable_reply_parse and reply_seg and reply_seg.chain:
+        if rules.enable_reply_parse and reply_seg:
             reply_texts = []
-            for seg in reply_seg.chain:
+            for seg in reply_seg.chain or []:
                 if isinstance(seg, Plain):
                     reply_texts.append(seg.text)
                 elif isinstance(seg, Json):
                     reply_texts.append(extract_json_url(seg.data))
             reply_text = "".join(value for value in reply_texts if value)
+            if is_qq_official:
+                quoted_data = None
+                if (
+                    isinstance(raw_data, dict)
+                    and str(raw_data.get("message_type")) == "103"
+                ):
+                    elements = raw_data.get("msg_elements")
+                    if isinstance(elements, list) and elements:
+                        quoted_data = elements[0]
+                reply_text = extract_qq_card_url(reply_text, quoted_data) or reply_text
             if reply_text:
                 text = reply_text
 
