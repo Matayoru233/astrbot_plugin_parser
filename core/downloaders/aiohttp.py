@@ -117,8 +117,14 @@ class AiohttpDownloader:
         *,
         file_name: str | None = None,
         headers: dict[str, str] | None = None,
+        retries: int | None = None,
     ) -> Path:
-        """流式下载"""
+        """流式下载
+
+        Args:
+            retries: 覆盖「下载失败重试次数」；调用方自己会换备用链接时传 0，
+                避免在一个已知失败的直链上反复等 1+2+3 秒。
+        """
         if not file_name:
             file_name = generate_file_name(url)
         file_path = self.cfg.temp_dir / file_name
@@ -128,8 +134,8 @@ class AiohttpDownloader:
         partial_path = file_path.with_name(f".{uuid4().hex}.part")
         if headers is None:
             headers = self.default_headers
-        retries = self.cfg.network.download_retry_times
-        for attempt in range(retries + 1):
+        retry_limit = self.cfg.network.download_retry_times if retries is None else retries
+        for attempt in range(retry_limit + 1):
             try:
                 async with self.client.get(
                     url,
@@ -173,10 +179,14 @@ class AiohttpDownloader:
                 partial_path.replace(file_path)
                 return file_path
             except (ClientError, TimeoutError) as exc:
-                if attempt < retries:
+                if attempt < retry_limit:
                     await sleep(1 + attempt)
                     continue
-                logger.exception(f"下载失败 | url: {url}, file_path: {file_path}")
+                if retry_limit == 0:
+                    # 调用方自己会换备用链接，这种预期内的失败不刷完整堆栈
+                    logger.debug(f"下载失败（不重试） | url: {url}, 原因: {exc}")
+                else:
+                    logger.exception(f"下载失败 | url: {url}, file_path: {file_path}")
                 raise DownloadException("媒体下载失败") from exc
             finally:
                 try:
@@ -249,10 +259,13 @@ class AiohttpDownloader:
         *,
         img_name: str | None = None,
         headers: dict[str, str] | None = None,
+        retries: int | None = None,
     ) -> Path:
         if img_name is None:
             img_name = generate_file_name(url, ".jpg")
-        return await self.streamd(url, file_name=img_name, headers=headers)
+        return await self.streamd(
+            url, file_name=img_name, headers=headers, retries=retries
+        )
 
     async def download_imgs_without_raise(
         self,

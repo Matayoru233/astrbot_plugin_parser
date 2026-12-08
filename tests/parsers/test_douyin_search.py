@@ -3,9 +3,10 @@ from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from aiohttp import ClientError
 
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
-from data.plugins.astrbot_plugin_parser.core.models import SearchResult
+from data.plugins.astrbot_plugin_parser.core.models import MediaSource, SearchResult
 from data.plugins.astrbot_plugin_parser.core.parsers.douyin import DouyinParser
 from data.plugins.astrbot_plugin_parser.core.parsers.douyin.abogus import (
     ABogus,
@@ -192,7 +193,8 @@ async def test_parser_search_uses_configured_count(make_parser, monkeypatch):
     search_videos.assert_awaited_once_with("example", page=2, count=7)
 
 
-def test_search_thumbnail_uses_douyin_parser_headers(make_parser):
+@pytest.mark.asyncio
+async def test_search_thumbnail_uses_douyin_parser_headers(make_parser):
     parser = make_parser(DouyinParser, cookies="sessionid=test")
     result = SearchResult(
         platform="douyin",
@@ -203,10 +205,120 @@ def test_search_thumbnail_uses_douyin_parser_headers(make_parser):
     )
 
     media = parser.search_thumbnail(result)
-
     assert media is not None
+    await media.get_path()
+
     parser.downloader.download_img.assert_called_once()
     args, kwargs = parser.downloader.download_img.call_args
     assert args == (result.thumbnail,)
     assert kwargs["headers"]["Referer"] == "https://www.douyin.com/"
-    assert kwargs["headers"]["Cookie"] == "sessionid=test"
+    # 封面在 CDN 上，域内 Cookie 匹配不到就不该把登录态整包带过去
+    assert "Cookie" not in kwargs["headers"]
+
+
+def test_cover_candidates_order_and_dedup():
+    video = {
+        "cover": {
+            "url_list": [
+                "//p3-pc-sign.douyinpic.com/cover.jpg",
+                "//p9-pc-sign.douyinpic.com/cover.jpg",
+            ]
+        },
+        "origin_cover": {
+            "url_list": [
+                "//p9-pc-sign.douyinpic.com/cover.jpg",
+                "//p3-pc-sign.douyinpic.com/origin.jpg",
+            ]
+        },
+        "dynamic_cover": {"url_list": ["https://p3-pc-sign.douyinpic.com/dyn.webp"]},
+    }
+
+    # p3 节点会有一部分固定 403，同组里排到后面，但保留作备选
+    assert DouyinSearchClient._cover_candidates(video) == [
+        "https://p9-pc-sign.douyinpic.com/cover.jpg",
+        "https://p3-pc-sign.douyinpic.com/cover.jpg",
+        "https://p3-pc-sign.douyinpic.com/origin.jpg",
+        "https://p3-pc-sign.douyinpic.com/dyn.webp",
+    ]
+
+
+def test_normalize_search_row_keeps_thumbnail_fallbacks():
+    row = {
+        "aweme_info": {
+            "aweme_id": "1234567890123456",
+            "desc": "Example",
+            "video": {
+                "cover": {
+                    "url_list": [
+                        "//p3-pc-sign.douyinpic.com/cover.jpg",
+                        "//p9-pc-sign.douyinpic.com/cover.jpg",
+                    ]
+                },
+                "origin_cover": {
+                    "url_list": ["//p3-pc-sign.douyinpic.com/origin.jpg"]
+                },
+            },
+        }
+    }
+
+    result = DouyinSearchClient._normalize_search_row(row)
+
+    assert result is not None
+    assert result.thumbnail == "https://p9-pc-sign.douyinpic.com/cover.jpg"
+    assert result.thumbnail_fallbacks == (
+        "https://p3-pc-sign.douyinpic.com/cover.jpg",
+        "https://p3-pc-sign.douyinpic.com/origin.jpg",
+    )
+    assert "thumbnail_fallbacks" not in result.to_dict()
+
+
+@pytest.mark.asyncio
+async def test_search_thumbnail_falls_back_to_next_url(make_parser, tmp_path):
+    parser = make_parser(DouyinParser, cookies="sessionid=test")
+    calls: list[str] = []
+
+    def download_img(url, *, headers=None, img_name=None, retries=None):
+        calls.append(url)
+        if "p3-pc-sign" in url:
+            raise ClientError("403 Forbidden")
+        return MediaSource.from_path(tmp_path / "cover.jpg")
+
+    parser.downloader.download_img.side_effect = download_img
+    result = SearchResult(
+        platform="douyin",
+        item_id="1234567890123456",
+        title="Example",
+        url="https://www.douyin.com/video/1234567890123456",
+        thumbnail="https://p3-pc-sign.douyinpic.com/cover.jpg",
+        thumbnail_fallbacks=("https://p9-pc-sign.douyinpic.com/cover.jpg",),
+    )
+
+    media = parser.search_thumbnail(result)
+    assert media is not None
+    path = await media.get_path()
+
+    assert path.name == "cover.jpg"
+    assert calls == [
+        "https://p3-pc-sign.douyinpic.com/cover.jpg",
+        "https://p9-pc-sign.douyinpic.com/cover.jpg",
+    ]
+
+
+def test_share_page_reuses_configured_ttwid(make_parser):
+    parser = make_parser(DouyinParser, cookies="sessionid=test; ttwid=ttwid_from_config")
+
+    assert parser._has_ttwid() is True
+    headers = parser._sync_headers_for_url(
+        "https://www.iesdouyin.com/share/video/1234567890123456/"
+    )
+    assert "ttwid=ttwid_from_config" in headers["Cookie"]
+
+
+@pytest.mark.asyncio
+async def test_ensure_ttwid_does_not_block_when_register_fails(make_parser):
+    parser = make_parser(DouyinParser)
+    parser._session.post.side_effect = ClientError("register endpoint down")
+
+    await parser.ensure_ttwid()
+
+    assert parser._has_ttwid() is False

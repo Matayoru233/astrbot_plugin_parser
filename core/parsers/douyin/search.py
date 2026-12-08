@@ -364,14 +364,9 @@ class DouyinSearchClient:
         )
 
         cover = ""
-        for key in ("cover", "origin_cover", "dynamic_cover"):
-            image = video_data.get(key) or {}
-            url_list = image.get("url_list") or []
-            cover = next((str(url).strip() for url in url_list if str(url).strip()), "")
-            if cover:
-                break
-        if cover.startswith("//"):
-            cover = "https:" + cover
+        covers = cls._cover_candidates(video_data)
+        if covers:
+            cover = covers[0]
 
         return SearchResult(
             platform="douyin",
@@ -380,10 +375,36 @@ class DouyinSearchClient:
             url=f"https://www.douyin.com/video/{video_id}",
             subtitle=subtitle,
             thumbnail=cover,
+            thumbnail_fallbacks=tuple(covers[1:]),
             author=author,
             duration=duration,
             play_count=play_count,
         )
+
+    @staticmethod
+    def _cover_candidates(video_data: dict[str, Any]) -> list[str]:
+        """按可用性排列封面直链。
+
+        同一张封面会同时挂在 p3 / p9 等多个节点上，实测 p3-pc-sign 有相当一部分
+        固定返回 403（换 UA、Referer、Cookie 都无效），p9 稳定 200。所以同一组里
+        把 p3 排到后面，仍留作备选，主图下不动时还能按顺序再试。
+        """
+        candidates: list[str] = []
+        for key in ("cover", "origin_cover", "dynamic_cover"):
+            image = video_data.get(key) or {}
+            group: list[str] = []
+            for raw in image.get("url_list") or []:
+                url = str(raw).strip()
+                if url.startswith("//"):
+                    url = "https:" + url
+                if url and url not in group:
+                    group.append(url)
+            group.sort(key=lambda url: "//p3-pc-sign." in url)
+            for url in group:
+                if url not in candidates:
+                    candidates.append(url)
+        return candidates[:6]
+
 
     @staticmethod
     def _safe_int(value: Any) -> int:
