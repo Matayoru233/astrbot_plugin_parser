@@ -376,7 +376,7 @@ class BilibiliParser(BaseParser):
         if repost or (text and contents):
             media = contents + (repost.contents if repost else [])
             if media:
-                send_groups.append(SendGroup(contents=media, render=True))
+                send_groups.append(SendGroup(contents=media, render_card=True))
 
         return self.result(
             url=f"https://t.bilibili.com/{dynamic_info.id_str}",

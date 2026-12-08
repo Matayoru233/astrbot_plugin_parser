@@ -112,7 +112,6 @@ async def test_send_prepends_configured_card(make_parser_config, monkeypatch, tm
                     TextContent("post text"),
                     VideoContent(MediaSource.from_path(video_path)),
                 ],
-                render=False,
             )
         ],
     )
@@ -127,11 +126,12 @@ async def test_send_prepends_configured_card(make_parser_config, monkeypatch, tm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("configured_render", [False, True])
 async def test_group_render_override_controls_result_card(
-    make_parser_config, monkeypatch, tmp_path
+    make_parser_config, monkeypatch, tmp_path, configured_render
 ):
     config = make_parser_config("bilibili")
-    config.send.render_card = False
+    config.send.render_card = configured_render
     sender = sender_module.MessageSender(config, ParserService(config))
     card_path = tmp_path / "card.png"
     card_path.write_bytes(b"card")
@@ -140,8 +140,9 @@ async def test_group_render_override_controls_result_card(
     result = ParseResult(
         Platform("test", "Test"),
         send_groups=[
-            SendGroup(contents=[TextContent("without card")], render=False),
-            SendGroup(contents=[TextContent("with card")], render=True),
+            SendGroup(contents=[TextContent("without card")], render_card=False),
+            SendGroup(contents=[TextContent("with card")], render_card=True),
+            SendGroup(contents=[TextContent("default after first group")]),
         ],
     )
     event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
@@ -152,6 +153,7 @@ async def test_group_render_override_controls_result_card(
     assert [[type(segment) for segment in chain] for chain in chains] == [
         [Plain],
         [Image, Plain],
+        [Plain],
     ]
     render.assert_awaited_once_with(result)
 
@@ -171,11 +173,13 @@ def test_merge_threshold_applies_only_to_aiocqhttp(make_parser_config, monkeypat
     at_threshold = sender._merge_chains_if_needed(
         cast(AstrMessageEvent, AioEvent()), chains[:2]
     )
-    unchanged = sender._merge_chains_if_needed(cast(AstrMessageEvent, object()), chains)
+    unchanged = sender._merge_chains_if_needed(
+        cast(AstrMessageEvent, object()), chains, True
+    )
     forced = sender._merge_chains_if_needed(
         cast(AstrMessageEvent, AioEvent()), chains[:1], True
     )
-    threshold_forward = sender._merge_chains_if_needed(
+    skipped = sender._merge_chains_if_needed(
         cast(AstrMessageEvent, AioEvent()), chains, False
     )
 
@@ -185,7 +189,7 @@ def test_merge_threshold_applies_only_to_aiocqhttp(make_parser_config, monkeypat
     assert len(at_threshold) == 1 and isinstance(at_threshold[0][0], Nodes)
     assert unchanged == chains
     assert isinstance(forced[0][0], Nodes)
-    assert isinstance(threshold_forward[0][0], Nodes)
+    assert skipped == chains
 
 
 @pytest.mark.asyncio
@@ -236,8 +240,17 @@ async def test_send_preserves_explicit_message_groups(
 
 
 @pytest.mark.asyncio
-async def test_forward_threshold_counts_messages_across_groups(
-    make_parser_config, monkeypatch
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ((None, None), [["0", "1"]]),
+        ((None, False, None), ["0", "1", "2"]),
+        ((True, None), [["0"], "1"]),
+        ((None, None, False, None, None), [["0", "1"], "2", ["3", "4"]]),
+    ],
+)
+async def test_forward_overrides_and_threshold_across_groups(
+    make_parser_config, monkeypatch, overrides, expected
 ):
     class AioEvent:
         def __init__(self):
@@ -251,26 +264,28 @@ async def test_forward_threshold_counts_messages_across_groups(
 
     monkeypatch.setattr(sender_module, "AiocqhttpMessageEvent", AioEvent)
     config = make_parser_config("bilibili")
-    config.send.forward_threshold = 1
+    config.send.forward_threshold = 2
     sender = sender_module.MessageSender(config, ParserService(config))
     event = AioEvent()
     result = ParseResult(
         Platform("test", "Test"),
         send_groups=[
-            SendGroup(contents=[TextContent("first")]),
-            SendGroup(contents=[TextContent("second")]),
+            SendGroup(contents=[TextContent(str(index))], forward=forward)
+            for index, forward in enumerate(overrides)
         ],
     )
 
     assert await sender.send_parse_result(event, result)
 
-    event.send.assert_awaited_once()
-    [nodes] = event.send.call_args.args[0]
-    assert isinstance(nodes, Nodes)
-    assert [node.content for node in nodes.nodes] == [
-        [Plain("first")],
-        [Plain("second")],
-    ]
+    sent = []
+    for call in event.send.await_args_list:
+        [segment] = call.args[0]
+        if isinstance(segment, Nodes):
+            sent.append([node.content[0].text for node in segment.nodes])
+        else:
+            assert isinstance(segment, Plain)
+            sent.append(segment.text)
+    assert sent == expected
 
 
 @pytest.mark.asyncio

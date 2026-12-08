@@ -444,7 +444,7 @@ class PixivParser(BaseParser):
                         size=txt_path.stat().st_size,
                     )
                 ],
-                render=True,
+                render_card=True,
             )
         ]
 
@@ -515,7 +515,7 @@ class PixivParser(BaseParser):
                 )
             if not content_contents:
                 raise ParseException("未找到插画图片")
-        send_groups = [SendGroup(contents=content_contents, render=True)]
+        send_groups = [SendGroup(contents=content_contents, render_card=True)]
 
         extra: dict[str, Any] = {}
         if page_count > 1:
@@ -573,7 +573,7 @@ class PixivParser(BaseParser):
                 text=text,
                 url=f"{PIXIV_BASE}/artworks/{pid}",
                 contents=cover_contents,
-                send_groups=[SendGroup(contents=cover_contents, render=True)],
+                send_groups=[SendGroup(contents=cover_contents, render_card=True)],
                 timestamp=PixivHelper.parse_timestamp(create_date),
                 extra=extra,
             )
@@ -598,7 +598,7 @@ class PixivParser(BaseParser):
         send_groups: list[SendGroup] = [
             SendGroup(
                 contents=[FileContent(pdf_source, name=f"pixiv_{pid}.pdf")],
-                render=True,
+                render_card=True,
             )
         ]
 
