@@ -23,9 +23,11 @@ PRIORITY_PATHS = (
     ("news", "url"),
     ("news", "sourceUrl"),
     ("news", "shareUrl"),
-    ("music", "musicUrl"),
+    # 音乐卡片里 musicUrl 是直链（如网易云 song/media/outer/url），
+    # 直接下它等于跳过音质选择、也不出正常卡片；优先取页面地址。
     ("music", "jumpUrl"),
     ("music", "url"),
+    ("music", "musicUrl"),
 )
 
 PREFERRED_KEYWORDS = (
@@ -40,6 +42,13 @@ PREFERRED_KEYWORDS = (
     "xhslink.cn",
     "xhslink.com",
     "xiaohongshu.com",
+)
+
+DIRECT_MEDIA_HINTS = (
+    "music.163.com/song/media/outer/url",
+    ".mp3",
+    ".m4a",
+    ".flac",
 )
 
 QQ_CARD_TARGET_KEYS = (
@@ -69,6 +78,12 @@ QQ_CARD_ASSET_KEYS = {
     "sourcelogo",
 }
 QQ_CARD_FIELD_RE = re.compile(r"^\s*([a-zA-Z0-9_]+)\s*[:：]\s*(.+)$")
+
+
+def _is_direct_media(url: str) -> bool:
+    """判断是否为可直接下载的媒体直链（这类地址会跳过解析与音质选择）"""
+    lowered = url.lower()
+    return any(hint in lowered for hint in DIRECT_MEDIA_HINTS)
 
 
 def _iter_json_string_values(obj: Any):
@@ -131,10 +146,27 @@ def extract_json_url(data: dict | str) -> str | None:
 
     for keyword in PREFERRED_KEYWORDS:
         for url in candidates:
-            if keyword in url:
+            if keyword in url and not _is_direct_media(url):
                 return url
 
+    # 兜底：宁可走页面解析（能出卡片、能问音质），也不要直接拿媒体直链
+    for url in candidates:
+        if not _is_direct_media(url):
+            return url
+
     return candidates[0]
+
+
+URL_WITH_QUERY_RE = re.compile(r"(https?://[^\s?#]+)\?[A-Za-z0-9._~%&=+:/;,#@!$()*-]*")
+
+
+def redact_url_params(text: str) -> str:
+    """去掉文本中 URL 的查询参数，用于对外发送的提示文案。
+
+    小红书 xsec_token 之类的分享凭证挂在查询串上，整串回显到群里既难看，
+    又可能被他人拿去复用。只匹配 ASCII 查询串，避免吞掉紧跟的中文标点。
+    """
+    return URL_WITH_QUERY_RE.sub(r"\1", text)
 
 
 def extract_qq_card_url(text: str, raw_data: object = None) -> str | None:

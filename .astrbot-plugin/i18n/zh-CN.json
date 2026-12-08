@@ -1,15 +1,24 @@
 {
   "metadata": {
-    "display_name": "万能解析"
+    "display_name": "万能解析器"
   },
   "views": {
     "parser": {
-      "title": "万能解析",
+      "title": "万能解析器",
       "description": "解析分享链接、预览并下载媒体",
       "platforms": "解析平台",
       "sourceLabel": "链接、分享文案或搜索关键词",
       "placeholder": "粘贴链接、分享文案或作品编号",
       "testLinks": "测试链接",
+      "outputMode": "输出模式",
+      "modePlain": "普通模式",
+      "modeCard": "卡片模式",
+      "runTest": "测试",
+      "cardPreview": "卡片预览",
+      "renderingCard": "正在渲染卡片…",
+      "forwardHint": "以下为合并转发内容，非实际效果",
+      "forwardTitle": "合并转发",
+      "forwardCount": "共 {count} 条内容",
       "scrollLeft": "向左滚动平台",
       "scrollRight": "向右滚动平台",
       "result": "解析结果",
@@ -54,6 +63,7 @@
       },
       "parseAction": "解析",
       "searchAction": "搜索",
+      "homeAction": "返回首页 / 候选列表",
       "enterParseHint": "按 Enter 解析链接或分享文案",
       "enterSearchHint": "按 Enter 搜索",
       "searchPlaceholder": "输入关键词搜索",

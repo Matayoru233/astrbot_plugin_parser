@@ -42,6 +42,8 @@ BLOCKED_PCDN_DOMAINS = (
     "mountaintoys.cn",
     "nexusedgeio.com",
     "ahdohpiechei.com",
+    # 第三方 PCDN 节点：分片常下到一半被掐断（ContentLengthError）
+    "solseed.cn",
 )
 
 _VIDEO_PAGE_QUERY = (
@@ -125,7 +127,10 @@ class BilibiliParser(BaseParser):
         Returns:
             Search results that can be parsed by their video URLs.
         """
-        return await self.api_client.search_videos(keyword, page=page, count=count)
+        search_count = self.mycfg.search_count or 18
+        return await self.api_client.search_videos(
+            keyword, page=page, count=search_count
+        )
 
     def search_thumbnail(self, result: SearchResult) -> ImageContent | None:
         if not result.thumbnail:
@@ -376,7 +381,7 @@ class BilibiliParser(BaseParser):
         if repost or (text and contents):
             media = contents + (repost.contents if repost else [])
             if media:
-                send_groups.append(SendGroup(contents=media, render_card=True))
+                send_groups.append(SendGroup(contents=media))
 
         return self.result(
             url=f"https://t.bilibili.com/{dynamic_info.id_str}",
@@ -460,6 +465,7 @@ class BilibiliParser(BaseParser):
             contents=contents,
             text=current_text.strip(),
             # Keep text and images in their parsed order.
+            send_groups=([SendGroup(contents=contents)] if contents else []),
         )
 
     async def parse_live(self, room_id: int):

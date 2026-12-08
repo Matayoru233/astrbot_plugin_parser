@@ -66,6 +66,7 @@ async def test_parser_search_delegates_to_api_client(make_parser, monkeypatch):
         BilibiliParser,
         video_quality="720P",
         video_codec_list=["AVC"],
+        search_count=7,
     )
     result = SearchResult(
         platform="bilibili",
@@ -78,7 +79,7 @@ async def test_parser_search_delegates_to_api_client(make_parser, monkeypatch):
 
     assert parser.supports_search
     assert await parser.search("example", page=2, count=5) == [result]
-    search_videos.assert_awaited_once_with("example", page=2, count=5)
+    search_videos.assert_awaited_once_with("example", page=2, count=7)
 
 
 def test_search_thumbnail_uses_bilibili_search_referer(make_parser):

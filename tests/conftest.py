@@ -34,7 +34,14 @@ def make_parser_config(tmp_path: Path) -> Callable[..., PluginConfig]:
                 timeout=60,
                 recall_results=True,
             ),
-            send=SimpleNamespace(render_card=False, forward_threshold=4),
+            send=SimpleNamespace(
+                render_card=False,
+                forward_threshold=4,
+                audio_to_file=True,
+                show_download_fail_tip=True,
+                quality_prompt_timeout=30,
+                card_text_limit=2000,
+            ),
             parser=SimpleNamespace(**{name: SimpleNamespace(**settings)}),
         )
         return cast(PluginConfig, config)

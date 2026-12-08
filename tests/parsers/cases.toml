@@ -181,6 +181,7 @@ desc = "识别 bbs.nga.cn 主题链接。"
 url = "https://bbs.nga.cn/read.php?tid=45263995"
 webui = false
 
+# Source: insolitude610/astrbot_plugin_qzone_reader, commit 5fd202e.
 [pixiv.novel]
 desc = "识别小说链接并将正文转换为文本文件。"
 url = "https://www.pixiv.net/novel/show.php?id=29789175"
@@ -189,7 +190,6 @@ url = "https://www.pixiv.net/novel/show.php?id=29789175"
 desc = "公开插画"
 url = "https://www.pixiv.net/artworks/100000000"
 
-# Source: insolitude610/astrbot_plugin_qzone_reader, commit 5fd202e.
 [qzone.public_share]
 desc = "识别公开动态分享页并提取作者、正文和图片。"
 url = "https://mobile.qzone.qq.com/l?g=100&g_f=2000000034&res_uin=3150645611&appid=311&cellid=6b09cbbb7d94cf6a3e260700&source_g=84"
@@ -302,3 +302,27 @@ url = "https://www.zhihu.com/question/22164041/answer/148128347"
 [zhihu.pin]
 desc = "从想法 API 提取正文和图片。"
 url = "https://www.zhihu.com/pin/2064649194275714554"
+
+[qqmusic.song]
+desc = "解析 QQ 音乐歌曲分享短链，验证音质选择与歌曲发送。"
+url = "https://c6.y.qq.com/base/fcgi-bin/u?__=M4dvtv9UqFf5"
+
+[qqmusic.video]
+desc = "QQ音乐视频解析"
+url = "https://c6.y.qq.com/base/fcgi-bin/u?__=IOcyBxB2qfwF"
+
+[qqmusic.mv]
+desc = "QQ音乐MV解析"
+url = "https://c6.y.qq.com/base/fcgi-bin/u?__=fQ4y0iB2q2hi"
+
+[ncm.song]
+desc = "解析网易云音乐短链，验证歌曲、音质选择与音频发送。"
+url = "https://163cn.tv/bmHKnF1K"
+
+[ncm.note]
+desc = "网易云笔记解析"
+url = "https://163cn.tv/bmKJKjsI"
+
+[ncm.mv]
+desc = "网易云MV解析"
+url = "https://163cn.tv/bmKKgjSx"

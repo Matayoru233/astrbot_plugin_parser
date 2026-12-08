@@ -135,7 +135,15 @@ button:disabled { opacity: .55; cursor: default; }
 .secondary { background: var(--surface); border-color: var(--border); }
 .secondary:hover, .icon-button:hover { background: var(--hover-tint); }
 .parse-form { margin: 14px 0 0; display: grid; gap: 10px; }
-.input-controls { position: relative; display: flex; align-items: stretch; gap: 6px; min-width: 0; }
+.input-controls { position: relative; display: flex; align-items: stretch; gap: 6px; }
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.toolbar-row .action-hint { margin: 0; }
 .input-row {
   flex: 1 1 auto;
   min-width: 0;
@@ -331,4 +339,90 @@ dialog::backdrop { background: rgb(0 0 0 / .55); }
 
 @media (prefers-reduced-motion: reduce) {
   .platform-picker { scroll-behavior: auto; }
+}
+
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.mode-option {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 6px 14px;
+  border-radius: calc(var(--radius-control) - 4px);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color .18s ease, color .18s ease;
+}
+
+.mode-option:hover { color: var(--accent); }
+
+.mode-option[aria-pressed="true"] {
+  background: var(--active-tint);
+  color: var(--accent);
+}
+
+.card-preview {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+
+.card-preview img {
+  display: block;
+  max-width: 100%;
+  border-radius: var(--radius-card);
+  box-shadow: 0 6px 20px rgb(0 0 0 / .14);
+  cursor: zoom-in;
+}
+
+/* 合并转发折叠卡片（与 AstrBot 面板风格一致） */
+.forward-area { display: grid; gap: 8px; margin: 16px 0 0; }
+.forward-hint { color: var(--muted); font-size: 13px; }
+.forward-box {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--surface), var(--accent) 3%);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+.forward-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 16px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.forward-summary:hover { background: var(--hover-tint); }
+.forward-summary::-webkit-details-marker { display: none; }
+.forward-icon { display: inline-flex; flex: none; color: var(--accent); }
+.forward-label { display: grid; gap: 2px; min-width: 0; }
+.forward-label strong { font-size: 14px; font-weight: 600; }
+.forward-label small { color: var(--muted); font-size: 12px; }
+.forward-chevron {
+  display: inline-flex;
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+  transition: transform .18s ease;
+}
+.forward-box[open] .forward-chevron { transform: rotate(180deg); }
+.forward-box .items {
+  margin-top: 0;
+  padding: 4px 16px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
 }

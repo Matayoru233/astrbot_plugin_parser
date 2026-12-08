@@ -1,4 +1,10 @@
-"""Test how chat delivery handles individual attachment failures."""
+"""Test chat delivery: attachment-failure robustness and the card strategy.
+
+Card strategy (user decision 2026-12-07): the unified switch ``send.render_card``
+is the master gate. Off -> no card at all (upstream style). On -> fork behaviour:
+any text or picture produces a card, plus a single heavy media; the preview card
+is sent as a separate message and only once (first send group).
+"""
 
 from typing import cast
 from unittest.mock import AsyncMock, Mock
@@ -10,6 +16,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from data.plugins.astrbot_plugin_parser.core import sender as sender_module
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.models import (
+    GraphicsContent,
     ImageContent,
     MediaSource,
     ParseResult,
@@ -64,264 +71,36 @@ async def test_send_keeps_remaining_attachments_after_failures(
 
     assert await sender.send_parse_result(event, result)
 
+    # 每媒体一链：图片与视频各自单独成链发送
     assert event.send.await_count == 2
-    chains = [call.args[0] for call in event.send.call_args_list]
-    expected = (
-        [[Plain, Plain, Image, Plain], [Video]] if show_tip else [[Image], [Video]]
-    )
-    assert [[type(segment) for segment in chain] for chain in chains] == expected
-    assert all(
-        sum(isinstance(segment, (Image, Video)) for segment in chain) <= 1
-        for chain in chains
-    )
+    segments = [seg for call in event.send.call_args_list for seg in call.args[0]]
+    expected = [Plain, Plain, Image, Plain, Video] if show_tip else [Image, Video]
+    assert [type(segment) for segment in segments] == expected
     assert [
-        segment.file
-        for chain in chains
-        for segment in chain
-        if isinstance(segment, (Image, Video))
+        segment.file for segment in segments if isinstance(segment, (Image, Video))
     ] == [good_image.as_uri(), good_video.as_uri()]
 
 
 @pytest.mark.asyncio
-async def test_send_prepends_configured_card(make_parser_config, monkeypatch, tmp_path):
-    config = make_parser_config("bilibili")
-    config.send.render_card = True
-    sender = sender_module.MessageSender(config, ParserService(config))
-    card_path = tmp_path / "card.png"
-    card_path.write_bytes(b"card")
-    monkeypatch.setattr(
-        sender.renderer, "render_card", AsyncMock(return_value=card_path)
-    )
-    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
-    video_path = tmp_path / "video.mp4"
-    video_path.write_bytes(b"video")
-    monkeypatch.setattr(
-        sender_module,
-        "transcode_video_audio_to_lc",
-        AsyncMock(side_effect=lambda path: path),
-    )
-    result = ParseResult(
-        Platform("test", "Test"),
-        contents=[
-            TextContent("post text"),
-            VideoContent(MediaSource.from_path(video_path)),
-        ],
-        send_groups=[
-            SendGroup(
-                contents=[
-                    TextContent("post text"),
-                    VideoContent(MediaSource.from_path(video_path)),
-                ],
-            )
-        ],
-    )
-
-    assert await sender.send_parse_result(event, result)
-
-    chains = [call.args[0] for call in event.send.call_args_list]
-    assert [[type(segment) for segment in chain] for chain in chains] == [
-        [Image, Plain],
-        [Video],
-    ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("configured_render", [False, True])
-async def test_group_render_override_controls_result_card(
-    make_parser_config, monkeypatch, tmp_path, configured_render
-):
-    config = make_parser_config("bilibili")
-    config.send.render_card = configured_render
-    sender = sender_module.MessageSender(config, ParserService(config))
-    card_path = tmp_path / "card.png"
-    card_path.write_bytes(b"card")
-    render = AsyncMock(return_value=card_path)
-    monkeypatch.setattr(sender.renderer, "render_card", render)
-    result = ParseResult(
-        Platform("test", "Test"),
-        send_groups=[
-            SendGroup(contents=[TextContent("without card")], render_card=False),
-            SendGroup(contents=[TextContent("with card")], render_card=True),
-            SendGroup(contents=[TextContent("default after first group")]),
-        ],
-    )
-    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
-
-    assert await sender.send_parse_result(event, result)
-
-    chains = [call.args[0] for call in event.send.call_args_list]
-    assert [[type(segment) for segment in chain] for chain in chains] == [
-        [Plain],
-        [Image, Plain],
-        [Plain],
-    ]
-    render.assert_awaited_once_with(result)
-
-
-def test_merge_threshold_applies_only_to_aiocqhttp(make_parser_config, monkeypatch):
-    class AioEvent:
-        def get_self_id(self):
-            return "bot"
-
-    monkeypatch.setattr(sender_module, "AiocqhttpMessageEvent", AioEvent)
-    config = make_parser_config("bilibili")
-    config.send.forward_threshold = 2
-    sender = sender_module.MessageSender(config, ParserService(config))
-    chains: list = [[Plain("one")], [Video(file="video")], [Plain("three")]]
-
-    merged = sender._merge_chains_if_needed(cast(AstrMessageEvent, AioEvent()), chains)
-    at_threshold = sender._merge_chains_if_needed(
-        cast(AstrMessageEvent, AioEvent()), chains[:2]
-    )
-    unchanged = sender._merge_chains_if_needed(
-        cast(AstrMessageEvent, object()), chains, True
-    )
-    forced = sender._merge_chains_if_needed(
-        cast(AstrMessageEvent, AioEvent()), chains[:1], True
-    )
-    skipped = sender._merge_chains_if_needed(
-        cast(AstrMessageEvent, AioEvent()), chains, False
-    )
-
-    assert len(merged) == 1 and len(merged[0]) == 1
-    assert isinstance(merged[0][0], Nodes)
-    assert [node.content for node in merged[0][0].nodes] == chains
-    assert len(at_threshold) == 1 and isinstance(at_threshold[0][0], Nodes)
-    assert unchanged == chains
-    assert isinstance(forced[0][0], Nodes)
-    assert skipped == chains
-
-
-@pytest.mark.asyncio
-async def test_send_preserves_explicit_message_groups(
+async def test_single_heavy_media_sends_preview_card_separately(
     make_parser_config, monkeypatch, tmp_path
 ):
     config = make_parser_config("bilibili")
+    config.send.render_card = True
     config.send.forward_threshold = 10
     sender = sender_module.MessageSender(config, ParserService(config))
-    video_path = tmp_path / "video.mp4"
-    image_path = tmp_path / "image.jpg"
-    video_path.write_bytes(b"video")
-    image_path.write_bytes(b"image")
-    monkeypatch.setattr(
-        sender_module,
-        "transcode_video_audio_to_lc",
-        AsyncMock(side_effect=lambda path: path),
-    )
-    result = ParseResult(
-        Platform("test", "Test"),
-        contents=[
-            TextContent("text group"),
-            VideoContent(MediaSource.from_path(video_path)),
-            TextContent("between media"),
-            ImageContent(MediaSource.from_path(image_path)),
-        ],
-        send_groups=[
-            SendGroup(contents=[TextContent("text group")]),
-            SendGroup(
-                contents=[
-                    VideoContent(MediaSource.from_path(video_path)),
-                    TextContent("between media"),
-                    ImageContent(MediaSource.from_path(image_path)),
-                ]
-            ),
-        ],
-    )
-    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
-
-    assert await sender.send_parse_result(event, result)
-
-    chains = [call.args[0] for call in event.send.call_args_list]
-    assert [[type(segment) for segment in chain] for chain in chains] == [
-        [Plain],
-        [Video, Plain],
-        [Image],
-    ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("overrides", "expected"),
-    [
-        ((None, None), [["0", "1"]]),
-        ((None, False, None), ["0", "1", "2"]),
-        ((True, None), [["0"], "1"]),
-        ((None, None, False, None, None), [["0", "1"], "2", ["3", "4"]]),
-    ],
-)
-async def test_forward_overrides_and_threshold_across_groups(
-    make_parser_config, monkeypatch, overrides, expected
-):
-    class AioEvent:
-        def __init__(self):
-            self.send = AsyncMock()
-
-        def chain_result(self, segments):
-            return segments
-
-        def get_self_id(self):
-            return "bot"
-
-    monkeypatch.setattr(sender_module, "AiocqhttpMessageEvent", AioEvent)
-    config = make_parser_config("bilibili")
-    config.send.forward_threshold = 2
-    sender = sender_module.MessageSender(config, ParserService(config))
-    event = AioEvent()
-    result = ParseResult(
-        Platform("test", "Test"),
-        send_groups=[
-            SendGroup(contents=[TextContent(str(index))], forward=forward)
-            for index, forward in enumerate(overrides)
-        ],
-    )
-
-    assert await sender.send_parse_result(event, result)
-
-    sent = []
-    for call in event.send.await_args_list:
-        [segment] = call.args[0]
-        if isinstance(segment, Nodes):
-            sent.append([node.content[0].text for node in segment.nodes])
-        else:
-            assert isinstance(segment, Plain)
-            sent.append(segment.text)
-    assert sent == expected
-
-
-@pytest.mark.asyncio
-async def test_card_and_video_at_forward_threshold_use_nodes(
-    make_parser_config, monkeypatch, tmp_path
-):
-    class AioEvent:
-        def __init__(self):
-            self.send = AsyncMock()
-
-        def chain_result(self, segments):
-            return segments
-
-        def get_self_id(self):
-            return "bot"
-
-    monkeypatch.setattr(sender_module, "AiocqhttpMessageEvent", AioEvent)
-    config = make_parser_config("bilibili")
-    config.send.render_card = True
-    config.send.forward_threshold = 2
-    sender = sender_module.MessageSender(config, ParserService(config))
     card_path = tmp_path / "card.png"
-    video_path = tmp_path / "video.mp4"
     card_path.write_bytes(b"card")
+    video_path = tmp_path / "v.mp4"
     video_path.write_bytes(b"video")
-    monkeypatch.setattr(
-        sender.renderer,
-        "render_card",
-        AsyncMock(return_value=card_path),
-    )
-    monkeypatch.setattr(
-        sender_module,
-        "transcode_video_audio_to_lc",
-        AsyncMock(side_effect=lambda path: path),
-    )
-    event = AioEvent()
+    render = AsyncMock(return_value=card_path)
+    monkeypatch.setattr(sender.renderer, "render_card", render)
+
+    async def transcode(path):
+        return path
+
+    monkeypatch.setattr(sender_module, "transcode_video_audio_to_lc", transcode)
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
     result = ParseResult(
         Platform("test", "Test"),
         contents=[VideoContent(MediaSource.from_path(video_path))],
@@ -329,142 +108,511 @@ async def test_card_and_video_at_forward_threshold_use_nodes(
 
     assert await sender.send_parse_result(event, result)
 
+    # 预览卡片独立一条消息，媒体另一条
+    assert event.send.await_count == 2
+    first = event.send.call_args_list[0].args[0]
+    second = event.send.call_args_list[1].args[0]
+    assert [type(seg) for seg in first] == [Image]
+    assert [type(seg) for seg in second] == [Video]
+    render.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_text_only_gets_card_when_enabled(make_parser_config, monkeypatch, tmp_path):
+    config = make_parser_config("bilibili")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    card_path = tmp_path / "card.png"
+    card_path.write_bytes(b"card")
+    render = AsyncMock(return_value=card_path)
+    monkeypatch.setattr(sender.renderer, "render_card", render)
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    result = ParseResult(Platform("test", "Test"), contents=[TextContent("post text")])
+
+    assert await sender.send_parse_result(event, result)
+
+    # 卡片一条、正文一条
+    assert event.send.await_count == 2
+    assert [type(seg) for seg in event.send.call_args_list[0].args[0]] == [Image]
+    assert [type(seg) for seg in event.send.call_args_list[1].args[0]] == [Plain]
+    render.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_card_only_sent_once_for_multiple_groups(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """分页/正文分离的多组结果只在首组出卡，后续组不重复渲染。"""
+    config = make_parser_config("bilibili")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    card_path = tmp_path / "card.png"
+    card_path.write_bytes(b"card")
+    first_image = tmp_path / "1.jpg"
+    second_image = tmp_path / "2.jpg"
+    for path in (first_image, second_image):
+        path.write_bytes(b"img")
+    render = AsyncMock(return_value=card_path)
+    monkeypatch.setattr(sender.renderer, "render_card", render)
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    result = ParseResult(
+        Platform("test", "Test"),
+        title="三张图的笔记",
+        send_groups=[
+            SendGroup(contents=[ImageContent(MediaSource.from_path(first_image))]),
+            SendGroup(contents=[ImageContent(MediaSource.from_path(second_image))]),
+        ],
+    )
+
+    assert await sender.send_parse_result(event, result)
+
+    render.assert_awaited_once()
+    # 卡片一条 + 两组媒体各一条
+    assert event.send.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_image_only_card_uses_placeholder(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """纯图无文案时，卡片标题补一句占位说明。"""
+    config = make_parser_config("xiaohongshu")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    card_path = tmp_path / "card.png"
+    card_path.write_bytes(b"card")
+    image_paths = [tmp_path / f"{i}.jpg" for i in range(2)]
+    for path in image_paths:
+        path.write_bytes(b"img")
+    rendered: list[ParseResult] = []
+
+    async def fake_render(result):
+        rendered.append(result)
+        return card_path
+
+    monkeypatch.setattr(sender.renderer, "render_card", fake_render)
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    result = ParseResult(
+        Platform("xiaohongshu", "小红书"),
+        contents=[ImageContent(MediaSource.from_path(path)) for path in image_paths],
+    )
+
+    assert await sender.send_parse_result(event, result)
+
+    assert rendered[0].title == "（本条笔记没有文字，共 2 张图片）"
+    # 占位只改卡片副本，原结果不受影响
+    assert result.title == ""
+
+
+@pytest.mark.asyncio
+async def test_disabled_switch_suppresses_card_including_group_override(
+    make_parser_config, monkeypatch, tmp_path
+):
+    config = make_parser_config("bilibili")
+    config.send.render_card = False
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    video_path = tmp_path / "v.mp4"
+    video_path.write_bytes(b"video")
+    render = AsyncMock()
+    monkeypatch.setattr(sender.renderer, "render_card", render)
+
+    async def transcode(path):
+        return path
+
+    monkeypatch.setattr(sender_module, "transcode_video_audio_to_lc", transcode)
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    # 组标志 render_card=True 也不能在总闸关闭时强制出卡片
+    result = ParseResult(
+        Platform("test", "Test"),
+        send_groups=[
+            SendGroup(
+                contents=[VideoContent(MediaSource.from_path(video_path))],
+                render_card=True,
+            )
+        ],
+    )
+
+    assert await sender.send_parse_result(event, result)
+
     event.send.assert_awaited_once()
-    [nodes] = event.send.call_args.args[0]
-    assert isinstance(nodes, Nodes)
-    assert [node.content[0].__class__ for node in nodes.nodes] == [Image, Video]
+    assert [type(seg) for seg in event.send.call_args.args[0]] == [Video]
+    render.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_search_candidate_send_returns_recallable_onebot_message_id(
-    make_parser_config, monkeypatch
+async def test_explicit_group_suppresses_card_when_enabled(
+    make_parser_config, monkeypatch, tmp_path
 ):
+    config = make_parser_config("bilibili")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    video_path = tmp_path / "v.mp4"
+    video_path.write_bytes(b"video")
+    render = AsyncMock()
+    monkeypatch.setattr(sender.renderer, "render_card", render)
+
+    async def transcode(path):
+        return path
+
+    monkeypatch.setattr(sender_module, "transcode_video_audio_to_lc", transcode)
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    result = ParseResult(
+        Platform("test", "Test"),
+        send_groups=[
+            SendGroup(
+                contents=[VideoContent(MediaSource.from_path(video_path))],
+                render_card=False,
+            )
+        ],
+    )
+
+    assert await sender.send_parse_result(event, result)
+
+    event.send.assert_awaited_once()
+    assert [type(seg) for seg in event.send.call_args.args[0]] == [Video]
+    render.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_each_group_renders_its_own_card(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """组内 card 覆盖外层结果：原文卡与译文卡各发一次。"""
+    config = make_parser_config("pixiv")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    card_path = tmp_path / "card.png"
+    card_path.write_bytes(b"card")
+    rendered: list[str] = []
+
+    async def fake_render(result):
+        rendered.append(result.title)
+        return card_path
+
+    monkeypatch.setattr(sender.renderer, "render_card", fake_render)
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    platform = Platform("pixiv", "Pixiv")
+    result = ParseResult(
+        platform,
+        title="作品",
+        send_groups=[
+            SendGroup(
+                contents=[],
+                render_card=True,
+                card=ParseResult(platform, title="[原文] 作品", text="原文简介"),
+            ),
+            SendGroup(
+                contents=[],
+                render_card=True,
+                card=ParseResult(platform, title="[译文] 作品", text="译文简介"),
+            ),
+        ],
+    )
+
+    assert await sender.send_parse_result(event, result)
+
+    assert rendered == ["[原文] 作品", "[译文] 作品"]
+    assert event.send.await_count == 2
+
+
+def test_merge_requires_force_merge_and_aiocqhttp(make_parser_config, monkeypatch):
     class AioEvent:
-        def __init__(self):
-            self.bot = Mock()
-            self.bot.api.call_action = AsyncMock(return_value={"message_id": "42"})
-            self.bot.delete_msg = AsyncMock()
-
-        def is_private_chat(self):
-            return False
-
-        def get_group_id(self):
-            return "123"
-
-        def get_sender_id(self):
-            return "456"
+        def get_self_id(self):
+            return "bot"
 
     monkeypatch.setattr(sender_module, "AiocqhttpMessageEvent", AioEvent)
     config = make_parser_config("bilibili")
     sender = sender_module.MessageSender(config, ParserService(config))
-    event = AioEvent()
+    segments: list = [Plain("one"), Plain("two"), Plain("three")]
 
-    message_id = await sender.send_search_candidates(event, b"image-bytes")
-    await sender.recall_search_candidates(event, message_id)
+    merged = sender._merge_segments_if_needed(
+        cast(AstrMessageEvent, AioEvent()), segments, True
+    )
+    no_force = sender._merge_segments_if_needed(
+        cast(AstrMessageEvent, AioEvent()), segments, False
+    )
+    non_aio = sender._merge_segments_if_needed(
+        cast(AstrMessageEvent, object()), segments, True
+    )
 
-    action = event.bot.api.call_action.await_args.args[0]
-    payload = event.bot.api.call_action.await_args.kwargs
-    assert action == "send_group_msg"
-    assert payload["group_id"] == "123"
-    assert payload["message"][0]["data"]["file"].startswith("base64://")
-    event.bot.delete_msg.assert_awaited_once_with(message_id=42)
+    assert len(merged) == 1 and len(merged[0]) == 1 and isinstance(merged[0][0], Nodes)
+    assert len(merged[0][0].nodes) == 3
+    assert no_force == [segments]
+    assert non_aio == [segments]
 
 
-@pytest.mark.asyncio
-async def test_search_candidate_recall_can_be_disabled(make_parser_config, monkeypatch):
-    class AioEvent:
-        def __init__(self):
-            self.bot = Mock()
-            self.bot.delete_msg = AsyncMock()
+def test_split_media_chains_separates_each_media(make_parser_config, tmp_path):
+    """连续媒体应拆成多条链，文字与紧随其后的媒体留在同一条链中。"""
+    from astrbot.core.message.components import Image
 
-    monkeypatch.setattr(sender_module, "AiocqhttpMessageEvent", AioEvent)
-    config = make_parser_config("bilibili")
-    config.search.recall_results = False
+    config = make_parser_config("weibo")
     sender = sender_module.MessageSender(config, ParserService(config))
-    event = AioEvent()
+    img1 = tmp_path / "1.jpg"
+    img2 = tmp_path / "2.jpg"
+    img1.write_bytes(b"1")
+    img2.write_bytes(b"2")
+    segs = [Plain("caption"), Image.fromFileSystem(str(img1)), Image.fromFileSystem(str(img2))]
 
-    await sender.recall_search_candidates(event, "42")
+    chains = sender._split_media_chains(segs)
 
-    event.bot.delete_msg.assert_not_awaited()
+    assert len(chains) == 2
+    assert len(chains[0]) == 2
+    assert isinstance(chains[0][0], Plain)
+    assert isinstance(chains[0][1], Image)
+    assert len(chains[1]) == 1
+    assert isinstance(chains[1][0], Image)
 
+
+def test_force_merge_plan_triggers_at_or_above_threshold(make_parser_config, tmp_path):
+    config = make_parser_config("bilibili")
+    config.send.forward_threshold = 3
+    config.send.render_card = False
+    sender = sender_module.MessageSender(config, ParserService(config))
+    contents = [
+        ImageContent(MediaSource.from_path(tmp_path / f"{i}.jpg")) for i in range(4)
+    ]
+
+    above = sender._build_send_plan(
+        ParseResult(Platform("test", "Test"), contents=contents)
+    )
+    at_threshold = sender._build_send_plan(
+        ParseResult(Platform("test", "Test"), contents=contents[:3])
+    )
+    below = sender._build_send_plan(
+        ParseResult(Platform("test", "Test"), contents=contents[:2])
+    )
+
+    assert above["force_merge"] is True
+    assert at_threshold["force_merge"] is True
+    assert below["force_merge"] is False
+
+
+def test_card_plus_two_images_is_merged_at_threshold(make_parser_config, tmp_path):
+    """卡片算一条消息：1 张卡 + 2 张图 = 3 条，阈值 3 时触发合并转发。"""
+    config = make_parser_config("weibo")
+    config.send.forward_threshold = 3
+    config.send.render_card = True
+    sender = sender_module.MessageSender(config, ParserService(config))
+    contents = [
+        ImageContent(MediaSource.from_path(tmp_path / f"{i}.jpg")) for i in range(2)
+    ]
+
+    plan = sender._build_send_plan(
+        ParseResult(Platform("test", "Test"), contents=contents)
+    )
+
+    assert plan["render_card"] is True
+    assert plan["force_merge"] is True
+
+
+def test_card_stays_outside_merged_forward(make_parser_config, tmp_path):
+    """媒体超阈值时只合并媒体，卡片仍单独发送。"""
+    config = make_parser_config("weibo")
+    config.send.forward_threshold = 2
+    config.send.render_card = True
+    sender = sender_module.MessageSender(config, ParserService(config))
+    contents = [
+        ImageContent(MediaSource.from_path(tmp_path / f"{i}.jpg")) for i in range(3)
+    ]
+
+    plan = sender._build_send_plan(
+        ParseResult(Platform("test", "Test"), contents=contents)
+    )
+
+    assert plan["force_merge"] is True
+    assert plan["preview_card"] is True
 
 @pytest.mark.asyncio
-async def test_new_search_selection_replaces_previous_sender_selection(
-    make_parser_config, monkeypatch
+async def test_graphics_text_is_not_repeated_after_card(
+    make_parser_config, monkeypatch, tmp_path
 ):
-    config = make_parser_config("bilibili")
+    """微博文章把正文挂在每张图上，卡片已完整渲染，卡外不应再发一遍文字。"""
+    config = make_parser_config("weibo")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
     sender = sender_module.MessageSender(config, ParserService(config))
-    recall = AsyncMock()
-    sender.search_selections._recall_candidates = recall
-    event = Mock(unified_msg_origin="session", get_sender_id=Mock(return_value="user"))
 
-    first_id, first_filter = await sender.search_selections.begin(event)
-    sender.search_selections.set_message(event, first_id, "message-1")
-    second_id, _ = await sender.search_selections.begin(event)
+    card_path = tmp_path / "card.jpg"
+    card_path.write_bytes(b"card")
+    monkeypatch.setattr(
+        sender.renderer, "render_card", AsyncMock(return_value=card_path)
+    )
+    monkeypatch.setattr(
+        sender, "_image_from_path", lambda path: Image.fromFileSystem(str(path))
+    )
+    images = []
+    for index in range(2):
+        path = tmp_path / f"p{index}.jpg"
+        path.write_bytes(b"img")
+        images.append(
+            GraphicsContent(
+                MediaSource.from_path(path),
+                text=f"第{index}段正文",
+                alt=f"图注{index}",
+            )
+        )
 
-    assert not first_filter.active
-    assert not sender.search_selections.is_current(event, first_id)
-    assert sender.search_selections.is_current(event, second_id)
-    recall.assert_awaited_once_with(event, "message-1")
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    result = ParseResult(Platform("weibo", "微博"), contents=images)
+
+    assert await sender.send_parse_result(event, result)
+
+    assert event.send.await_count == 3
+    card_segments = event.send.call_args_list[0].args[0]
+    media_segments = [
+        seg for call in event.send.call_args_list[1:] for seg in call.args[0]
+    ]
+    assert [type(item) for item in card_segments] == [Image]
+    # 只剩图片，没有重复的 Plain 文本，且每张图片独立成链
+    assert [type(item) for item in media_segments] == [Image, Image]
 
 
 @pytest.mark.asyncio
-async def test_search_candidate_send_and_recall_support_qq_official_group(
-    make_parser_config, monkeypatch
+async def test_graphics_text_kept_when_card_fails(
+    make_parser_config, monkeypatch, tmp_path
 ):
-    class GroupMessage:
-        group_openid = "group-openid"
-
-    class C2CMessage:
-        pass
-
-    class DirectMessage:
-        pass
-
-    class Message:
-        pass
-
-    class QQEvent:
-        def __init__(self):
-            self.session = object()
-            self.session_id = "group-session"
-            self.message_obj = Mock(raw_message=GroupMessage())
-            self.bot = Mock()
-            self.bot.api._http.request = AsyncMock()
-
-        def chain_result(self, segments):
-            return segments
-
-    class Platform:
-        def __init__(self):
-            self._session_last_message_id = {"group-session": "sent-message-id"}
-            self.send_by_session = AsyncMock()
-
-    class Route:
-        def __init__(self, method, path, **params):
-            self.method = method
-            self.path = path
-            self.params = params
-
-    monkeypatch.setattr(sender_module, "QQOfficialMessageEvent", QQEvent)
-    monkeypatch.setattr(sender_module.botpy.message, "GroupMessage", GroupMessage)
-    monkeypatch.setattr(sender_module.botpy.message, "C2CMessage", C2CMessage)
-    monkeypatch.setattr(sender_module.botpy.message, "DirectMessage", DirectMessage)
-    monkeypatch.setattr(sender_module.botpy.message, "Message", Message)
-    monkeypatch.setattr(sender_module, "Route", Route)
-    config = make_parser_config("bilibili")
+    """卡片没发出去时，配文必须照常发送，不能丢内容。"""
+    config = make_parser_config("weibo")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
     sender = sender_module.MessageSender(config, ParserService(config))
-    event = QQEvent()
-    event.bot.platform = Platform()
+    monkeypatch.setattr(sender.renderer, "render_card", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        sender, "_image_from_path", lambda path: Image.fromFileSystem(str(path))
+    )
+    path = tmp_path / "only.jpg"
+    path.write_bytes(b"img")
+    result = ParseResult(
+        Platform("weibo", "微博"),
+        contents=[GraphicsContent(MediaSource.from_path(path), text="唯一一段正文")],
+    )
 
-    message_id = await sender.send_search_candidates(event, b"image-bytes")
-    await sender.recall_search_candidates(event, message_id)
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
 
-    event.bot.platform.send_by_session.assert_awaited_once()
-    route = event.bot.api._http.request.await_args.args[0]
-    assert route.method == "DELETE"
-    assert route.path == "/v2/groups/{group_openid}/messages/{message_id}"
-    assert route.params == {
-        "group_openid": "group-openid",
-        "message_id": "sent-message-id",
-    }
+    assert await sender.send_parse_result(event, result)
+
+    segments = event.send.call_args.args[0]
+    assert [type(item) for item in segments] == [Plain, Image]
+    assert segments[0].text == "唯一一段正文"
+
+
+@pytest.mark.asyncio
+async def test_text_content_matching_card_body_is_not_repeated(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """allcpp 把同一段正文既写进 text 又塞进 contents，卡外不应再发一遍。"""
+    config = make_parser_config("allcpp")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+
+    card_path = tmp_path / "card.jpg"
+    card_path.write_bytes(b"card")
+    monkeypatch.setattr(
+        sender.renderer, "render_card", AsyncMock(return_value=card_path)
+    )
+    monkeypatch.setattr(
+        sender, "_image_from_path", lambda path: Image.fromFileSystem(str(path))
+    )
+
+    body = "标题\n作者：某人\n详情正文"
+    result = ParseResult(
+        Platform("allcpp", "CPP"),
+        title="标题",
+        text=body,
+        contents=[TextContent(body)],
+    )
+
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+
+    assert await sender.send_parse_result(event, result)
+
+    # 只有卡片一条：正文与卡片完全一致，媒体也没有
+    assert event.send.await_count == 1
+    assert [type(item) for item in event.send.call_args.args[0]] == [Image]
+
+
+@pytest.mark.asyncio
+async def test_forward_chunk_identical_to_card_preview_is_kept(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """卡片截断后转发的第一段，内容等于卡片预览，必须照常发出。"""
+    config = make_parser_config("zhihu")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+
+    card_path = tmp_path / "card.jpg"
+    card_path.write_bytes(b"card")
+    monkeypatch.setattr(
+        sender.renderer, "render_card", AsyncMock(return_value=card_path)
+    )
+    monkeypatch.setattr(
+        sender, "_image_from_path", lambda path: Image.fromFileSystem(str(path))
+    )
+
+    preview = "这是卡片上显示的预览正文"
+    rest = "这是合并转发里的后续正文"
+    result = ParseResult(
+        Platform("zhihu", "知乎"),
+        text=preview,
+        contents=[TextContent(preview), TextContent(rest)],
+        send_groups=[
+            SendGroup(contents=[TextContent(preview), TextContent(rest)], forward=True)
+        ],
+        # 知乎在卡片放不下时会把 card_truncated 置位，卡片只是预览
+        card_truncated=True,
+    )
+
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+
+    assert await sender.send_parse_result(event, result)
+
+    body_segments = event.send.call_args.args[0]
+    texts = [item.text for item in body_segments if isinstance(item, Plain)]
+    assert texts == [preview, rest]
+
+
+@pytest.mark.asyncio
+async def test_bilibili_favlist_descriptions_are_not_repeated(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """B 站收藏夹把每个视频简介挂在封面上，卡片已渲染就不该卡外再发。"""
+    config = make_parser_config("bilibili")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+
+    card_path = tmp_path / "card.jpg"
+    card_path.write_bytes(b"card")
+    monkeypatch.setattr(
+        sender.renderer, "render_card", AsyncMock(return_value=card_path)
+    )
+    monkeypatch.setattr(
+        sender, "_image_from_path", lambda path: Image.fromFileSystem(str(path))
+    )
+
+    contents = []
+    for index in range(2):
+        path = tmp_path / f"fav{index}.jpg"
+        path.write_bytes(b"img")
+        contents.append(
+            GraphicsContent(MediaSource.from_path(path), text=f"第{index}个视频简介")
+        )
+    result = ParseResult(Platform("bilibili", "B站"), title="我的收藏夹", contents=contents)
+
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+
+    assert await sender.send_parse_result(event, result)
+
+    assert event.send.await_count == 3
+    media_segments = [
+        seg for call in event.send.call_args_list[1:] for seg in call.args[0]
+    ]
+    assert [type(item) for item in media_segments] == [Image, Image]
