@@ -307,6 +307,22 @@ url = "https://www.zhihu.com/pin/2064649194275714554"
 desc = "解析 QQ 音乐歌曲分享短链，验证音质选择与歌曲发送。"
 url = "https://c6.y.qq.com/base/fcgi-bin/u?__=M4dvtv9UqFf5"
 
+[qqmusic.video]
+desc = "QQ音乐视频解析"
+url = "https://c6.y.qq.com/base/fcgi-bin/u?__=IOcyBxB2qfwF"
+
+[qqmusic.mv]
+desc = "QQ音乐MV解析"
+url = "https://c6.y.qq.com/base/fcgi-bin/u?__=fQ4y0iB2q2hi"
+
 [ncm.song]
 desc = "解析网易云音乐短链，验证歌曲、音质选择与音频发送。"
 url = "https://163cn.tv/bmHKnF1K"
+
+[ncm.note]
+desc = "网易云笔记解析"
+url = "https://163cn.tv/bmKJKjsI"
+
+[ncm.mv]
+desc = "网易云MV解析"
+url = "https://163cn.tv/bmKKgjSx"

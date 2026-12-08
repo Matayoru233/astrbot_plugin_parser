@@ -329,7 +329,16 @@ class WebController:
                 }
 
             indexes = []
-            for content in result.contents:
+            display_contents = (
+                result.contents
+                if result.contents
+                else [
+                    item
+                    for group in result.send_groups
+                    for item in group.contents
+                ]
+            )
+            for content in display_contents:
                 if isinstance(content, TextContent):
                     indexes.append(add_media(WebMedia("text", content, status="ready")))
                     continue
