@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 from bilibili_api import get_selected_client, request_settings, select_client
 from bilibili_api.exceptions import ApiException
 from bilibili_api.opus import Opus
-from bilibili_api.video import Video, VideoCodecs, VideoQuality
+from bilibili_api.video import MP4StreamDownloadURL, Video, VideoCodecs, VideoQuality
 from msgspec import ValidationError, convert
 
 from astrbot.api import logger
@@ -15,7 +15,11 @@ from astrbot.api import logger
 from ...config import PluginConfig
 from ...constants import COMMON_HEADER
 from ...downloaders import AiohttpDownloader
-from ...exception import DownloadException, DurationLimitException
+from ...exception import (
+    DownloadException,
+    DownloadLimitException,
+    DurationLimitException,
+)
 from ...models import (
     AudioContent,
     Author,
@@ -279,7 +283,7 @@ class BilibiliParser(BaseParser):
         url = f"{VIDEO_BASE_URL}/{video_info.bvid}"
         url += f"?p={page_info.index + 1}" if page_info.index > 0 else ""
 
-        # 视频下载 task
+        # Fetch signed playback URLs when the media is requested.
         async def download_video():
             output_path = self.cfg.temp_dir / f"{video_info.bvid}-{page_num}.mp4"
             if output_path.exists():
@@ -292,7 +296,12 @@ class BilibiliParser(BaseParser):
             if not video_urls:
                 raise DownloadException("未找到视频下载地址")
             v_url = video_urls[0]
-            if audio_urls:
+            if not audio_urls:
+                source.url = v_url
+                return await self.downloader.streamd(
+                    v_url, file_name=output_path.name, backup_urls=video_urls[1:]
+                )
+            try:
                 return await self.downloader.download_av_and_merge(
                     v_url,
                     audio_urls[0],
@@ -300,10 +309,35 @@ class BilibiliParser(BaseParser):
                     video_backups=video_urls[1:],
                     audio_backups=audio_urls[1:],
                 )
-            source.url = v_url
-            return await self.downloader.streamd(
-                v_url, file_name=output_path.name, backup_urls=video_urls[1:]
-            )
+            except DownloadLimitException:
+                raise
+            except DownloadException:
+                logger.warning(
+                    f"Bilibili DASH download failed for {video_info.bvid} part "
+                    f"{page_info.index + 1}, trying HTML5 MP4"
+                )
+                playurl = await video.get_download_url(
+                    page_index=page_info.index, html5=True
+                )
+                playurl = playurl.get("video_info") or playurl
+                entries = playurl.get("durl") or []
+                if len(entries) != 1 or not str(playurl.get("format", "")).startswith(
+                    "mp4"
+                ):
+                    raise DownloadException("B站移动端未返回完整的 MP4 下载地址")
+                mp4 = MP4StreamDownloadURL(url=entries[0].get("url") or "")
+                candidates = _stream_urls(
+                    mp4, entries, bool(getattr(self.mycfg, "block_pcdn", False))
+                )
+                if not candidates:
+                    raise DownloadException("B站移动端未返回 MP4 下载地址")
+                path = await self.downloader.streamd(
+                    candidates[0],
+                    file_name=output_path.name,
+                    backup_urls=candidates[1:],
+                )
+                source.url = candidates[0]
+                return path
 
         source = MediaSource(download_video)
         dimensions = None
@@ -609,7 +643,6 @@ class BilibiliParser(BaseParser):
 
         from bilibili_api.video import (
             AudioStreamDownloadURL,
-            MP4StreamDownloadURL,
             VideoDownloadURLDataDetecter,
             VideoStreamDownloadURL,
         )
