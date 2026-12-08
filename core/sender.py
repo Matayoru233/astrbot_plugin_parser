@@ -268,11 +268,21 @@ class MessageSender:
         self,
         event: AstrMessageEvent,
         chains: list[list[BaseMessageComponent]],
-        forward: bool = False,
+        forward: bool | None = None,
     ) -> list[list[BaseMessageComponent]]:
-        if not isinstance(event, AiocqhttpMessageEvent) or not (
-            forward or len(chains) >= self.cfg.send.forward_threshold
-        ):
+        """Apply the forward override or configured threshold on aiocqhttp.
+
+        Args:
+            event: Chat event used to identify the adapter and sender.
+            chains: Ordered message chains eligible to be sent together.
+            forward: Explicit choice, or None to use the configured threshold.
+
+        Returns:
+            The chains to send, with one node per chain when merged.
+        """
+        if not isinstance(event, AiocqhttpMessageEvent) or forward is False:
+            return chains
+        if forward is None and len(chains) < self.cfg.send.forward_threshold:
             return chains
 
         nodes = Nodes([])
@@ -318,9 +328,13 @@ class MessageSender:
         groups = result.send_groups or [
             SendGroup(contents=list(self._iter_contents(result)))
         ]
-        delivery_chains: list[tuple[SendGroup, list[list[BaseMessageComponent]]]] = []
+        delivery_chains: list[tuple[bool | None, list[list[BaseMessageComponent]]]] = []
         for index, group in enumerate(groups):
-            render_card = group.render or (index == 0 and self.cfg.send.render_card)
+            render_card = (
+                group.render_card
+                if group.render_card is not None
+                else index == 0 and self.cfg.send.render_card
+            )
             segs = await self._build_segments(
                 result, group.contents, render_card=render_card
             )
@@ -338,26 +352,26 @@ class MessageSender:
             if chain:
                 chains.append(chain)
             if chains:
-                delivery_chains.append((group, chains))
+                # Adjacent default groups share a threshold without crossing an override.
+                if (
+                    group.forward is None
+                    and delivery_chains
+                    and delivery_chains[-1][0] is None
+                ):
+                    delivery_chains[-1][1].extend(chains)
+                else:
+                    delivery_chains.append((group.forward, chains))
 
         if not delivery_chains:
             if fallback := self._build_text_fallback(result):
-                delivery_chains.append((SendGroup(), [fallback]))
+                delivery_chains.append((groups[0].forward, [fallback]))
         if not delivery_chains:
             logger.warning("Parser result is empty. Skipping send.")
             return False
 
-        message_count = sum(len(chains) for _, chains in delivery_chains)
-        if (
-            isinstance(event, AiocqhttpMessageEvent)
-            and message_count >= self.cfg.send.forward_threshold
-        ):
-            all_chains = [chain for _, chains in delivery_chains for chain in chains]
-            delivery_chains = [(SendGroup(forward=True), all_chains)]
-
         all_sent = True
-        for group, chains in delivery_chains:
-            chains = self._merge_chains_if_needed(event, chains, group.forward)
+        for forward, chains in delivery_chains:
+            chains = self._merge_chains_if_needed(event, chains, forward)
             for chain in chains:
                 try:
                     await event.send(event.chain_result(chain))

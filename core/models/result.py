@@ -92,10 +92,10 @@ class SendGroup:
 
     contents: list[Content] = field(default_factory=list)
     """Content in this delivery batch, in send order."""
-    forward: bool = False
-    """Whether to force a forward message before the configured threshold."""
-    render: bool = False
-    """Whether to include the whole-result preview card in this batch."""
+    forward: bool | None = None
+    """Force or skip merged forwarding, or use the configured threshold when None."""
+    render_card: bool | None = None
+    """Include or skip the preview card, or use the sender default when None."""
 
 
 @dataclass(repr=False, slots=True)

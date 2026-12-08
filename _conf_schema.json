@@ -130,7 +130,7 @@
             },
             "forward_threshold": {
                 "description": "转发阈值",
-                "hint": "aiocqhttp 平台解析生成的总消息数超过此阈值时，将消息合并转发",
+                "hint": "在 aiocqhttp 平台上，连续使用默认转发策略的发送组达到此消息数时合并转发",
                 "type": "int",
                 "slider": {
                     "min": 0,

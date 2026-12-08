@@ -221,7 +221,7 @@ class SampleParser(BaseParser):
 
 - 常规结果只填 `contents`。需要指定内容次序时，提供有序的 `send_groups`，发送器会按顺序合并内容。 [知乎内容顺序示例](core/parsers/zhihu/__init__.py)
 
-- 信息卡开关和 aiocqhttp 合并转发阈值由发送配置控制。会话开关、命令文案、渲染和实际发送由调用层处理。 [发送实现](core/sender.py)
+- 发送组可通过 `render_card` 和 `forward` 显式覆盖信息卡渲染和合并转发。字段为 `None` 时使用发送配置中的信息卡开关和 aiocqhttp 合并转发阈值。会话开关、命令文案、渲染和实际发送由调用层处理。 [发送实现](core/sender.py)
 
 ## 可选登录
 
