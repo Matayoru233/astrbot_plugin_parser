@@ -3,10 +3,11 @@
 from asyncio import create_subprocess_exec, ensure_future, gather, sleep, to_thread
 from asyncio.subprocess import PIPE
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import aiofiles
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout
 from tqdm.asyncio import tqdm
 
 from astrbot.api import logger
@@ -117,6 +118,7 @@ class AiohttpDownloader:
         *,
         file_name: str | None = None,
         headers: dict[str, str] | None = None,
+        backup_urls: tuple[str, ...] = (),
     ) -> Path:
         """流式下载"""
         if not file_name:
@@ -125,65 +127,80 @@ class AiohttpDownloader:
         if file_path.exists():
             return file_path
 
-        partial_path = file_path.with_name(f".{uuid4().hex}.part")
         if headers is None:
             headers = self.default_headers
+        candidates = (url, *backup_urls)
         retries = self.cfg.network.download_retry_times
         for attempt in range(retries + 1):
-            try:
-                async with self.client.get(
-                    url,
-                    headers=headers,
-                    allow_redirects=True,
-                ) as response:
-                    if response.status >= 400:
-                        raise ClientError(f"HTTP {response.status} {response.reason}")
-                    content_length = response.content_length
-                    max_bytes = self.max_size * 1024 * 1024
-
-                    if content_length == 0:
-                        logger.warning(f"媒体 url: {url}, 大小为 0, 取消下载")
-                        raise ZeroSizeException
-                    if content_length and content_length > max_bytes:
-                        logger.warning(
-                            f"媒体 url: {url} 大小 {content_length / 1024 / 1024:.2f} MB 超过 {self.max_size} MB, 取消下载"
-                        )
-                        raise SizeLimitException
-
-                    downloaded = 0
-                    with self.get_progress_bar(file_name, content_length) as bar:
-                        async with aiofiles.open(partial_path, "wb") as file:
-                            async for chunk in response.content.iter_chunked(
-                                1024 * 1024
-                            ):
-                                downloaded += len(chunk)
-                                if downloaded > max_bytes:
-                                    raise SizeLimitException
-                                await file.write(chunk)
-                                bar.update(len(chunk))
-
-                    if downloaded == 0:
-                        logger.warning(f"媒体 url: {url}, 实际大小为 0, 取消下载")
-                        raise ZeroSizeException
-                    if content_length and downloaded < content_length:
-                        raise ClientError(
-                            f"HTTP payload incomplete {downloaded}/{content_length}"
-                        )
-
-                partial_path.replace(file_path)
-                return file_path
-            except (ClientError, TimeoutError) as exc:
-                if attempt < retries:
-                    await sleep(1 + attempt)
-                    continue
-                logger.exception(f"下载失败 | url: {url}, file_path: {file_path}")
-                raise DownloadException("媒体下载失败") from exc
-            finally:
+            for candidate in candidates:
                 try:
-                    await to_thread(partial_path.unlink, missing_ok=True)
-                except OSError as exc:
-                    logger.warning(f"Failed to remove {partial_path}: {exc}")
+                    await self._stream_once(candidate, file_path, headers)
+                except (ClientError, TimeoutError, ZeroSizeException) as exc:
+                    if not backup_urls:
+                        if isinstance(exc, ZeroSizeException):
+                            raise
+                        if attempt == retries:
+                            logger.exception(
+                                f"下载失败 | url: {url}, file_path: {file_path}"
+                            )
+                            raise DownloadException("媒体下载失败") from exc
+                        continue
+                    reason = (
+                        f"HTTP {exc.status}"
+                        if isinstance(exc, ClientResponseError)
+                        else type(exc).__name__
+                    )
+                    logger.warning(
+                        f"媒体下载节点不可用 | host: {urlsplit(candidate).hostname}, error: {reason}"
+                    )
+                    continue
+                if candidate != url:
+                    logger.info(
+                        f"媒体下载已切换备用节点 | host: {urlsplit(candidate).hostname}"
+                    )
+                return file_path
+            if attempt < retries:
+                await sleep(1 + attempt)
         raise DownloadException("媒体下载失败")
+
+    async def _stream_once(
+        self, url: str, file_path: Path, headers: dict[str, str]
+    ) -> None:
+        partial_path = file_path.with_name(f".{uuid4().hex}.part")
+        try:
+            async with self.client.get(
+                url, headers=headers, allow_redirects=True
+            ) as response:
+                response.raise_for_status()
+                content_length = response.content_length
+                max_bytes = self.max_size * 1024 * 1024
+                if content_length == 0:
+                    raise ZeroSizeException
+                if content_length and content_length > max_bytes:
+                    raise SizeLimitException
+
+                downloaded = 0
+                with self.get_progress_bar(file_path.name, content_length) as bar:
+                    async with aiofiles.open(partial_path, "wb") as file:
+                        async for chunk in response.content.iter_chunked(1024 * 1024):
+                            downloaded += len(chunk)
+                            if downloaded > max_bytes:
+                                raise SizeLimitException
+                            await file.write(chunk)
+                            bar.update(len(chunk))
+
+                if downloaded == 0:
+                    raise ZeroSizeException
+                if content_length and downloaded < content_length:
+                    raise ClientError(
+                        f"HTTP payload incomplete {downloaded}/{content_length}"
+                    )
+            partial_path.replace(file_path)
+        finally:
+            try:
+                await to_thread(partial_path.unlink, missing_ok=True)
+            except OSError as exc:
+                logger.warning(f"Failed to remove {partial_path}: {exc}")
 
     @staticmethod
     def get_progress_bar(desc: str, total: int | None = None) -> tqdm:
@@ -213,10 +230,13 @@ class AiohttpDownloader:
         *,
         video_name: str | None = None,
         headers: dict[str, str] | None = None,
+        backup_urls: tuple[str, ...] = (),
     ) -> Path:
         if video_name is None:
             video_name = generate_file_name(url, ".mp4")
-        return await self.streamd(url, file_name=video_name, headers=headers)
+        return await self.streamd(
+            url, file_name=video_name, headers=headers, backup_urls=backup_urls
+        )
 
     @defer_media(direct_url=True)
     async def download_audio(
@@ -225,10 +245,13 @@ class AiohttpDownloader:
         *,
         audio_name: str | None = None,
         headers: dict[str, str] | None = None,
+        backup_urls: tuple[str, ...] = (),
     ) -> Path:
         if audio_name is None:
             audio_name = generate_file_name(url, ".mp3")
-        return await self.streamd(url, file_name=audio_name, headers=headers)
+        return await self.streamd(
+            url, file_name=audio_name, headers=headers, backup_urls=backup_urls
+        )
 
     @defer_media(direct_url=True)
     async def download_file(
@@ -274,12 +297,18 @@ class AiohttpDownloader:
         *,
         output_path: Path,
         headers: dict[str, str] | None = None,
+        video_backups: tuple[str, ...] = (),
+        audio_backups: tuple[str, ...] = (),
     ) -> Path:
         """
         download video and audio file by url with stream and merge
         """
-        video = ensure_future(self.download_video(v_url, headers=headers))
-        audio = ensure_future(self.download_audio(a_url, headers=headers))
+        video = ensure_future(
+            self.download_video(v_url, headers=headers, backup_urls=video_backups)
+        )
+        audio = ensure_future(
+            self.download_audio(a_url, headers=headers, backup_urls=audio_backups)
+        )
         try:
             v_path, a_path = await gather(video, audio)
         finally:
