@@ -12,6 +12,7 @@ const expandedImage = byId("expanded-image");
 const toast = byId("toast");
 const parseButton = byId("parse-button");
 const platformSearchButton = byId("platform-search-button");
+const modeSwitch = byId("mode-switch");
 const actionHint = byId("action-hint");
 const platformSearchResults = byId("platform-search-results");
 const homeButton = byId("home-button");
@@ -24,6 +25,9 @@ let isComposing = false;
 let inputText = "";
 let resultData;
 let media = [];
+let cardIndex = null;
+let outputMode = "plain";
+let forwardThreshold = 4;
 const mediaUpdates = [];
 let selectedPlatform;
 let searchKeyword = "";
@@ -76,11 +80,11 @@ function localText(key, className) {
   return node;
 }
 
-function renderMedia(index, parent) {
+function renderMedia(index, parent, showCaptions = true) {
   const container = makeElement("div", "item");
   parent.append(container);
   const item = media[index];
-  if (item.text) container.append(makeElement("p", "copy", item.text));
+  if (showCaptions && item.text) container.append(makeElement("p", "copy", item.text));
   if (item.kind === "text") return;
 
   const body = makeElement("figure", "media");
@@ -202,12 +206,56 @@ function renderResult(data, fallbackUrl = "") {
 
   header.append(heading, actions);
   panel.append(header);
-  if (data.text && !data.items.some((index) => media[index].text === data.text)) {
+  const showCard = outputMode === "card" && cardIndex !== null && media[cardIndex]?.url;
+  if (showCard) {
+    const figure = makeElement("figure", "card-preview");
+    const img = document.createElement("img");
+    img.src = media[cardIndex].url;
+    img.alt = "卡片预览";
+    img.addEventListener("click", () => {
+      expandedImage.src = img.src;
+      imageDialog.showModal();
+    });
+    figure.append(img);
+    panel.append(figure);
+  }
+  if (!showCard && data.text && !data.items.some((index) => media[index].text === data.text)) {
     panel.append(makeElement("p", "copy", data.text));
   }
+  // 卡片模式：截断时卡片只是预览，完整图文按顺序进合并转发；
+  // 未截断时正文已全在卡片里，只补发原图，不再重复文字。
+  const truncated = showCard && Boolean(data.card_truncated);
+  const visibleIndexes = showCard
+    ? data.items.filter(
+        (index) => index !== cardIndex && (truncated || media[index]?.kind !== "text"),
+      )
+    : data.items;
+  const showCaptions = !showCard || truncated;
   const items = makeElement("div", "items");
-  for (const index of data.items) renderMedia(index, items);
-  if (data.items.length) panel.append(items);
+  for (const index of visibleIndexes) renderMedia(index, items, showCaptions);
+  if (visibleIndexes.length) {
+    const count = visibleIndexes.length;
+    if (data.force_merge || count + 1 >= forwardThreshold) {
+      const area = makeElement("section", "forward-area");
+      const hint = makeElement("p", "forward-hint", "此消息将通过合并转发发送，点击展开预览");
+      const box = makeElement("details", "forward-box");
+      const summary = makeElement("summary", "forward-summary");
+      const icon = makeElement("span", "forward-icon");
+      setIcon(icon, "messages");
+      const label = makeElement("span", "forward-label");
+      const title = makeElement("strong", "", "合并转发内容");
+      const meta = makeElement("small", "", `共 ${count} 条内容`);
+      label.append(title, meta);
+      const chevron = makeElement("span", "forward-chevron");
+      setIcon(chevron, "chevron-down");
+      summary.append(icon, label, chevron);
+      box.append(summary, items);
+      area.append(hint, box);
+      panel.append(area);
+    } else {
+      panel.append(items);
+    }
+  }
   if (data.repost) {
     const repost = makeElement("section", "repost");
     const title = makeElement("h3");
@@ -273,16 +321,21 @@ async function parseInput(text, platform) {
   platformSearchResults.hidden = true;
   resultContent.replaceChildren();
   resultData = undefined;
+  cardIndex = null;
   mediaUpdates.length = 0;
   updateStatus("parsing");
   try {
-    const payload = { text: inputText };
+    const payload = { text: inputText, mode: outputMode };
     if (platform) payload.platform = platform;
     const { id } = await bridge.apiPost("parse", payload);
     currentJob = id;
     while (true) {
       const state = await bridge.apiGet("result", { id });
       media = state.media;
+      cardIndex = state.card ?? null;
+      if (typeof state.forward_threshold === "number") {
+        forwardThreshold = state.forward_threshold;
+      }
       if (state.result && !resultData) {
         resultData = state.result;
         showResult();
@@ -394,6 +447,14 @@ byId("parse-form").addEventListener("submit", (event) => {
 });
 
 parseButton.addEventListener("click", () => parseInput(input.value));
+modeSwitch?.addEventListener("click", (event) => {
+  const button = event.target.closest(".mode-option");
+  if (!button || busy) return;
+  outputMode = button.dataset.mode === "card" ? "card" : "plain";
+  for (const option of modeSwitch.querySelectorAll(".mode-option")) {
+    option.setAttribute("aria-pressed", String(option === button));
+  }
+});
 platformSearchButton.addEventListener("click", searchInput);
 
 input.addEventListener("keydown", (event) => {

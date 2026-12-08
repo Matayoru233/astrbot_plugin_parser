@@ -39,8 +39,8 @@ __all__ = [
     "ParseResultKwargs",
     "Platform",
     "SendGroup",
-    "SearchBatch",
     "TextContent",
     "VideoContent",
+    "SearchBatch",
     "SearchResult",
 ]

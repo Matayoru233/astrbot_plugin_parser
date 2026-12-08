@@ -1,6 +1,6 @@
 import re
-from contextlib import aclosing
 from dataclasses import replace
+from contextlib import aclosing
 from functools import partial
 
 from astrbot.api import logger
@@ -20,27 +20,51 @@ from astrbot.core.star.filter.command import GreedyStr
 from astrbot.core.utils.session_waiter import SessionController, session_waiter
 
 from .core.config import PluginConfig
-from .core.models import LoginStatus
-from .core.public_api import ParserApi
+from .core.exception import ParseException
+from .core.models import LoginStatus, ParseResult
+from .core.quality_prompt import QualityChoice, QualityPromptManager
 from .core.search_renderer import SearchCandidateRenderer
 from .core.sender import MessageSender
 from .core.service import ParserService
 from .core.utils.arbiter import ArbiterContext, EmojiLikeArbiter
 from .core.utils.selection import SearchSelectionFilter
-from .core.utils.share import extract_json_url, extract_qq_card_url
+from .core.utils.share import (
+    extract_json_url,
+    extract_qq_card_url,
+    redact_url_params,
+)
 from .core.web_controller import WebController
+
+"""搜索结果候选的有效期（秒），超时后需重新搜索"""
+
+
+def _requires_mention(
+    event: AstrMessageEvent, mentioned_ids: set[str], self_id: str
+) -> bool:
+    """群聊是否必须先 @ 机器人。
+
+    完全由「解析规则 → 艾特触发」开关控制，对所有平台一视同仁：
+    开关打开时群聊必须 @ 机器人才解析，关闭时直接发链接即可。
+    """
+    return (
+        event.get_message_type() == MessageType.GROUP_MESSAGE
+        and self_id not in mentioned_ids
+        and "qq_official" not in mentioned_ids
+    )
 
 
 class ParserPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.cfg = PluginConfig(config, context=context)
-        self.service = ParserService(self.cfg)
+        self.service = ParserService(self.cfg, context)
         self.sender = MessageSender(self.cfg, self.service)
-        self.parser_api = ParserApi(self.service, self.sender)
         self.search_renderer = SearchCandidateRenderer(self.cfg)
         self.arbiter = EmojiLikeArbiter()
         self.web_controller = WebController(context, self.cfg, self.service)
+        self.quality_prompts = QualityPromptManager(
+            timeout=float(self.cfg.send.quality_prompt_timeout or 30)
+        )
 
     async def initialize(self) -> None:
         """Start the parser service when AstrBot loads the plugin."""
@@ -48,6 +72,7 @@ class ParserPlugin(Star):
 
     async def terminate(self) -> None:
         """Stop the parser service when AstrBot unloads the plugin."""
+        self.quality_prompts.cancel_all()
         await self.web_controller.close()
         await self.service.terminate()
 
@@ -271,9 +296,7 @@ class ParserPlugin(Star):
             except Exception as exc:
                 logger.warning("Failed to parse selected search item: %s", exc)
                 await selection_event.send(
-                    selection_event.plain_result(
-                        "The selected media could not be parsed."
-                    )
+                    selection_event.plain_result("所选内容解析失败，请检查链接后重试")
                 )
             finally:
                 await self.sender.search_selections.clear(
@@ -334,6 +357,9 @@ class ParserPlugin(Star):
             return
 
         text = event.message_str
+        # 音质选择的回复优先处理：只认发起人 + 同会话
+        if await self._handle_quality_reply(event, session_id):
+            return
         self_id = event.get_self_id()
         mentioned_ids: set[str] = set()
         for seg in chain:
@@ -341,11 +367,8 @@ class ParserPlugin(Star):
                 mentioned_ids.add(str(seg.qq))
             elif isinstance(seg, Plain):
                 mentioned_ids.update(re.findall(r"<@!?([^>\s]+)>", seg.text))
-        if (
-            rules.require_at_in_group
-            and event.get_message_type() == MessageType.GROUP_MESSAGE
-            and self_id not in mentioned_ids
-            and "qq_official" not in mentioned_ids
+        if rules.require_at_in_group and _requires_mention(
+            event, mentioned_ids, self_id
         ):
             return
         if (
@@ -394,104 +417,153 @@ class ParserPlugin(Star):
             if isinstance(event, AiocqhttpMessageEvent) and not event.is_private_chat()
             else None
         )
-        result = await self.service.parse_message(
-            text, session_id, before_parse=before_parse
-        )
-        if result is not None:
-            await self.sender.send_parse_result(event, result)
-
-    @filter.llm_tool(name="search_media")
-    async def llm_search_media(
-        self,
-        event: AstrMessageEvent,
-        keyword: str,
-        platform: str = "",
-    ) -> str:
-        """Search supported platforms and return media candidates with parseable URLs.
-
-        Args:
-            keyword(string): Search phrase for the media.
-            platform(string): Optional platform identifier such as bilibili, douyin,
-                or acfun. When omitted, searches platforms in configured order and
-                uses the first non-empty batch.
-
-        Returns:
-            Numbered media candidates with URLs that can be passed to
-            parse_media_url.
-        """
-        keyword = keyword.strip()
-        if not keyword:
-            return "Please provide a search keyword."
-
-        platforms = self.service.searchable_platforms()
-        requested_platform = platform.strip().casefold()
-        platform_name = ""
-        if requested_platform:
-            selected_platform = next(
-                (
-                    item
-                    for item in platforms
-                    if requested_platform
-                    in (item.name.casefold(), item.display_name.casefold())
-                ),
-                None,
-            )
-            if selected_platform is None:
-                options = ", ".join(
-                    f"{item.display_name} ({item.name})" for item in platforms
-                )
-                return f"Unsupported search platform. Available platforms: {options or 'none'}"
-            platform_name = selected_platform.name
-
         try:
-            batch = await self.service.search_batch(
-                keyword,
-                platform_name=platform_name,
-                count=self.cfg.search.result_limit,
+            result = await self.service.parse_message(
+                text, session_id, before_parse=before_parse
             )
-        except Exception:
-            logger.exception("Media search failed")
-            return "Media search failed."
+        except ParseException as exc:
+            await self._reply_parse_error(event, f"解析失败：{exc.message}")
+            return
+        except Exception as exc:
+            logger.error(f"解析异常: {exc}", exc_info=True)
+            await self._reply_parse_error(event, self._friendly_error(exc))
+            return
 
-        results = batch.results
-        if not results:
-            attempted = ", ".join(batch.attempted_platforms) or "none"
-            return f"No matching media found. Platforms tried: {attempted}."
-
-        platform_names = {item.name: item.display_name for item in platforms}
-        lines = [
-            f"Search platform: {platform_names.get(batch.platform, batch.platform)}",
-            f"Platforms tried: {', '.join(batch.attempted_platforms)}",
-            "Choose the candidate that best matches the user's request, then call parse_media_url with its URL to send the parsed media.",
-        ]
-        for index, result in enumerate(results, start=1):
-            details = [result.title]
-            if result.author:
-                details.append(f"Author: {result.author}")
-            if result.duration:
-                details.append(f"Duration: {result.duration}")
-            if result.subtitle:
-                details.append(result.subtitle)
-            details.append(f"URL: {result.url}")
-            lines.append(f"{index}. " + "\n   ".join(details))
-        return "\n".join(lines)
+        if result is None:
+            return
+        # 需要用户先选音质：发提示并挂起，选完再真正下载
+        prompt = (result.extra or {}).get("quality_prompt")
+        if prompt:
+            await self._ask_quality(event, session_id, prompt)
+            return
+        await self.sender.send_parse_result(event, result)
 
     @filter.llm_tool(name="parse_media_url")
     async def llm_parse_media_url(self, event: AstrMessageEvent, url: str) -> str:
-        """Parse and send media from a video, image collection, or audio URL.
+        """解析用户提供的视频、图集或音频链接并自动发送解析结果。
 
         Args:
-            url(string): URL of the media to parse.
-
-        Returns:
-            A status message describing the parse and send result.
+            url(string): 待解析的媒体链接
         """
         try:
-            result = await self.service.parse_url(url)
-            sent = await self.sender.send_parse_result(event, result)
-            if not sent:
-                return "Media parsing completed, but sending failed."
-            return "Media parsed and sent successfully."
+            if not await self.parse_and_send(event, url):
+                return "链接解析完成，但消息发送失败"
+            return "链接解析成功并已发送"
+        except Exception as e:
+            logger.error(f"[LLM Tool] Failed to parse URL {url}: {e}")
+            return f"解析链接失败: {e}"
+
+    async def parse_url(self, url: str) -> ParseResult:
+        """Parse a URL for other AstrBot plugins.
+
+        Args:
+            url: Link or platform-specific identifier to parse.
+
+        Returns:
+            The parsed media and metadata.
+        """
+        return await self.service.parse_url(url)
+
+    async def parse_and_send(self, event: AstrMessageEvent, url: str) -> bool:
+        """Parse a URL and send the result to the event's session.
+
+        Args:
+            event: The AstrBot event whose session receives the result.
+            url: Link or platform-specific identifier to parse.
+
+        Returns:
+            The result reported by the message sender.
+        """
+        result = await self.parse_url(url)
+        return await self.sender.send_parse_result(event, result)
+
+    async def _ask_quality(
+        self, event: AstrMessageEvent, umo: str, prompt: dict
+    ) -> None:
+        """发一条音质选择提示，并把这次解析挂起。"""
+        options: list[tuple[str, str]] = prompt["options"]
+        default: str = prompt["default"]
+        default_label = dict(options).get(default, options[0][1])
+        wait = int(self.quality_prompts.timeout)
+        lines = [
+            f"🎵 {prompt['title']}",
+            f"请选择音质（{wait} 秒内回复数字或关键词）：",
+        ]
+        lines.extend(
+            f"{index}. {label}" for index, (_, label) in enumerate(options, 1)
+        )
+        lines.append(f"不回复将按默认「{default_label}」发送")
+        try:
+            await event.send(event.chain_result([Plain("\n".join(lines))]))
+        except Exception as exc:  # noqa: BLE001 - 发不出提示就别挂起
+            logger.warning(f"[音质选择] 发送选择提示失败: {exc}")
+            return
+        self.quality_prompts.register(
+            QualityChoice(
+                umo=umo,
+                sender_id=str(event.get_sender_id()),
+                title=prompt["title"],
+                options=options,
+                default=default,
+                rebuild=prompt["rebuild"],
+                event=event,
+                send=self.sender.send_parse_result,
+            )
+        )
+
+    async def _handle_quality_reply(
+        self, event: AstrMessageEvent, umo: str
+    ) -> bool:
+        """处理音质选择回复；返回 True 表示这条消息已被消费。"""
+        sender_id = str(event.get_sender_id())
+        if not self.quality_prompts.get(umo, sender_id):
+            return False
+        quality = self.quality_prompts.match_reply(
+            umo, sender_id, event.message_str
+        )
+        if not quality:
+            # 不是选择：放行普通消息，保留待选状态与超时兜底。
+            return False
+        try:
+            result = await self.quality_prompts.choose(umo, sender_id, quality)
+        except ParseException as exc:
+            logger.warning(f"[音质选择] 解析失败: {exc.message}")
+            await self._reply_parse_error(event, f"解析失败：{exc.message}")
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.error(f"[音质选择] 按 {quality} 重新解析异常: {exc}", exc_info=True)
+            await self._reply_parse_error(event, self._friendly_error(exc))
+            return True
+        if result is None:
+            return False
+        await self.sender.send_parse_result(event, result)
+        return True
+
+    async def _reply_parse_error(self, event: AstrMessageEvent, message: str):
+        """解析失败时向会话发送提示，与 show_download_fail_tip 开关统一控制。"""
+        if not self.cfg.send.show_download_fail_tip:
+            logger.info(f"失败提示开关已关闭，跳过发送: {message}")
+            return
+        try:
+            # 提示里若回显 URL，去掉查询串（xsec_token 等分享凭证不应进群）
+            await event.send(event.chain_result([Plain(redact_url_params(message))]))
         except Exception as exc:
-            logger.error("[LLM Tool] Failed to parse URL %s: %s", url, exc)
-            return f"Failed to parse media URL: {exc}"
+            logger.warning(f"发送解析失败提示失败: {exc}")
+
+    @staticmethod
+    def _friendly_error(exc: Exception) -> str:
+        """把非 ParseException 的异常转成用户可读的中文提示。"""
+        msg = str(exc)
+        low = msg.lower()
+        if (
+            "failed to connect" in low
+            or "could not connect" in low
+            or "cannot connect" in low
+            or "connection" in low
+        ):
+            return "解析失败：网络连接异常，请稍后重试"
+        if "timeout" in low or "timed out" in low:
+            return "解析失败：请求超时，请稍后重试"
+        if "decode" in low or "encoding" in low or "codec" in low:
+            return "解析失败：页面编码异常"
+        return f"解析失败：{msg[:200]}"

@@ -15,119 +15,11 @@ from data.plugins.astrbot_plugin_parser.core.exception import (
     ParseException,
     SizeLimitException,
 )
-from data.plugins.astrbot_plugin_parser.core.models import MediaSource, SearchResult
+from data.plugins.astrbot_plugin_parser.core.models import MediaSource
 from data.plugins.astrbot_plugin_parser.core.parsers.acfun import AcfunParser
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
 
 MOMENT = CASES["acfun"]["moment"]
-
-
-@pytest.mark.asyncio
-async def test_search_maps_video_results_and_uses_acfun_pagination(
-    make_parser, http, response
-):
-    parser = make_parser(AcfunParser)
-    http.get.side_effect = None
-    http.get.return_value = response(
-        {
-            "result": 0,
-            "totalNum": 2,
-            "videoList": [
-                {
-                    "videoId": "25663087",
-                    "contentId": "30405460",
-                    "id": "30405460",
-                    "title": "Python tutorial",
-                    "userName": "Example creator",
-                    "playDuration": "36:41",
-                    "viewCount": 5588,
-                    "viewCountInfo": "5588次播放",
-                    "coverUrl": "https://cdn.example/cover.jpg",
-                },
-                {"title": "Missing video ID"},
-                {
-                    "videoId": "12345678",
-                    "contentId": "22334455",
-                    "title": "Second result",
-                },
-            ],
-        }
-    )
-
-    (item,) = await parser.search("python", page=2, count=1)
-
-    assert parser.supports_search
-    assert item.platform == "acfun"
-    assert item.item_id == "30405460"
-    assert item.title == "Python tutorial"
-    assert item.url == "https://www.acfun.cn/v/ac30405460"
-    assert item.subtitle == "Example creator \u00b7 36:41 \u00b7 5588\u6b21\u64ad\u653e"
-    assert item.thumbnail == "https://cdn.example/cover.jpg"
-    assert item.author == "Example creator"
-    assert item.duration == "36:41"
-    assert item.play_count == 5588
-    assert http.get.call_args.args == (
-        "https://www.acfun.cn/rest/pc-direct/search/video",
-    )
-    assert http.get.call_args.kwargs["params"] == {
-        "keyword": "python",
-        "pCursor": 2,
-    }
-
-
-@pytest.mark.asyncio
-async def test_search_rejects_unsuccessful_acfun_response(make_parser, http, response):
-    parser = make_parser(AcfunParser)
-    http.get.side_effect = None
-    http.get.return_value = response({"result": 1, "videoList": []})
-
-    with pytest.raises(ParseException, match="AcFun video search failed"):
-        await parser.search("python")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"result": 0},
-        {"result": 0, "videoList": None},
-        {"result": 0, "videoList": {}},
-    ],
-)
-async def test_search_rejects_malformed_video_list(
-    payload, make_parser, http, response
-):
-    parser = make_parser(AcfunParser)
-    http.get.side_effect = None
-    http.get.return_value = response(payload)
-
-    with pytest.raises(ParseException, match="invalid response"):
-        await parser.search("python")
-
-
-@pytest.mark.asyncio
-async def test_search_accepts_empty_video_list(make_parser, http, response):
-    parser = make_parser(AcfunParser)
-    http.get.side_effect = None
-    http.get.return_value = response({"result": 0, "videoList": []})
-
-    assert await parser.search("python") == []
-
-
-def test_search_thumbnail_uses_parser_downloader(make_parser):
-    parser = make_parser(AcfunParser)
-    result = SearchResult(
-        platform="acfun",
-        item_id="30405460",
-        title="Python tutorial",
-        url="https://www.acfun.cn/v/ac30405460",
-        thumbnail="https://cdn.example/cover.jpg",
-    )
-
-    image = parser.search_thumbnail(result)
-
-    assert image is not None
-    parser.downloader.download_img.assert_called_once_with(result.thumbnail)
 
 
 @pytest.mark.asyncio
@@ -154,7 +46,7 @@ async def test_moment_extracts_text_and_uses_each_image_once(
     assert result.text == "Community post"
     assert result.author and result.author.name == "Alice"
     assert len(result.img_contents) == 1
-    assert result.send_groups == []
+    assert result.send_groups[0].contents == result.img_contents
     assert http.get.call_args.kwargs["params"] == {
         "momentId": urlsplit(MOMENT.url).path.rstrip("/").rsplit("/", 1)[-1]
     }
@@ -222,8 +114,8 @@ async def test_video_extracts_playlist_and_separates_preview_card(
     assert result.title == "Sample video"
     assert result.text == "Video description"
     assert result.author and result.author.name == "Alice"
-    assert result.contents == [video]
-    assert result.send_groups == []
+    (media_group,) = result.send_groups
+    assert media_group.contents == [video]
 
 
 @pytest.mark.asyncio

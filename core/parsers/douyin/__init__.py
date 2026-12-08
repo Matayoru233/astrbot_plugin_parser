@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from random import choice
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlparse
@@ -17,6 +18,7 @@ from ...models import (
     Content,
     DynamicContent,
     ImageContent,
+    MediaSource,
     SearchResult,
     SendGroup,
     VideoContent,
@@ -75,18 +77,31 @@ class DouyinParser(BaseParser):
         Returns:
             Search results that can be parsed by their video URLs.
         """
-        return await self.search_client.search_videos(keyword, page=page, count=count)
+        search_count = self.mycfg.search_count or 18
+        return await self.search_client.search_videos(
+            keyword, page=page, count=search_count
+        )
 
     def search_thumbnail(self, result: SearchResult) -> ImageContent | None:
         if not result.thumbnail:
             return None
-        headers = self._sync_headers_for_url(result.thumbnail)
-        headers["Referer"] = "https://www.douyin.com/"
-        if self.cookiejar.cookies_str:
-            headers["Cookie"] = self.cookiejar.cookies_str
-        return ImageContent(
-            self.downloader.download_img(result.thumbnail, headers=headers)
-        )
+        urls = (result.thumbnail, *result.thumbnail_fallbacks)
+
+        async def load() -> Path:
+            last_error: Exception | None = None
+            for url in urls:
+                headers = self._sync_headers_for_url(url)
+                headers["Referer"] = "https://www.douyin.com/"
+                try:
+                    return await self.downloader.download_img(
+                        url, headers=headers, retries=0
+                    )
+                except Exception as exc:
+                    last_error = exc
+                    logger.debug(f"[抖音] 封面下载失败，换备用链接重试: {exc}")
+            raise last_error or ParseException("封面下载失败")
+
+        return ImageContent(MediaSource(load, url=result.thumbnail))
 
     def _set_cookies(self, cookies_str: str = ""):
         """设置cookie到请求头"""

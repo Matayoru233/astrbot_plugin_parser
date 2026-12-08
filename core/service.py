@@ -7,11 +7,16 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Seque
 from contextlib import AsyncExitStack, aclosing
 from pathlib import Path
 from stat import S_ISREG
+from typing import TYPE_CHECKING
 
 from astrbot.api import logger
 
+if TYPE_CHECKING:
+    from astrbot.api.star import Context
+
 from .config import PluginConfig
 from .exception import ParseException, SizeLimitException, UnsupportedLinkError
+from .long_text import CARD_TEXT_LIMIT, apply_long_text_rule
 from .models import (
     AudioContent,
     Content,
@@ -34,11 +39,45 @@ from .renderer import Renderer
 from .utils.debounce import Debouncer
 
 
+def _is_connection_error(exc: BaseException) -> bool:
+    """判断是否为「连不上」类错误；超时不重试（链路是通的，重试只会翻倍等待）。"""
+    if isinstance(exc, ConnectionError):
+        return True
+    text = str(exc).lower()
+    return any(
+        token in text
+        for token in (
+            "failed to connect",
+            "could not connect",
+            "connection refused",
+            "connection reset",
+        )
+    )
+
+
+def _api_error_text(code: int, raw: str) -> str:
+    """把 B 站接口错误码翻成中文，避免原样透传「啥都木有」。"""
+    mapping = {
+        -400: "请求参数有误",
+        -403: "无权访问，可能需要登录或大会员",
+        -404: "该内容不存在或已被删除",
+        -412: "请求被风控拦截，请稍后再试",
+        -509: "请求过于频繁，请稍后再试",
+        -10403: "该内容存在地区限制，当前网络无法访问",
+    }
+    reason = mapping.get(code)
+    if reason:
+        return f"B站：{reason}（错误码 {code}）"
+    return f"B站接口错误 {code}：{raw}"
+
+
 class ParserService:
     """Coordinate parsing, deduplication, and platform login."""
 
-    def __init__(self, config: PluginConfig) -> None:
+    def __init__(self, config: PluginConfig, context: "Context | None" = None) -> None:
         self._config = config
+        # 解析器需要 AstrBot 上下文才能调用大模型翻译；上游不传，本分支注入
+        self._context = context
         self.renderer = Renderer(config, self._load_card_media)
         self._debouncer = Debouncer(config)
         self._resources: AsyncExitStack | None = None
@@ -66,6 +105,8 @@ class ParserService:
                     continue
 
                 parser = cls(self._config)
+                # 翻译等能力需要 AstrBot 的上下文（获取已配置的大模型）
+                parser.context = getattr(self, "_context", None)
                 parsers[parser.platform.name] = parser
                 resources.push_async_callback(parser.close_session)
                 if parser.login_flow is not None:
@@ -119,6 +160,31 @@ class ParserService:
                 return keyword, match
         return None
 
+    async def _parse_with_recovery(
+        self, parser: BaseParser, keyword: str, match: re.Match[str]
+    ) -> ParseResult:
+        """解析器调用：连接类错误按配置重试，B 站错误码翻译成中文。"""
+        retries = getattr(self._config.network, "download_retry_times", 1)
+        try:
+            retries = int(retries if retries is not None else 1)
+        except (TypeError, ValueError):
+            retries = 1
+        retries = max(0, min(retries, 3))
+
+        for attempt in range(retries + 1):
+            try:
+                return await parser.parse(keyword, match)
+            except Exception as exc:
+                code = getattr(exc, "code", None)
+                if isinstance(code, int):
+                    raise ParseException(_api_error_text(code, str(exc))) from exc
+                if attempt >= retries or not _is_connection_error(exc):
+                    raise
+                logger.warning(
+                    f"[parser] 连接失败，1 秒后重试 ({attempt + 1}/{retries}): {exc}"
+                )
+                await asyncio.sleep(1)
+
     async def parse_url(
         self, url: str, *, platform_name: str | None = None
     ) -> ParseResult:
@@ -142,13 +208,36 @@ class ParserService:
                 keyword, match = parser.search_url(url)
             except ParseException as exc:
                 raise UnsupportedLinkError(str(exc)) from exc
-            return await parser.parse(keyword, match)
+            result = await self._parse_with_recovery(parser, keyword, match)
+        else:
+            matched = self._match_text(url)
+            if matched is None:
+                raise UnsupportedLinkError(f"未匹配到支持的解析器: {url}")
+            keyword, match = matched
+            result = await self._parse_with_recovery(
+                self._parser_map[keyword], keyword, match
+            )
+        # 非交互入口（LLM 工具、WebUI 测试页）无法挂起等用户回复，直接按默认音质解析
+        if prompt := (result.extra or {}).get("quality_prompt"):
+            result = await prompt["rebuild"](prompt["default"])
+        self._apply_long_text(result)
+        return result
 
-        matched = self._match_text(url)
-        if matched is None:
-            raise UnsupportedLinkError(f"未匹配到支持的解析器: {url}")
-        keyword, match = matched
-        return await self._parser_map[keyword].parse(keyword, match)
+    def _apply_long_text(self, result: ParseResult) -> None:
+        """Apply the shared card/forward rule to every platform.
+
+        平台自己声明了 ``card_text_limit`` 时优先，否则用发送设置里的全局值。
+        关闭预览卡片时也照常分段：正文仍要按 1200 字切开合并转发，
+        否则一整段超长文本会被 QQ 客户端直接截掉。
+        """
+        parser = self._parsers.get(result.platform.name)
+        platform_limit = getattr(getattr(parser, "mycfg", None), "card_text_limit", None)
+        global_limit = self._config.send.card_text_limit
+        # 旧配置缺字段时读到 None，不能当成 0（0 表示不限制），回落到默认值
+        if global_limit is None:
+            global_limit = CARD_TEXT_LIMIT
+        limit = global_limit if platform_limit is None else int(platform_limit)
+        apply_long_text_rule(result, limit=int(limit))
 
     async def load_media(
         self,
@@ -289,11 +378,12 @@ class ParserService:
             logger.warning(f"[parser] Skipping duplicate link: {link}")
             return None
 
-        result = await parser.parse(keyword, match)
+        result = await self._parse_with_recovery(parser, keyword, match)
         resource_id = self._get_resource_id(result)
         if self._debouncer.hit_resource(session_id, resource_id):
             logger.warning(f"[parser] Skipping duplicate resource: {resource_id}")
             return None
+        self._apply_long_text(result)
         return result
 
     def enabled_platforms(self) -> list[Platform]:
@@ -379,8 +469,7 @@ class ParserService:
             raise UnsupportedLinkError(
                 f"Search is unavailable for platform: {platform_name}"
             )
-        results = await parser.search(keyword, page=page, count=count)
-        return results[:count]
+        return await parser.search(keyword, page=page, count=count)
 
     def search_thumbnail(self, result: SearchResult) -> ImageContent | None:
         """Create a parser-managed thumbnail component for a search result.
