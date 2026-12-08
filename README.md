@@ -58,11 +58,11 @@ _✨ 万能解析器 ✨_
 > 因此强烈建议：**不要用主力账号的 cookies 做测试**，请使用小号或临时账号。
 >
 > - 上游仓库：[Zhalstar/astrbot_plugin_parser](https://github.com/Zhalstar/astrbot_plugin_parser)
-> - 本分支：[astrbot_plugin_parser-dev](https://github.com/Matayoru233/astrbot_plugin_parser/tree/astrbot_plugin_parser-dev)（当前版本 v2.1.1-fork.2）
+> - 本分支：[astrbot_plugin_parser-dev](https://github.com/Matayoru233/astrbot_plugin_parser/tree/astrbot_plugin_parser-dev)（当前版本 v2.1.1-fork.3）
 > - 旧版：[v1.6.24](https://github.com/Matayoru233/astrbot_plugin_parser/releases/tag/v1.6.24)（已存档，可随时回退）
 > - `main` 分支与上游 v2.1.1 保持一致，不含本分支的改动
 >
-> 分支内的版本号标记为 v2.1.1-fork.2，仅用于区分个人改动，不代表上游发行版本。
+> 分支内的版本号标记为 v2.1.1-fork.3，仅用于区分个人改动，不代表上游发行版本。
 
 本插件目标：凡是链接皆可解析！尽请期待更新（如果可以,请提交PR）
 
@@ -147,7 +147,7 @@ QQ 音乐与网易云音乐的音质差异很大（128k 到母带 140MB+），�
 ```
 
 - 目前支持 **B站** 与 **抖音**，平台名可写中文展示名或英文名（`bili` / `douyin`）
-- 返回一张候选图（封面 + 标题 + 作者 / 时长），**60 秒内回复序号**即可解析对应视频，其他人回复无效
+- 返回一张候选图（封面 + 标题 + 作者 / 时长），**60 秒内回复序号**即可解析对应视频，其他人回复无效；超时需重新发送命令
 - 候选数量取平台配置里的「搜索结果数量」（默认 18，抖音上限 15）
 - 抖音单次最多返回 **15 条**：接口 `count` 大于 15 时会退化成无关推荐，插件已自动封顶；搜索需要配置抖音 Cookie
 - 抖音搜索内置 `a_bogus` 签名与真实 `msToken` 换取，不需要额外安装浏览器或 Node
