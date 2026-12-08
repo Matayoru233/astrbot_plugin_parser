@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
 import pytest
+from aiohttp import ClientError
 
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.models import DynamicContent
@@ -127,3 +128,23 @@ async def test_video_uses_probe_result_or_play_address(
         probed_url if size else "https://cdn.example/aweme/play/?video_id=sample",
     )
     assert downloader.download_img.call_args.args == (cover,)
+
+
+def test_configured_ttwid_is_reused_for_share_page(make_parser):
+    parser = make_parser(DouyinParser, cookies="sessionid=test; ttwid=ttwid_from_config")
+
+    assert parser._has_ttwid() is True
+    headers = parser._sync_headers_for_url(
+        "https://www.iesdouyin.com/share/video/1234567890123456/"
+    )
+    assert "ttwid=ttwid_from_config" in headers["Cookie"]
+
+
+@pytest.mark.asyncio
+async def test_ensure_ttwid_does_not_block_when_register_fails(make_parser):
+    parser = make_parser(DouyinParser)
+    parser._session.post.side_effect = ClientError("register endpoint down")
+
+    await parser.ensure_ttwid()
+
+    assert parser._has_ttwid() is False
