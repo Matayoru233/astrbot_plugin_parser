@@ -269,6 +269,8 @@ class MessageSender:
         event: AstrMessageEvent,
         chains: list[list[BaseMessageComponent]],
         forward: bool | None = None,
+        *,
+        node_name: str,
     ) -> list[list[BaseMessageComponent]]:
         """Apply the forward override or configured threshold on aiocqhttp.
 
@@ -276,6 +278,7 @@ class MessageSender:
             event: Chat event used to identify the adapter and sender.
             chains: Ordered message chains eligible to be sent together.
             forward: Explicit choice, or None to use the configured threshold.
+            node_name: Display name of the source platform.
 
         Returns:
             The chains to send, with one node per chain when merged.
@@ -288,7 +291,7 @@ class MessageSender:
         nodes = Nodes([])
         self_id = event.get_self_id()
         for chain in chains:
-            nodes.nodes.append(Node(uin=self_id, name="解析器", content=chain))
+            nodes.nodes.append(Node(uin=self_id, name=node_name, content=chain))
         return [[nodes]]
 
     @staticmethod
@@ -371,7 +374,9 @@ class MessageSender:
 
         all_sent = True
         for forward, chains in delivery_chains:
-            chains = self._merge_chains_if_needed(event, chains, forward)
+            chains = self._merge_chains_if_needed(
+                event, chains, forward, node_name=result.platform.display_name
+            )
             for chain in chains:
                 try:
                     await event.send(event.chain_result(chain))

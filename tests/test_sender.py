@@ -169,18 +169,20 @@ def test_merge_threshold_applies_only_to_aiocqhttp(make_parser_config, monkeypat
     sender = sender_module.MessageSender(config, ParserService(config))
     chains: list = [[Plain("one")], [Video(file="video")], [Plain("three")]]
 
-    merged = sender._merge_chains_if_needed(cast(AstrMessageEvent, AioEvent()), chains)
+    merged = sender._merge_chains_if_needed(
+        cast(AstrMessageEvent, AioEvent()), chains, node_name="Test"
+    )
     at_threshold = sender._merge_chains_if_needed(
-        cast(AstrMessageEvent, AioEvent()), chains[:2]
+        cast(AstrMessageEvent, AioEvent()), chains[:2], node_name="Test"
     )
     unchanged = sender._merge_chains_if_needed(
-        cast(AstrMessageEvent, object()), chains, True
+        cast(AstrMessageEvent, object()), chains, True, node_name="Test"
     )
     forced = sender._merge_chains_if_needed(
-        cast(AstrMessageEvent, AioEvent()), chains[:1], True
+        cast(AstrMessageEvent, AioEvent()), chains[:1], True, node_name="Test"
     )
     skipped = sender._merge_chains_if_needed(
-        cast(AstrMessageEvent, AioEvent()), chains, False
+        cast(AstrMessageEvent, AioEvent()), chains, False, node_name="Test"
     )
 
     assert len(merged) == 1 and len(merged[0]) == 1
@@ -332,6 +334,7 @@ async def test_card_and_video_at_forward_threshold_use_nodes(
     event.send.assert_awaited_once()
     [nodes] = event.send.call_args.args[0]
     assert isinstance(nodes, Nodes)
+    assert [node.name for node in nodes.nodes] == ["Test", "Test"]
     assert [node.content[0].__class__ for node in nodes.nodes] == [Image, Video]
 
 
