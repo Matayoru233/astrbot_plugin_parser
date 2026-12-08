@@ -80,11 +80,11 @@ function localText(key, className) {
   return node;
 }
 
-function renderMedia(index, parent) {
+function renderMedia(index, parent, showCaptions = true) {
   const container = makeElement("div", "item");
   parent.append(container);
   const item = media[index];
-  if (item.text) container.append(makeElement("p", "copy", item.text));
+  if (showCaptions && item.text) container.append(makeElement("p", "copy", item.text));
   if (item.kind === "text") return;
 
   const body = makeElement("figure", "media");
@@ -206,13 +206,35 @@ function renderResult(data, fallbackUrl = "") {
 
   header.append(heading, actions);
   panel.append(header);
-  if (data.text && !data.items.some((index) => media[index].text === data.text)) {
+  const showCard = outputMode === "card" && cardIndex !== null && media[cardIndex]?.url;
+  if (showCard) {
+    const figure = makeElement("figure", "card-preview");
+    const img = document.createElement("img");
+    img.src = media[cardIndex].url;
+    img.alt = "卡片预览";
+    img.addEventListener("click", () => {
+      expandedImage.src = img.src;
+      imageDialog.showModal();
+    });
+    figure.append(img);
+    panel.append(figure);
+  }
+  if (!showCard && data.text && !data.items.some((index) => media[index].text === data.text)) {
     panel.append(makeElement("p", "copy", data.text));
   }
+  // 卡片模式：截断时卡片只是预览，完整图文按顺序进合并转发；
+  // 未截断时正文已全在卡片里，只补发原图，不再重复文字。
+  const truncated = showCard && Boolean(data.card_truncated);
+  const visibleIndexes = showCard
+    ? data.items.filter(
+        (index) => index !== cardIndex && (truncated || media[index]?.kind !== "text"),
+      )
+    : data.items;
+  const showCaptions = !showCard || truncated;
   const items = makeElement("div", "items");
-  for (const index of data.items) renderMedia(index, items);
-  if (data.items.length) {
-    const count = data.items.length;
+  for (const index of visibleIndexes) renderMedia(index, items, showCaptions);
+  if (visibleIndexes.length) {
+    const count = visibleIndexes.length;
     if (data.force_merge || count + 1 >= forwardThreshold) {
       const area = makeElement("section", "forward-area");
       const hint = makeElement("p", "forward-hint", "此消息将通过合并转发发送，点击展开预览");
@@ -247,21 +269,7 @@ function renderResult(data, fallbackUrl = "") {
 function showResult() {
   if (showingSearchCandidates) return;
   mediaUpdates.length = 0;
-  const fragment = document.createDocumentFragment();
-  if (cardIndex !== null && media[cardIndex]?.url) {
-    const figure = makeElement("figure", "card-preview");
-    const img = document.createElement("img");
-    img.src = media[cardIndex].url;
-    img.alt = "卡片预览";
-    img.addEventListener("click", () => {
-      expandedImage.src = img.src;
-      imageDialog.showModal();
-    });
-    figure.append(img);
-    fragment.append(figure);
-  }
-  fragment.append(renderResult(resultData, inputText));
-  resultContent.replaceChildren(fragment);
+  resultContent.replaceChildren(renderResult(resultData, inputText));
   translate(results);
 }
 
