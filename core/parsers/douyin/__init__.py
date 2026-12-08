@@ -98,11 +98,18 @@ class DouyinParser(BaseParser):
     def _sync_headers_for_url(self, url: str) -> dict[str, str]:
         headers = self.ios_headers.copy()
         headers.pop("Cookie", None)
-        if cookies_str := self.cookiejar.get_cookie_header_for_url(url):
+        cookies_str = self.cookiejar.get_cookie_header_for_url(url)
+        if self._is_iesdouyin_url(url):
+            if not cookies_str:
+                cookies_str = self.cookiejar.get_cookie_header(domain="iesdouyin.com")
+            # 配置里的 ttwid 挂在 .douyin.com 下，跨域到分享页浏览器不会自动带上，
+            # 这里手动补进去；实测分享页只带这一个 ttwid 也能拿到完整 _ROUTER_DATA。
+            if "ttwid=" not in cookies_str and (ttwid := self._find_ttwid()):
+                cookies_str = (
+                    f"{cookies_str}; ttwid={ttwid}" if cookies_str else f"ttwid={ttwid}"
+                )
+        if cookies_str:
             headers["Cookie"] = cookies_str
-        elif self._is_iesdouyin_url(url):
-            if cookies_str := self.cookiejar.get_cookie_header(domain="iesdouyin.com"):
-                headers["Cookie"] = cookies_str
         return headers
 
     @staticmethod
@@ -110,9 +117,15 @@ class DouyinParser(BaseParser):
         hostname = urlparse(url).hostname or ""
         return hostname == "iesdouyin.com" or hostname.endswith(".iesdouyin.com")
 
+    def _find_ttwid(self) -> str:
+        """从任意域的 Cookie 里找 ttwid，配置给的通常挂在 .douyin.com 下"""
+        for cookie in self.cookiejar.cookies:
+            if cookie.name == "ttwid" and cookie.value:
+                return cookie.value
+        return ""
+
     def _has_ttwid(self) -> bool:
-        cookies = self.cookiejar.get(domain="iesdouyin.com") or {}
-        return bool(cookies.get("ttwid"))
+        return bool(self._find_ttwid())
 
     # https://v.douyin.com/_2ljF4AmKL8
     @handle("v.douyin", r"v\.douyin\.com/[a-zA-Z0-9_\-]+")
@@ -159,6 +172,11 @@ class DouyinParser(BaseParser):
         return f"https://m.douyin.com/share/{ty}/{vid}/"
 
     async def ensure_ttwid(self) -> None:
+        """尽力补齐匿名 ttwid。
+
+        分享页不带 ttwid 也能返回完整 `_ROUTER_DATA`（实测 200，仅正文略短），
+        所以注册失败只记一条警告，不再让整条解析报错。
+        """
         if self._has_ttwid():
             return
 
@@ -190,11 +208,13 @@ class DouyinParser(BaseParser):
                 self.cookiejar.update_from_response(set_cookie_headers)
                 self._set_cookies()
                 body = await resp.json(content_type=None)
-        except (ClientError, TimeoutError, ValueError) as e:
-            raise ParseException("ttwid register failed") from e
+        except Exception as e:
+            logger.warning(f"[抖音] ttwid 注册失败，改用现有 Cookie 继续解析: {e}")
+            return
 
         if not isinstance(body, dict):
-            raise ParseException("ttwid register returned invalid body")
+            logger.warning("[抖音] ttwid 注册返回异常内容，继续解析")
+            return
 
         if callback_url := body.get("redirect_url"):
             callback_headers = self._sync_headers_for_url(callback_url)
@@ -210,11 +230,12 @@ class DouyinParser(BaseParser):
                     set_cookie_headers = resp.headers.getall("Set-Cookie", [])
                     self.cookiejar.update_from_response(set_cookie_headers)
                     self._set_cookies()
-            except (ClientError, TimeoutError) as e:
-                raise ParseException("ttwid callback failed") from e
+            except Exception as e:
+                logger.warning(f"[抖音] ttwid 回调失败，继续解析: {e}")
+                return
 
         if not self._has_ttwid():
-            raise ParseException("ttwid register returned no cookie")
+            logger.debug("[抖音] ttwid 注册未写回 Cookie，继续用现有身份解析")
 
     async def parse_with_redirect(
         self,
