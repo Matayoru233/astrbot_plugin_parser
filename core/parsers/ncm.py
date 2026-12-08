@@ -245,7 +245,9 @@ class NCMParser(BaseParser):
                 raise ClientError(f"[NCM] 笔记页面请求失败 HTTP {resp.status}")
             page = await resp.text()
 
-        matched = re.search(r'event-data"[^>]*>\s*(\{.*?\})\s*<', page, re.S)
+        matched = re.search(
+            r'id="event-data"[^>]*>\s*(\{.*?\})\s*</textarea>', page, re.S
+        )
         if not matched:
             raise ParseException("无法获取网易云笔记内容（页面结构可能已变更）")
 
@@ -296,7 +298,7 @@ class NCMParser(BaseParser):
         title = song.get("name") or "网易云笔记"
 
         # 文案走卡片、图片单独成组（多图自动合并转发）
-        card_text = self.card_text_or_placeholder(text, contents, "笔记")
+        card_text = text or (f"分享了 {len(contents)} 张笔记图片" if contents else "网易云笔记")
         send_groups: list[SendGroup] = []
         if card_text:
             send_groups.append(SendGroup(contents=[], render_card=True))
@@ -359,11 +361,22 @@ class NCMParser(BaseParser):
             best_url, cover, duration=duration, headers=self.headers
         )
         artist = data.get("artistName") or ""
+        artists = data.get("artists") or []
+        artist_avatar = None
+        if isinstance(artists, list) and artists:
+            first_artist = artists[0] if isinstance(artists[0], dict) else {}
+            artist_avatar = (
+                first_artist.get("img1v1Url")
+                or first_artist.get("picUrl")
+                or None
+            )
+        author = self.create_author(artist or "网易云音乐", artist_avatar)
         desc = (data.get("desc") or "").strip()
 
         return self.result(
             title=data.get("name") or "网易云 MV",
-            text="\n\n".join(x for x in (artist, desc) if x) or None,
+            text=desc or None,
+            author=author,
             contents=[video],
             url=f"https://music.163.com/mv?id={mv_id}",
         )

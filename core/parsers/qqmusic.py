@@ -385,7 +385,7 @@ class QQMusicParser(BaseParser):
             for singer in info.get(key) or []:
                 if not isinstance(singer, dict):
                     continue
-                if name := singer.get("name"):
+                if (name := singer.get("name")) and name not in names:
                     names.append(name)
                 if not avatar:
                     avatar = singer.get("picurl") or None
