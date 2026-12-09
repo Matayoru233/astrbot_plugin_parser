@@ -41,3 +41,32 @@ async def test_status_extracts_video_and_cover(
     assert downloader.download_img.call_args.args == (cover,)
     assert downloader.download_video.call_args.args == (video,)
     assert http.post.call_args.kwargs["data"]["q"] == url
+
+
+@pytest.mark.asyncio
+async def test_media_only_status_generates_placeholder_text(
+    make_parser, downloader, monkeypatch
+):
+    """纯图推文没有正文时要自己描述。
+
+    这里曾经调用已移除的基类方法 card_text_or_placeholder，
+    纯媒体推文一解析就抛 AttributeError。
+    """
+    from unittest.mock import AsyncMock
+
+    parser = make_parser(XParser)
+    monkeypatch.setattr(parser, "_translate", AsyncMock(return_value=None))
+    data = {
+        "text": "",
+        "user_name": "Example",
+        "user_screen_name": "example",
+        "media_extended": [
+            {"type": "image", "url": "https://cdn.example/1.jpg"},
+            {"type": "image", "url": "https://cdn.example/2.jpg"},
+        ],
+    }
+
+    result = await parser._build_from_vx(data, "https://x.com/example/status/1")
+
+    assert result is not None
+    assert result.text == "分享了 2 张图片"
