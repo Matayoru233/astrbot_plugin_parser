@@ -4,6 +4,7 @@ import html
 import json
 import re
 import sys
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import urlparse
@@ -59,6 +60,24 @@ class InstagramParser(BaseParser):
             config, headers=self.headers, proxy=self.proxy or None
         )
 
+    def _redirect_headers(self, url: str) -> dict[str, str]:
+        """Build redirect headers with cookies only for Instagram hosts."""
+        headers = dict(self.headers)
+        normalized_url = (
+            url if url.startswith(("http://", "https://")) else f"https://{url}"
+        )
+        host = (urlparse(normalized_url).hostname or "").lower()
+        if host in {
+            "instagram.com",
+            "www.instagram.com",
+            "instagr.am",
+            "www.instagr.am",
+        }:
+            cookie_header = self.cookiejar.get_cookie_header_for_url(normalized_url)
+            if cookie_header:
+                headers["Cookie"] = cookie_header
+        return headers
+
     async def _gallery_dl_image_urls(self, url: str) -> list[str]:
         cmd = [sys.executable, "-m", "gallery_dl", "-j"]
         if self.proxy:
@@ -72,7 +91,21 @@ class InstagramParser(BaseParser):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await process.communicate()
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(),
+                timeout=self.cfg.network.common_timeout,
+            )
+        except TimeoutError as exc:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+            raise ParseException("gallery-dl 解析超时") from exc
+        except asyncio.CancelledError:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+            raise
         if process.returncode != 0:
             raise ParseException(
                 f"gallery-dl 解析失败: {stderr.decode(errors='ignore').strip()}"
@@ -378,10 +411,12 @@ class InstagramParser(BaseParser):
                 url if url.startswith(("http://", "https://")) else f"https://{url}"
             )
         else:
+            # 机房 IP 访问 Instagram 常被 302 到登录页或直接 429。
+            # 重定向请求必须带上 Cookie，否则配了登录态也会被当成游客。
             final_url = await resolve_redirect(
                 self.session,
                 url,
-                headers=self.headers,
+                headers=self._redirect_headers(url),
                 proxy=self.proxy,
                 retries=2,
                 follow_redirects=True,
@@ -505,14 +540,10 @@ class InstagramParser(BaseParser):
                         video_url, audio_url, output_path=output_path
                     )
             else:
-                fallback_video_tried = True
-                video_source = self.ytdlp.download_video(
-                    final_url,
-                    cookiefile=self.cookiejar.cookie_file,
-                    format="best[height<=720]/bestvideo[height<=720]+bestaudio/best",
-                )
                 direct_format = media_format or entry
-                if video_url.startswith(("https://", "http://")) and (
+                is_combined_direct = video_url.startswith(
+                    ("https://", "http://")
+                ) and (
                     (
                         media_format is not None
                         and not self._codec_is_none(media_format.get("acodec"))
@@ -523,11 +554,25 @@ class InstagramParser(BaseParser):
                         and not entry.get("requested_formats")
                         and direct_format.get("acodec") not in ("none", "video only")
                     )
-                ):
+                )
+                if is_combined_direct:
+                    # 这条格式本身已经带音轨，直接用直链下载；不要再让 yt-dlp
+                    # 对整个帖子下一遍，否则多视频图集会重复下载同一个帖子。
+                    video_source = self.downloader.download_video(video_url)
                     video_source.url = video_url
                     filesize = direct_format.get("filesize")
                     if isinstance(filesize, int) and filesize > 0:
                         size = filesize
+                else:
+                    fallback_video_tried = True
+                    video_source = self.ytdlp.download_video(
+                        final_url,
+                        cookiefile=self.cookiejar.cookie_file,
+                        format=(
+                            "best[height<=720]/"
+                            "bestvideo[height<=720]+bestaudio/best"
+                        ),
+                    )
             contents.append(
                 VideoContent(
                     video_source,

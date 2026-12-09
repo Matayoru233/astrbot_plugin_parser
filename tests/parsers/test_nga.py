@@ -36,3 +36,15 @@ async def test_thread_extracts_author_and_expands_relative_images(
     assert downloader.download_img.call_args.args == (
         "https://img.nga.cn/attachments/2026/photo.jpg",
     )
+
+
+def test_stid_parameter_is_not_treated_as_tid():
+    patterns = [
+        pattern for keyword, pattern in NGAParser._key_patterns
+        if keyword == "bbs.nga.cn"
+    ]
+
+    assert any(pattern.search("https://bbs.nga.cn/read.php?tid=123") for pattern in patterns)
+    assert not any(
+        pattern.search("https://bbs.nga.cn/read.php?stid=123") for pattern in patterns
+    )

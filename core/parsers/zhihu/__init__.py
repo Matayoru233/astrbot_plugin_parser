@@ -32,6 +32,8 @@ from .request import ZhihuClient
 __all__ = ["ZhihuParser"]
 
 _FORWARD_TEXT_LIMIT = 1200
+# 链接后缀只允许 URL 字符，不能让中文标点/正文被一起吞进链接。
+_URL_TAIL = r"(?:[/?#][^\s<>\"'，。；！？、）】》」』]*)?"
 
 
 class ZhihuParser(BaseParser):
@@ -74,14 +76,14 @@ class ZhihuParser(BaseParser):
 
     @handle(
         "zhuanlan.zhihu.com/p/",
-        r"zhuanlan\.zhihu\.com/p/(?P<article_id>\d+)(?:[/?#][^\s]*)?",
+        rf"zhuanlan\.zhihu\.com/p/(?P<article_id>\d+){_URL_TAIL}",
     )
     async def _parse_article(self, searched: re.Match[str]) -> ParseResult:
         return await self.parse_article(searched.group("article_id"))
 
     @handle(
         "/answer/",
-        r"www\.zhihu\.com/question/(?P<question_id>\d+)/answer/(?P<answer_id>\d+)(?:[/?#][^\s]*)?",
+        rf"www\.zhihu\.com/question/(?P<question_id>\d+)/answer/(?P<answer_id>\d+){_URL_TAIL}",
     )
     async def _parse_answer(self, searched: re.Match[str]) -> ParseResult:
         return await self.parse_answer(
@@ -91,14 +93,14 @@ class ZhihuParser(BaseParser):
 
     @handle(
         "www.zhihu.com/question/",
-        r"www\.zhihu\.com/question/(?P<question_id>\d+)(?!\d)(?!/answer)(?:[/?#][^\s]*)?",
+        rf"www\.zhihu\.com/question/(?P<question_id>\d+)(?!\d)(?!/answer){_URL_TAIL}",
     )
     async def _parse_question(self, searched: re.Match[str]) -> ParseResult:
         return await self.parse_question(searched.group("question_id"))
 
     @handle(
         "www.zhihu.com/pin/",
-        r"www\.zhihu\.com/pin/(?P<pin_id>\d+)(?:[/?#][^\s]*)?",
+        rf"www\.zhihu\.com/pin/(?P<pin_id>\d+){_URL_TAIL}",
     )
     async def _parse_pin(self, searched: re.Match[str]) -> ParseResult:
         return await self.parse_pin(searched.group("pin_id"))

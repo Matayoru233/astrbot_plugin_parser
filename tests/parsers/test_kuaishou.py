@@ -23,6 +23,7 @@ async def test_short_link_resolves_to_video_page(
             "photo": {
                 "caption": "Kuaishou video",
                 "timestamp": 1700000000123,
+                "duration": 125000,
                 "userName": "Alice",
                 "mainMvUrls": [{"cdn": "cdn.example", "url": video}],
             },
@@ -45,4 +46,5 @@ async def test_short_link_resolves_to_video_page(
     assert result.author and result.author.name == "Alice"
     assert result.timestamp == 1700000000
     assert len(result.video_contents) == 1
+    assert result.video_contents[0].duration == 125
     assert downloader.download_video.call_args.args == (video,)

@@ -191,10 +191,16 @@ class WeiBoParser(BaseParser):
         """
 
         req_url = f"{self.VIDEO_BASE_URL}/api/component?page=/show/{fid}"
+        # 专用请求头必须覆盖通用头；反向写会让 Referer 被网页端的值盖掉。
+        base_headers = {
+            name: value
+            for name, value in self.headers.items()
+            if name.lower() not in {"referer", "content-type"}
+        }
         headers = {
+            **base_headers,
             "Referer": f"{self.VIDEO_BASE_URL}/show/{fid}",
             "Content-Type": "application/x-www-form-urlencoded",
-            **self.headers,
         }
         post_content = 'data={"Component_Play_Playinfo":{"oid":"' + fid + '"}}'
 
@@ -268,7 +274,15 @@ class WeiBoParser(BaseParser):
 
     async def parse_weibo_id(self, weibo_id: str):
         """解析微博 id (无 Cookie + 伪装 XHR + 不跟随重定向)"""
+        # 这个接口刻意不带 Cookie：先去掉通用头里的 Cookie，再让 XHR 专用头
+        # 覆盖通用头，避免 referer/accept 被网页端配置改回去。
+        base_headers = {
+            name: value
+            for name, value in self.headers.items()
+            if name.lower() != "cookie"
+        }
         headers = {
+            **base_headers,
             "accept": "application/json, text/plain, */*",
             "referer": f"{self.MOBILE_BASE_URL}/detail/{weibo_id}",
             "origin": self.MOBILE_BASE_URL,
@@ -277,7 +291,6 @@ class WeiBoParser(BaseParser):
             "sec-fetch-site": "same-origin",
             "sec-fetch-mode": "cors",
             "sec-fetch-dest": "empty",
-            **self.headers,
         }
 
         # 加时间戳参数，减少被缓存/规则命中的概率

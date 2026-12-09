@@ -120,7 +120,10 @@ class XiaoheiheParser(BaseParser):
         contents: list[Content] = []
 
         if card_mode:
-            limit = getattr(self.mycfg, "card_text_limit", 2000)
+            # 平台单独配置优先；未配置时跟随全局 card_text_limit，不能再写死 2000。
+            limit = getattr(self.mycfg, "card_text_limit", None)
+            if limit is None:
+                limit = self.cfg.send.card_text_limit
             card_text, cut = split_card_text(body_text, limit)
             truncated = cut < len(body_text)
             if truncated:

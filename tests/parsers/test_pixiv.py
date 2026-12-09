@@ -10,6 +10,18 @@ from data.plugins.astrbot_plugin_parser.core.parsers import PixivParser
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
 
 
+def test_localized_artwork_url_is_recognized():
+    patterns = [
+        pattern for keyword, pattern in PixivParser._key_patterns
+        if keyword == "pixiv.net"
+    ]
+
+    assert any(
+        pattern.search("https://www.pixiv.net/en/artworks/123456") is not None
+        for pattern in patterns
+    )
+
+
 @pytest.mark.asyncio
 async def test_novel_sends_cleaned_text_file(make_parser, monkeypatch):
     parser = make_parser(PixivParser)

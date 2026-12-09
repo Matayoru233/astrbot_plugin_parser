@@ -82,7 +82,10 @@ def _devalue_resolve_root(payload: list[Any]) -> Any:
             return None
         resolving.add(index)
         memo[index] = None
-        memo[index] = resolve(payload[index])
+        raw = payload[index]
+        # 数组/对象里的整数才是索引；标量本身是字面值，不能再当索引解析一次，
+        # 否则 like=1、is_top=True 这类值会被二次解析成 None 或错误对象。
+        memo[index] = resolve(raw) if isinstance(raw, (list, dict)) else raw
         resolving.remove(index)
         return memo[index]
 

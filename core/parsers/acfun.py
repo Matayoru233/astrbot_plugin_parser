@@ -233,7 +233,8 @@ class AcfunParser(BaseParser):
                 continue
         return None
 
-    @handle("acfun.cn", r"(?:ac=|/ac)(?P<acid>\d+)")
+    # `/a/ac123` 是文章，不是视频；只排除紧跟在 `/a/` 后面的 /ac。
+    @handle("acfun.cn", r"(?:ac=|(?<!/a)/ac)(?P<acid>\d+)")
     async def _parse(self, searched: re.Match[str]):
         acid = int(searched.group("acid"))
         url = f"{self.BASE_URL}/v/ac{acid}"

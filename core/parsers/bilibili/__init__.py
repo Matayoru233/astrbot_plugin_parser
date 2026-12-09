@@ -62,14 +62,37 @@ def _is_pcdn_url(url: str) -> bool:
         return False
 
 
-def _select_stream_url(stream, filter_pcdn: bool) -> str:
+class _StreamURL(str):
+    """Primary URL plus ordered fallback candidates.
+
+    Kept as a ``str`` for compatibility with callers that only need the first
+    URL, while allowing the download path to retry backup CDN nodes.
+    """
+
+    candidates: tuple[str, ...]
+
+    def __new__(cls, value: str, candidates: list[str]):
+        obj = super().__new__(cls, value)
+        obj.candidates = tuple(candidates)
+        return obj
+
+
+def _stream_candidates(stream, filter_pcdn: bool) -> list[str]:
     original_url = stream.url
-    if not filter_pcdn:
-        return original_url
     backup_urls = getattr(stream, "backup_url", []) or []
-    all_urls = [original_url] + backup_urls
-    clean_urls = [u for u in all_urls if not _is_pcdn_url(u)]
-    return clean_urls[0] if clean_urls else original_url
+    all_urls = [url for url in (original_url, *backup_urls) if url]
+    if not filter_pcdn:
+        return list(dict.fromkeys(all_urls))
+    clean_urls = [url for url in all_urls if not _is_pcdn_url(url)]
+    pcdn_urls = [url for url in all_urls if _is_pcdn_url(url)]
+    return list(dict.fromkeys([*clean_urls, *pcdn_urls]))
+
+
+def _select_stream_url(stream, filter_pcdn: bool) -> _StreamURL:
+    candidates = _stream_candidates(stream, filter_pcdn)
+    if not candidates:
+        return _StreamURL("", [])
+    return _StreamURL(candidates[0], candidates)
 
 
 class BilibiliParser(BaseParser):
@@ -127,7 +150,7 @@ class BilibiliParser(BaseParser):
         Returns:
             Search results that can be parsed by their video URLs.
         """
-        search_count = self.mycfg.search_count or 18
+        search_count = count if count > 0 else (self.mycfg.search_count or 18)
         return await self.api_client.search_videos(
             keyword, page=page, count=search_count
         )
@@ -169,10 +192,15 @@ class BilibiliParser(BaseParser):
         if not a_url:
             raise ParseException("未找到音频链接")
         audio = AudioContent(self.downloader.download_audio(a_url))
+        # 签名 CDN 直链里带服务器出口 IP 和登录账号 UID，不能当结果链接发进群；
+        # 卡片/消息里的来源统一用视频页地址。
+        page_url = f"https://www.bilibili.com/video/{bvid}"
+        if page > 1:
+            page_url = f"{page_url}?p={page}"
         return self.result(
             title=f"BiliBili_audio_{bvid}",
             contents=[audio],
-            url=a_url,
+            url=page_url,
         )
 
     @handle("av", r"^av(?P<avid>\d{6,})(?:\s)?(?P<page_num>\d{1,3})?$")
@@ -272,13 +300,36 @@ class BilibiliParser(BaseParser):
             )
             if page_info.duration > self.cfg.max_duration:
                 raise DurationLimitException
-            if a_url is not None:
-                return await self.downloader.download_av_and_merge(
-                    v_url, a_url, output_path=output_path
+            v_candidates = getattr(v_url, "candidates", (v_url,))
+            a_candidates = (
+                getattr(a_url, "candidates", (a_url,)) if a_url else ()
+            )
+            last_error: Exception | None = None
+            for index, candidate in enumerate(v_candidates):
+                audio_url = (
+                    a_candidates[min(index, len(a_candidates) - 1)]
+                    if a_candidates
+                    else None
                 )
-            else:
-                source.url = v_url
-                return await self.downloader.streamd(v_url, file_name=output_path.name)
+                try:
+                    if audio_url is not None:
+                        result = await self.downloader.download_av_and_merge(
+                            candidate, audio_url, output_path=output_path
+                        )
+                    else:
+                        source.url = candidate
+                        result = await self.downloader.streamd(
+                            candidate, file_name=output_path.name
+                        )
+                    source.url = candidate
+                    return result
+                except Exception as exc:
+                    last_error = exc
+                    logger.warning(
+                        f"B站下载节点失败，尝试备用节点 ({index + 1}/"
+                        f"{len(v_candidates)}): {candidate}"
+                    )
+            raise DownloadException("B站所有下载节点均失败") from last_error
 
         source = MediaSource(download_video)
         dimensions = None
@@ -593,14 +644,22 @@ class BilibiliParser(BaseParser):
         if video is None:
             video = await self._get_video(bvid=bvid, avid=avid)
 
-        # 获取下载数据
+        # 获取下载数据。部分接口把 dash 包在 video_info 里，也可能返回 dash=null；
+        # 两种都兼容，避免直接在 None 上取 video 崩掉。
         download_url_data = await video.get_download_url(page_index=page_index)
+        if not isinstance(download_url_data, dict):
+            raise DownloadException("B站返回的下载数据格式异常")
+        stream_source = download_url_data.get("video_info") or download_url_data
+        if not isinstance(stream_source, dict):
+            raise DownloadException("B站返回的视频流数据格式异常")
         # Normalize hvc1 streams so bilibili-api can recognize them as HEV.
-        for video_data in download_url_data.get("dash", {}).get("video", []):
+        for video_data in (stream_source.get("dash") or {}).get("video", []) or []:
+            if not isinstance(video_data, dict):
+                continue
             codecs = video_data.get("codecs", "")
             if isinstance(codecs, str) and codecs.startswith("hvc1"):
                 video_data["codecs"] = f"hev,{codecs}"
-        detecter = VideoDownloadURLDataDetecter(download_url_data)
+        detecter = VideoDownloadURLDataDetecter(stream_source)
         streams = detecter.detect_best_streams(
             video_max_quality=self.video_quality,
             codecs=self.video_codecs,
@@ -608,6 +667,14 @@ class BilibiliParser(BaseParser):
             no_hdr=True,
         )
         if not streams:
+            # HTML5 / 部分老视频只给 durl，没有 dash；仍按普通 MP4 下载。
+            durl_urls = [
+                item.get("url")
+                for item in (stream_source.get("durl") or [])
+                if isinstance(item, dict) and item.get("url")
+            ]
+            if durl_urls:
+                return _StreamURL(durl_urls[0], durl_urls), None
             raise DownloadException("未找到可下载的视频流（可能是所选编码无对应流）")
         video_stream = streams[0]
         filter_pcdn = bool(getattr(self.mycfg, "block_pcdn", False))

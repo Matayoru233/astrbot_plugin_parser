@@ -183,14 +183,14 @@ async def test_search_reports_douyin_verification_check(
 
 
 @pytest.mark.asyncio
-async def test_parser_search_uses_configured_count(make_parser, monkeypatch):
+async def test_parser_search_uses_caller_count(make_parser, monkeypatch):
     parser = make_parser(DouyinParser, search_count=7)
     search_videos = AsyncMock(return_value=[])
     monkeypatch.setattr(parser.search_client, "search_videos", search_videos)
 
     assert parser.supports_search
     assert await parser.search("example", page=2, count=5) == []
-    search_videos.assert_awaited_once_with("example", page=2, count=7)
+    search_videos.assert_awaited_once_with("example", page=2, count=5)
 
 
 @pytest.mark.asyncio

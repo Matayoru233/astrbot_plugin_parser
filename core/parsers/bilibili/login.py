@@ -3,6 +3,7 @@ import io
 import json
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from uuid import uuid4
 
 from aiohttp import ClientSession
 from bilibili_api import Credential
@@ -73,6 +74,7 @@ class BilibiliLogin:
         self._credential: Credential | None = None
         self._qr_key: str | None = None
         self._login_lock = asyncio.Lock()
+        self._credential_lock = asyncio.Lock()
 
     async def run(self) -> AsyncGenerator[LoginEvent, None]:
         """Run the QR login flow with exclusive access to the shared QR key.
@@ -107,21 +109,33 @@ class BilibiliLogin:
             if value
         }
         self.credential_file.parent.mkdir(parents=True, exist_ok=True)
-        self.credential_file.write_text(
+        # 原子写：写到一半崩溃不会留下半个 JSON，把下一次登录也带崩。
+        temp_file = self.credential_file.with_name(
+            f".{self.credential_file.name}.{uuid4().hex}.tmp"
+        )
+        temp_file.write_text(
             json.dumps(cookies, ensure_ascii=False), encoding="utf-8"
         )
+        temp_file.replace(self.credential_file)
 
     def _load_credential(self):
         """从文件加载哔哩哔哩登录凭证"""
         if not self.credential_file.exists():
             return
 
-        cookies = json.loads(self.credential_file.read_text())
-        if "SESSDATA" not in cookies and "sessdata" in cookies:
-            cookies["SESSDATA"] = cookies["sessdata"]
-        if "DedeUserID" not in cookies and "dedeuserid" in cookies:
-            cookies["DedeUserID"] = cookies["dedeuserid"]
-        credential = Credential.from_cookies(cookies)
+        try:
+            cookies = json.loads(self.credential_file.read_text(encoding="utf-8"))
+            if not isinstance(cookies, dict):
+                raise ValueError("credential file is not a JSON object")
+            if "SESSDATA" not in cookies and "sessdata" in cookies:
+                cookies["SESSDATA"] = cookies["sessdata"]
+            if "DedeUserID" not in cookies and "dedeuserid" in cookies:
+                cookies["DedeUserID"] = cookies["dedeuserid"]
+            credential = Credential.from_cookies(cookies)
+        except Exception as exc:
+            # 损坏/半写入的文件不能让整个解析器初始化失败；按未登录处理。
+            logger.warning(f"哔哩哔哩凭证文件损坏，已忽略: {exc}")
+            return
         if credential.has_sessdata():
             self._credential = credential
         else:
@@ -246,7 +260,11 @@ class BilibiliLogin:
     @property
     async def credential(self) -> Credential | None:
         """哔哩哔哩登录凭证"""
+        # 串行化初始化/刷新：并发解析时只让一个任务检查并刷新凭据。
+        async with self._credential_lock:
+            return await self._resolve_credential()
 
+    async def _resolve_credential(self) -> Credential | None:
         if self._credential is None:
             await self._init_credential()
             return self._credential

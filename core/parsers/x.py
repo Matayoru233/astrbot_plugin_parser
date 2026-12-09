@@ -52,9 +52,9 @@ class XParser(TranslateMixin, BaseParser):
             }
         )
         self.xdown_url = "https://xdown.app/api/ajaxSearch"
-        self.cookiejar = CookieJar(config, self.mycfg, domain="xdown.app")
-        if self.cookiejar.cookies_str:
-            self.headers["cookie"] = self.cookiejar.cookies_str
+        # Cookie 属于 X 账号，只用于 yt-dlp 访问 X；绝不能随 xdown 第三方 API
+        # 请求发出去。
+        self.cookiejar = CookieJar(config, self.mycfg, domain="x.com")
         self.downloader = AiohttpDownloader(
             config, headers=self.headers, proxy=self.proxy
         )

@@ -22,6 +22,20 @@ from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
 MOMENT = CASES["acfun"]["moment"]
 
 
+def test_article_link_is_not_treated_as_video():
+    patterns = [
+        pattern for keyword, pattern in AcfunParser._key_patterns
+        if keyword == "acfun.cn"
+    ]
+
+    assert not any(
+        pattern.search("https://www.acfun.cn/a/ac123") for pattern in patterns
+    )
+    assert any(
+        pattern.search("https://www.acfun.cn/v/ac123") for pattern in patterns
+    )
+
+
 @pytest.mark.asyncio
 async def test_moment_extracts_text_and_uses_each_image_once(
     make_parser, http, response, downloader
