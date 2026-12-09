@@ -8,11 +8,12 @@ const status = byId("status");
 const results = byId("results");
 const resultContent = byId("result-content");
 const imageDialog = byId("image-dialog");
+const imageDownloadAction = byId("image-download-action");
+const imageDownloadStatus = byId("image-download-status");
 const expandedImage = byId("expanded-image");
 const toast = byId("toast");
 const parseButton = byId("parse-button");
 const platformSearchButton = byId("platform-search-button");
-const actionHint = byId("action-hint");
 const platformSearchResults = byId("platform-search-results");
 const homeButton = byId("home-button");
 let toastTimer;
@@ -59,9 +60,9 @@ async function copy(text) {
       focused?.focus();
       if (!copied) throw new Error("Clipboard unavailable");
     }
-    notify("copied");
+    return true;
   } catch {
-    notify("copyFailed");
+    return false;
   }
 }
 
@@ -114,6 +115,23 @@ function renderMedia(index, parent) {
 
       preview = localText("previewFailed", "status");
       preview.hidden = Boolean(url) || item.kind === "file";
+
+      const job = currentJob;
+      const download = action("download", "download", async () => {
+        download.disabled = true;
+        imageDownloadStatus.hidden = true;
+        try {
+          await bridge.download("media/download", { id: job, item: index }, current.name);
+        } catch {
+          if (imageDialog.open && imageDownloadAction.contains(download)) {
+            imageDownloadStatus.hidden = false;
+          } else {
+            notify("downloadFailed");
+          }
+        } finally {
+          download.disabled = false;
+        }
+      });
       if (url && item.kind === "image") {
         const expand = makeElement("button", "image-preview");
         expand.type = "button";
@@ -124,37 +142,34 @@ function renderMedia(index, parent) {
         else image.dataset.label = "image";
         expand.append(image);
         expand.addEventListener("click", () => {
+          imageDownloadStatus.hidden = true;
+          imageDownloadAction.replaceChildren(download);
           expandedImage.src = url;
           expandedImage.alt = image.alt;
+          translate(imageDownloadAction);
           imageDialog.showModal();
         });
-        image.addEventListener("error", () => { preview.hidden = false; expand.hidden = true; });
+        image.addEventListener("error", () => {
+          preview.hidden = false;
+          expand.hidden = true;
+          body.append(download);
+          translate(body);
+        });
         body.append(expand);
       } else if (url && (item.kind === "video" || item.kind === "audio")) {
         player = makeElement(item.kind);
         player.controls = true;
+        player.setAttribute("controlslist", "nodownload");
+        if (item.kind === "video") player.playsInline = true;
         player.preload = "metadata";
         player.src = url;
         player.addEventListener("error", () => { preview.hidden = false; });
-        body.append(player);
+        const controls = makeElement("div", item.kind === "video" ? "media-controls video-controls" : "media-controls");
+        controls.append(player, download);
+        body.append(controls);
       }
       body.append(preview);
-
-      const toolbar = makeElement("figcaption", "media-toolbar");
-      const job = currentJob;
-      const download = action("download", "download", async () => {
-        download.disabled = true;
-        try {
-          await bridge.download("media/download", { id: job, item: index }, current.name);
-        } catch {
-          notify("downloadFailed");
-        } finally {
-          download.disabled = false;
-        }
-      });
-      const label = makeElement("span", "", current.name);
-      toolbar.append(download, label);
-      body.append(toolbar);
+      if (!url || item.kind === "file") body.append(download);
       translate(body);
     }
     if (player?.tagName === "VIDEO") {
@@ -165,8 +180,7 @@ function renderMedia(index, parent) {
 
 function renderResult(data, fallbackUrl = "") {
   const panel = makeElement("article", "result");
-  const header = makeElement("div", "result-header");
-  const heading = makeElement("div", "result-heading");
+  const heading = makeElement("header", "result-heading");
   if (data.title) heading.append(makeElement("h2", "", data.title));
   const byline = makeElement("div", "byline");
   if (data.author?.avatar !== null && data.author?.avatar !== undefined) {
@@ -187,21 +201,28 @@ function renderResult(data, fallbackUrl = "") {
     const date = new Date(data.timestamp * 1000);
     if (!Number.isNaN(date.getTime())) byline.append(makeElement("time", "", date.toLocaleString(locale)));
   }
-  if (byline.childNodes.length) heading.append(byline);
-
-  const actions = makeElement("div", "result-actions");
   const original = safeUrl(data.url) || safeUrl(fallbackUrl.match(/https?:\/\/[^\s<>"'，。]+/)?.[0]);
   if (original) {
-    heading.append(makeElement("p", "source-url", original));
+    const share = makeElement("span", "share-control");
+    const feedback = makeElement("span", "share-feedback");
+    feedback.setAttribute("role", "status");
+    let feedbackTimer;
+    const button = action("shareLink", "share-2", async () => {
+      feedback.textContent = t(await copy(original) ? "copied" : "copyFailed");
+      const { left, width } = share.getBoundingClientRect();
+      const feedbackWidth = feedback.offsetWidth;
+      const centeredLeft = left + (width - feedbackWidth) / 2;
+      const maxLeft = document.documentElement.clientWidth - feedbackWidth - 8;
+      feedback.style.left = `${Math.max(8, Math.min(centeredLeft, maxLeft)) - left}px`;
+      clearTimeout(feedbackTimer);
+      feedbackTimer = setTimeout(() => { feedback.textContent = ""; }, 2500);
+    });
+    share.append(button, feedback);
+    byline.append(share);
   }
-  const body = (data.items.some((index) => media[index].kind === "text")
-    ? data.items.map((index) => media[index].text)
-    : [...data.items.map((index) => media[index].text), data.text]
-  ).filter(Boolean).join("\n\n");
-  if (body) actions.append(action("copyText", "copy", () => copy(body)));
+  if (byline.childNodes.length) heading.append(byline);
 
-  header.append(heading, actions);
-  panel.append(header);
+  panel.append(heading);
   if (data.text && !data.items.some((index) => media[index].text === data.text)) {
     panel.append(makeElement("p", "copy", data.text));
   }
@@ -248,14 +269,6 @@ function updateInputActions() {
   parseButton.classList.toggle("is-default", defaultAction === "parse");
   platformSearchButton.classList.toggle("is-default", defaultAction === "search");
   input.enterKeyHint = defaultAction === "search" ? "search" : "go";
-  input.placeholder = defaultAction === "search" ? t("searchPlaceholder") : t("placeholder");
-  actionHint.textContent = !hasText
-    ? t("inputHint")
-    : defaultAction === "search"
-      ? `${t("enterSearchHint")} ${selectedPlatform.display_name}`
-      : defaultAction === "parse"
-        ? t("enterParseHint")
-        : t("noAutomaticAction");
 }
 
 function runDefaultAction() {
@@ -397,13 +410,13 @@ parseButton.addEventListener("click", () => parseInput(input.value));
 platformSearchButton.addEventListener("click", searchInput);
 
 input.addEventListener("keydown", (event) => {
-  if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
-  runDefaultAction();
+  if (!event.shiftKey) runDefaultAction();
 });
 
 const samples = setupSamples((text, platform) => {
-  input.value = text;
+  input.value = text.replace(/\r\n?|\n/g, " ");
   updateInputActions();
   return parseInput(text, platform);
 }, (platform) => {
@@ -419,6 +432,9 @@ input.addEventListener("compositionend", () => {
 });
 input.addEventListener("input", (event) => {
   if (isComposing || event.isComposing) return;
+  // Keep pasted share text on one line without joining a URL to adjacent words.
+  const value = input.value;
+  if (value.includes("\n")) input.setRangeText(value.replaceAll("\n", " "), 0, value.length, "preserve");
   updateInputActions();
 });
 

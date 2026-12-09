@@ -33,7 +33,7 @@
             </div>
           </div>
           <div class="input-row">
-            <textarea id="source" rows="1" maxlength="8000" data-label="sourceLabel" aria-describedby="action-hint"
+            <textarea id="source" rows="1" wrap="off" maxlength="8000" data-label="sourceLabel"
               enterkeyhint="go" spellcheck="false" data-placeholder="placeholder"></textarea>
           </div>
           <div class="input-actions">
@@ -41,7 +41,6 @@
             <button id="platform-search-button" class="icon-button input-action" type="button" data-icon="search" data-label="searchAction"></button>
           </div>
         </div>
-        <p id="action-hint" class="action-hint" aria-live="polite"></p>
       </form>
       <section id="results" class="results" data-label="result">
         <div id="platform-search-results" class="platform-search-results" hidden></div>
@@ -70,7 +69,11 @@
     </div>
   </dialog>
   <dialog id="image-dialog" class="image-dialog" aria-label="图片预览" data-label="preview">
-    <button class="icon-button image-close" type="button" data-close="image-dialog" data-label="close" data-icon="x"></button>
+    <div class="image-actions">
+      <span id="image-download-action"></span>
+      <button class="icon-button" type="button" data-close="image-dialog" data-label="close" data-icon="x" autofocus></button>
+    </div>
+    <p id="image-download-status" class="status" data-error="true" data-i18n="downloadFailed" role="status" hidden></p>
     <img id="expanded-image" alt="">
   </dialog>
 </body>
