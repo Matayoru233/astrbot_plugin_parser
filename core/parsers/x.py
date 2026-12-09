@@ -11,7 +11,13 @@ from ..config import PluginConfig
 from ..constants import COMMON_HEADER
 from ..downloaders import AiohttpDownloader
 from ..exception import ParseException
-from ..models import ParseResult, Platform, SendGroup, TextContent
+from ..models import (
+    ImageContent,
+    ParseResult,
+    Platform,
+    SendGroup,
+    TextContent,
+)
 from ..utils.cookie import CookieJar
 from ..utils.translate import TranslateMixin
 from .base import BaseParser, handle
@@ -233,8 +239,14 @@ class XParser(TranslateMixin, BaseParser):
 
         if not text:
             # 纯媒体推文（只发图的账号很常见）：没有正文也得出卡片，
-            # 否则群里只看到几张图，不知道来源和作者
-            text = self.card_text_or_placeholder("", media_contents, "推文")
+            # 否则群里只看到几张图，不知道来源和作者。
+            # 基类的 card_text_or_placeholder 已移除，这里按媒体构成自己描述。
+            images = sum(1 for item in media_contents if isinstance(item, ImageContent))
+            videos = len(media_contents) - images
+            parts = [f"{images} 张图片"] if images else []
+            if videos:
+                parts.append(f"{videos} 个视频")
+            text = f"分享了 {'、'.join(parts)}" if parts else "推文"
 
         author_name = data.get("user_name")
         screen_name = data.get("user_screen_name")
