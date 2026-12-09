@@ -13,7 +13,7 @@ from astrbot.api import logger
 from ..config import PluginConfig
 from ..exception import DownloadException, SizeLimitException, ZeroSizeException
 from ..models import MediaSource
-from .common import defer_media, generate_file_name
+from .common import defer_media, generate_file_name, sanitize_download_headers
 
 
 class CurlCffiDownloader:
@@ -36,7 +36,8 @@ class CurlCffiDownloader:
         impersonate: BrowserTypeLiteral = "chrome",
     ) -> None:
         self.cfg = config
-        self.default_headers = headers.copy() if headers is not None else None
+        # 与 aiohttp 下载器一致：默认头只服务于直链，不能夹带平台登录 Cookie。
+        self.default_headers = sanitize_download_headers(headers)
         self.proxy = proxy or None
         self.impersonate: BrowserTypeLiteral = impersonate
         self._client: AsyncSession[Response] | None = None
@@ -75,6 +76,7 @@ class CurlCffiDownloader:
         file_name: str | None = None,
         headers: dict[str, str] | None = None,
         impersonate: BrowserTypeLiteral | None = None,
+        allow_sensitive_headers: bool = False,
     ) -> Path:
         """Create a source that streams the URL to disk on demand.
 
@@ -83,6 +85,8 @@ class CurlCffiDownloader:
             file_name: Local file name, generated from the URL if omitted.
             headers: Request headers to use in place of the downloader defaults.
             impersonate: Browser profile to use in place of the session default.
+            allow_sensitive_headers: Keep Cookie/Authorization headers. Disabled
+                by default so media CDNs never receive platform credentials.
 
         Returns:
             Path to the downloaded file when the source is loaded.
@@ -99,6 +103,9 @@ class CurlCffiDownloader:
 
         max_bytes = self.cfg.max_size
         request_headers = self.default_headers if headers is None else headers
+        request_headers = sanitize_download_headers(
+            request_headers, allow_sensitive=allow_sensitive_headers
+        )
         partial_path = file_path.with_name(f".{uuid4().hex}.part")
         retries = self.cfg.network.download_retry_times
         for attempt in range(retries + 1):

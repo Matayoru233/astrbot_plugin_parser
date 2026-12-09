@@ -331,6 +331,11 @@ class CookieJar:
 
     # ---------------- update from response ----------------
 
+    @staticmethod
+    def _domain_key(domain: str) -> str:
+        """Treat ``bilibili.com`` and ``.bilibili.com`` as the same cookie."""
+        return domain.lower().lstrip(".")
+
     def update_from_response(self, set_cookie_headers: list[str]) -> None:
         """Update stored cookies from response headers.
 
@@ -369,7 +374,9 @@ class CookieJar:
                     (
                         c
                         for c in self.cookies
-                        if c.name == name and c.domain == domain and c.path == path
+                        if c.name == name
+                        and self._domain_key(c.domain) == self._domain_key(domain)
+                        and c.path == path
                     ),
                     None,
                 )
