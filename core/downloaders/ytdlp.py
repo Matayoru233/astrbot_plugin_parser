@@ -30,21 +30,21 @@ from .common import defer_media, generate_file_name
 
 
 class YtDlpVideoInfo(Struct):
-    title: str
+    title: str = ""
     """标题"""
-    channel: str
+    channel: str = ""
     """频道名称"""
-    uploader: str
+    uploader: str = ""
     """上传者 id"""
-    duration: int
-    """时长"""
-    timestamp: int
-    """发布时间戳"""
-    thumbnail: str
+    duration: float = 0.0
+    """时长；Instagram 等平台会返回小数，直播/首映也可能缺失"""
+    timestamp: int | None = None
+    """发布时间戳；直播、首映等场景可能为 null"""
+    thumbnail: str = ""
     """封面图片"""
-    description: str
+    description: str = ""
     """简介"""
-    channel_id: str
+    channel_id: str = ""
     """频道 id"""
     width: int | None = None
     height: int | None = None
@@ -212,11 +212,15 @@ class YtDlpDownloader:
 
         video_path = self.cfg.temp_dir / (video_name or generate_file_name(url, ".mp4"))
         if video_path.exists():
-            return video_path
+            if video_path.stat().st_size > self.cfg.max_size:
+                video_path.unlink(missing_ok=True)
+            else:
+                return video_path
 
         opts = {
             "outtmpl": str(video_path),
             "merge_output_format": "mp4",
+            "max_filesize": self.cfg.max_size,
             # "format": f"bv[filesize<={info.duration // 10 + 10}M]+ba/b[filesize<={info.duration // 8 + 10}M]",
             # "format": "bv*[height<=720]+ba/b[height<=720]",
             "format": download_format,
@@ -233,6 +237,9 @@ class YtDlpDownloader:
 
         with self.client(opts) as ydl:
             await to_thread(ydl.download, [url])
+        if video_path.exists() and video_path.stat().st_size > self.cfg.max_size:
+            video_path.unlink(missing_ok=True)
+            raise SizeLimitException
         return video_path
 
     @defer_media()
@@ -248,12 +255,33 @@ class YtDlpDownloader:
         file_stem = generate_file_name(url)
         video_path = self.cfg.temp_dir / f"{file_stem}.mp4"
         if video_path.exists():
-            return video_path
+            if video_path.stat().st_size > self.cfg.max_size:
+                video_path.unlink(missing_ok=True)
+            else:
+                return video_path
+
+        # 宽松下载不预先下载完整文件；先尽量读时长，失败则仍允许尝试。
+        info = self.info_cache.get((url, format, node))
+        if info is None:
+            try:
+                info = await self.extract_info(
+                    url,
+                    cookiefile=cookiefile,
+                    headers=headers,
+                    format=format,
+                    node=node,
+                )
+            except Exception as exc:
+                logger.debug(f"宽松下载无法预取时长，继续尝试: {exc}")
+        if info is not None and info.duration > self.cfg.max_duration:
+            raise DurationLimitException
 
         opts = {
             "outtmpl": str(self.cfg.temp_dir / file_stem) + ".%(ext)s",
             "merge_output_format": "mp4",
             "format": format or None,
+            # yt-dlp 在下载阶段就拒绝超过上限的文件，避免 m3u8 先下完再报错。
+            "max_filesize": self.cfg.max_size,
             "postprocessors": [
                 {"key": "FFmpegVideoConvertor", "preferedformat": "mp4"}
             ],
@@ -271,13 +299,16 @@ class YtDlpDownloader:
 
         with self.client(opts) as ydl:
             await to_thread(ydl.download, [url])
-        if video_path.exists():
-            return video_path
-
-        candidates = sorted(self.cfg.temp_dir.glob(f"{file_stem}*.mp4"))
-        if candidates:
-            return candidates[0]
-        raise DownloadException("yt-dlp 视频下载失败")
+        candidates = [video_path] if video_path.exists() else sorted(
+            self.cfg.temp_dir.glob(f"{file_stem}*.mp4")
+        )
+        if not candidates:
+            raise DownloadException("yt-dlp 视频下载失败")
+        for candidate in candidates:
+            if candidate.stat().st_size > self.cfg.max_size:
+                candidate.unlink(missing_ok=True)
+                raise SizeLimitException
+        return candidates[0]
 
     @defer_media(direct_url=True)
     async def download_hls_video(

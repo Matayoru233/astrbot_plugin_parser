@@ -1,7 +1,15 @@
 """Download media over HTTP and merge split streams."""
 
-from asyncio import create_subprocess_exec, ensure_future, gather, sleep, to_thread
+from asyncio import (
+    CancelledError,
+    create_subprocess_exec,
+    ensure_future,
+    gather,
+    sleep,
+    to_thread,
+)
 from asyncio.subprocess import PIPE
+from contextlib import suppress
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,7 +22,15 @@ from astrbot.api import logger
 from ..config import PluginConfig
 from ..constants import COMMON_HEADER
 from ..exception import DownloadException, SizeLimitException, ZeroSizeException
-from .common import defer_media, generate_file_name
+from .common import defer_media, generate_file_name, sanitize_download_headers
+
+
+class HttpStatusError(ClientError):
+    """HTTP response error carrying the status code for retry decisions."""
+
+    def __init__(self, status: int, reason: str) -> None:
+        super().__init__(f"HTTP {status} {reason}")
+        self.status = status
 
 
 async def _merge_av(*, v_path: Path, a_path: Path, output_path: Path) -> None:
@@ -29,12 +45,12 @@ async def _merge_av(*, v_path: Path, a_path: Path, output_path: Path) -> None:
         RuntimeError: FFmpeg is unavailable or fails to merge the streams.
     """
     target_path = output_path
-    if output_path in (v_path, a_path):
-        output_path = output_path.with_name(
-            f"{output_path.stem}_merged{output_path.suffix}"
-        )
-    logger.info(f"Merging {v_path.name} and {a_path.name} to {output_path.name}")
+    temp_path = target_path.with_name(
+        f".{target_path.stem}_{uuid4().hex}.part{target_path.suffix}"
+    )
+    logger.info(f"Merging {v_path.name} and {a_path.name} to {target_path.name}")
 
+    process = None
     try:
         process = await create_subprocess_exec(
             "ffmpeg",
@@ -49,18 +65,33 @@ async def _merge_av(*, v_path: Path, a_path: Path, output_path: Path) -> None:
             "0:v:0",
             "-map",
             "1:a:0",
-            str(output_path),
+            str(temp_path),
             stdout=PIPE,
             stderr=PIPE,
         )
         _, stderr = await process.communicate()
     except FileNotFoundError as exc:
+        temp_path.unlink(missing_ok=True)
         raise RuntimeError("ffmpeg 未安装或无法找到可执行文件") from exc
-    if process.returncode != 0:
-        raise RuntimeError(f"ffmpeg 执行失败: {stderr.decode().strip()}")
+    except CancelledError:
+        if process is not None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+        temp_path.unlink(missing_ok=True)
+        raise
 
-    if output_path != target_path:
-        await to_thread(output_path.replace, target_path)
+    if process.returncode != 0 or not temp_path.is_file():
+        details = stderr.decode(errors="replace").strip()
+        temp_path.unlink(missing_ok=True)
+        raise RuntimeError(f"ffmpeg 执行失败: {details}")
+
+    try:
+        await to_thread(temp_path.replace, target_path)
+    except OSError:
+        temp_path.unlink(missing_ok=True)
+        raise
+
     for path in (v_path, a_path):
         if path == target_path:
             continue
@@ -90,7 +121,10 @@ class AiohttpDownloader:
     ) -> None:
         self.cfg = config
         self.max_size = self.cfg.rules.source_max_size
-        self.default_headers = (COMMON_HEADER if headers is None else headers).copy()
+        base_headers = COMMON_HEADER if headers is None else headers
+        # 默认头只用于直链下载，绝不能带上平台登录 Cookie；
+        # 需要鉴权的 API 调用由调用方在各自的 session 请求里单独带。
+        self.default_headers = sanitize_download_headers(base_headers) or {}
         self.proxy = proxy or None
         self._client: ClientSession | None = None
 
@@ -118,12 +152,15 @@ class AiohttpDownloader:
         file_name: str | None = None,
         headers: dict[str, str] | None = None,
         retries: int | None = None,
+        allow_sensitive_headers: bool = False,
     ) -> Path:
         """流式下载
 
         Args:
             retries: 覆盖「下载失败重试次数」；调用方自己会换备用链接时传 0，
                 避免在一个已知失败的直链上反复等 1+2+3 秒。
+            allow_sensitive_headers: 是否允许把 Cookie/Authorization 发给
+                直链主机。默认关闭，只有确认目标就是平台自身接口时才可开启。
         """
         if not file_name:
             file_name = generate_file_name(url)
@@ -134,6 +171,9 @@ class AiohttpDownloader:
         partial_path = file_path.with_name(f".{uuid4().hex}.part")
         if headers is None:
             headers = self.default_headers
+        headers = sanitize_download_headers(
+            headers, allow_sensitive=allow_sensitive_headers
+        ) or {}
         retry_limit = self.cfg.network.download_retry_times if retries is None else retries
         for attempt in range(retry_limit + 1):
             try:
@@ -143,7 +183,7 @@ class AiohttpDownloader:
                     allow_redirects=True,
                 ) as response:
                     if response.status >= 400:
-                        raise ClientError(f"HTTP {response.status} {response.reason}")
+                        raise HttpStatusError(response.status, response.reason)
                     content_length = response.content_length
                     max_bytes = self.max_size * 1024 * 1024
 
@@ -179,6 +219,17 @@ class AiohttpDownloader:
                 partial_path.replace(file_path)
                 return file_path
             except (ClientError, TimeoutError) as exc:
+                status = getattr(exc, "status", None)
+                if (
+                    isinstance(status, int)
+                    and 400 <= status < 500
+                    and status not in (408, 429)
+                ):
+                    # 403/404 这类请求重试多少次都一样，直接失败，别拖慢整条消息。
+                    logger.debug(
+                        f"下载失败（HTTP {status} 不重试） | url: {url}"
+                    )
+                    raise DownloadException("媒体下载失败") from exc
                 if attempt < retry_limit:
                     await sleep(1 + attempt)
                     continue

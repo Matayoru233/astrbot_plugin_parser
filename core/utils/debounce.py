@@ -13,7 +13,7 @@ class Debouncer:
         self.interval = self.cfg.rules.debounce_interval
         self._cache: dict[str, dict[str, float]] = {}  # {session: {key: ts}}
 
-    def _hit(self, session: str, key: str) -> bool:
+    def _hit(self, session: str, key: str, *, record: bool = True) -> bool:
         if self.interval <= 0:
             return False
 
@@ -28,8 +28,17 @@ class Debouncer:
         if key in bucket:
             return True
 
-        bucket[key] = now
+        if record:
+            bucket[key] = now
         return False
+
+    def seen_link(self, session: str, link: str) -> bool:
+        """Check whether the link was already parsed, without recording it."""
+        return self._hit(session, f"link:{link}", record=False)
+
+    def record_link(self, session: str, link: str) -> None:
+        """Record a link only after parsing succeeded."""
+        self._hit(session, f"link:{link}")
 
     def hit_link(self, session: str, link: str) -> bool:
         """Check and record a link for deduplication.

@@ -55,6 +55,20 @@ def _is_connection_error(exc: BaseException) -> bool:
     )
 
 
+def _bilibili_error_text(exc: BaseException) -> str | None:
+    """Translate only bilibili-api response errors, not arbitrary ``code`` attrs."""
+    try:
+        from bilibili_api.exceptions import ResponseCodeException
+    except ImportError:
+        return None
+    if not isinstance(exc, ResponseCodeException):
+        return None
+    code = getattr(exc, "code", None)
+    if not isinstance(code, int):
+        return None
+    return _api_error_text(code, str(exc))
+
+
 def _api_error_text(code: int, raw: str) -> str:
     """把 B 站接口错误码翻成中文，避免原样透传「啥都木有」。"""
     mapping = {
@@ -175,9 +189,8 @@ class ParserService:
             try:
                 return await parser.parse(keyword, match)
             except Exception as exc:
-                code = getattr(exc, "code", None)
-                if isinstance(code, int):
-                    raise ParseException(_api_error_text(code, str(exc))) from exc
+                if bilibili_error := _bilibili_error_text(exc):
+                    raise ParseException(bilibili_error) from exc
                 if attempt >= retries or not _is_connection_error(exc):
                     raise
                 logger.warning(
@@ -397,7 +410,7 @@ class ParserService:
             return None
 
         link = match.group(0)
-        if self._debouncer.hit_link(session_id, link):
+        if self._debouncer.seen_link(session_id, link):
             logger.warning(f"[parser] Skipping duplicate link: {link}")
             return None
 
@@ -407,6 +420,8 @@ class ParserService:
             logger.warning(f"[parser] Skipping duplicate resource: {resource_id}")
             return None
         self._apply_long_text(result)
+        # 只有解析成功才记账；失败后用户在防抖期内重发同一链接仍应重试。
+        self._debouncer.record_link(session_id, link)
         return result
 
     def enabled_platforms(self) -> list[Platform]:

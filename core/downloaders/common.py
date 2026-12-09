@@ -11,6 +11,31 @@ from urllib.parse import urlparse
 from ..models import MediaSource
 
 
+_SENSITIVE_HEADERS = frozenset({"cookie", "authorization", "proxy-authorization"})
+
+
+def sanitize_download_headers(
+    headers: dict[str, str] | None,
+    *,
+    allow_sensitive: bool = False,
+) -> dict[str, str] | None:
+    """Remove credentials that must not be forwarded to media hosts.
+
+    Platform parsers build their request headers with login cookies so they can
+    call the platform API. Media is usually served from a CDN on a different
+    host, so forwarding that same ``Cookie`` header leaks account credentials to
+    third parties. Direct downloads therefore strip sensitive headers unless a
+    caller explicitly opts in.
+    """
+    if headers is None or allow_sensitive:
+        return headers
+    return {
+        name: value
+        for name, value in headers.items()
+        if name.lower() not in _SENSITIVE_HEADERS
+    }
+
+
 def generate_file_name(url: str, default_suffix: str = "") -> str:
     """Generate a stable file name for a download.
 

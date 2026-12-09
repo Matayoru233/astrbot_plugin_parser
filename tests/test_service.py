@@ -3,6 +3,7 @@ from typing import ClassVar
 
 import pytest
 
+from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.models import Platform
 from data.plugins.astrbot_plugin_parser.core.parsers import BaseParser
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
@@ -111,3 +112,64 @@ async def test_parse_url_defers_audio_quality_until_user_selects(
     rebuilds.clear()
     await service.parse_url(url, quality="999")
     assert rebuilds == ["320"]
+
+
+@pytest.mark.asyncio
+async def test_only_bilibili_response_exception_is_translated(make_parser_config):
+    from bilibili_api.exceptions import ResponseCodeException
+
+    class HttpLikeError(Exception):
+        code = 404
+
+    class HttpLikeParser:
+        async def parse(self, keyword, match):
+            raise HttpLikeError("not found")
+
+    class BilibiliParser:
+        async def parse(self, keyword, match):
+            raise ResponseCodeException(-404, "啥都木有")
+
+    config = make_parser_config("bilibili")
+    service = ParserService(config)
+
+    with pytest.raises(HttpLikeError, match="not found"):
+        await service._parse_with_recovery(HttpLikeParser(), "x", object())
+
+    with pytest.raises(ParseException, match="B站：该内容不存在"):
+        await service._parse_with_recovery(BilibiliParser(), "x", object())
+
+
+@pytest.mark.asyncio
+async def test_failed_parse_does_not_record_link_debounce(make_parser_config):
+    from data.plugins.astrbot_plugin_parser.core.models import ParseResult
+
+    class Match:
+        def group(self, index):
+            return "https://example.com/post/1"
+
+    calls = 0
+
+    class Parser:
+        async def parse(self, keyword, match):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("temporary failure")
+            return ParseResult(
+                platform=Platform("test", "Test"),
+                text="ok",
+            )
+
+    config = make_parser_config("test")
+    config.rules.debounce_interval = 60
+    service = ParserService(config)
+    service._match_text = lambda text: ("test", Match())
+    service._parser_map = {"test": Parser()}
+
+    with pytest.raises(RuntimeError, match="temporary failure"):
+        await service.parse_message("https://example.com/post/1", "session")
+
+    result = await service.parse_message("https://example.com/post/1", "session")
+
+    assert result is not None and result.text == "ok"
+    assert calls == 2
