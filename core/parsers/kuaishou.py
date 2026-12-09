@@ -85,7 +85,7 @@ class KuaiShouParser(BaseParser):
                     cover=self.downloader.download_img(photo.cover_url)
                     if photo.cover_url
                     else None,
-                    duration=photo.duration,
+                    duration=photo.duration_seconds,
                 )
             )
 
@@ -155,6 +155,13 @@ class Photo(Struct):
     cover_urls: list[CdnUrl] = field(name="coverUrls", default_factory=list)
     main_mv_urls: list[CdnUrl] = field(name="mainMvUrls", default_factory=list)
     ext_params: ExtParams = field(name="ext_params", default_factory=ExtParams)
+
+    @property
+    def duration_seconds(self) -> float:
+        """INIT_STATE 的 duration 是毫秒，VideoContent 需要秒。"""
+        if self.duration > 0:
+            return self.duration / 1000
+        return 0.0
 
     @property
     def name(self) -> str:

@@ -3,10 +3,15 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import ClientError
+from msgspec import convert
 
 from data.plugins.astrbot_plugin_parser.core.downloaders import YtDlpDownloader, ytdlp
 from data.plugins.astrbot_plugin_parser.core.downloaders.ytdlp import YtDlpVideoInfo
-from data.plugins.astrbot_plugin_parser.core.parsers.youtube import YouTubeParser
+from data.plugins.astrbot_plugin_parser.core.parsers.youtube import (
+    YouTubeParser,
+    _single_video_url,
+)
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
 
 
@@ -165,3 +170,40 @@ async def test_ytdlp_retains_only_complete_media_url(
     assert info.size == (123456 if mode == "single" else 0)
     if mode == "single":
         assert refreshed.url == f"{direct_url}?signature=fresh"
+
+
+def test_ytdlp_info_accepts_float_duration_and_missing_timestamp():
+    info = convert(
+        {
+            "title": "Live",
+            "duration": 12.5,
+            "timestamp": None,
+        },
+        YtDlpVideoInfo,
+    )
+
+    assert info.duration == 12.5
+    assert info.timestamp is None
+    assert info.channel == ""
+    assert info.channel_id == ""
+
+
+@pytest.mark.asyncio
+async def test_author_lookup_failure_falls_back_to_channel_name(make_parser, http):
+    parser = make_parser(YouTubeParser)
+    http.post.side_effect = ClientError("browse API down")
+
+    author = await parser._fetch_author_info("UCx", fallback_name="Channel")
+
+    assert author is not None and author.name == "Channel"
+
+
+def test_shared_video_drops_playlist_parameter():
+    assert (
+        _single_video_url("https://youtu.be/abc123?list=PL123")
+        == "https://youtu.be/abc123"
+    )
+    assert (
+        _single_video_url("https://www.youtube.com/watch?v=abc123&list=PL123")
+        == "https://www.youtube.com/watch?v=abc123"
+    )

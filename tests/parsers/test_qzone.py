@@ -1,5 +1,6 @@
 """Test QQ Zone public share parsing."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -8,7 +9,12 @@ import pytest
 
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.parsers.qzone import QZoneParser
+from data.plugins.astrbot_plugin_parser.core.parsers.qzone.media import (
+    upgrade_post_media,
+)
 from data.plugins.astrbot_plugin_parser.core.parsers.qzone.share_page import (
+    QZoneImageRef,
+    QZonePost,
     extract_post,
 )
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
@@ -133,3 +139,48 @@ async def test_share_page_without_public_post_raises_parse_error(
 
     with pytest.raises(ParseException):
         await parser.parse(*parser.search_url(SHARE_URL))
+
+
+@pytest.mark.asyncio
+async def test_media_detail_timeout_falls_back_to_preview():
+    post = QZonePost(
+        author_name="Alice",
+        avatar_url=None,
+        text="",
+        link_urls=[],
+        timestamp=1,
+        image_urls=["https://cdn.example/preview.jpg"],
+        video_url=None,
+        video_cover_url=None,
+        image_refs=[
+            QZoneImageRef(
+                index="0",
+                url="https://cdn.example/preview.jpg",
+                fallback_url="https://cdn.example/preview.jpg",
+                topic_id="topic",
+                pic_key="key",
+            )
+        ],
+    )
+
+    async def slow_detail(**kwargs):
+        await asyncio.sleep(1)
+        return None
+
+    api = SimpleNamespace(
+        available=True,
+        load_onebot_cookies=AsyncMock(),
+        get_photo_feed=AsyncMock(side_effect=RuntimeError("feed down")),
+        get_media_detail=AsyncMock(side_effect=slow_detail),
+    )
+
+    upgraded = await upgrade_post_media(
+        post,
+        "https://h5.qzone.qq.com/ugc/share/?res_uin=123&cellid=1",
+        api,
+        context=None,
+        timeout=1,
+        media_timeout=0.01,
+    )
+
+    assert upgraded.image_urls == ["https://cdn.example/preview.jpg"]

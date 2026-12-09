@@ -451,6 +451,8 @@ class PixivParser(TranslateMixin, BaseParser):
         )
 
     @handle("pixiv.net/artworks", r"pixiv\.net/artworks/(?P<pid>\d+)")
+    # 本地化页面：pixiv.net/en/artworks/123、/zh/artworks/123
+    @handle("pixiv.net", r"pixiv\.net/[a-z]{2}/artworks/(?P<pid>\d+)")
     async def _handle_artworks(self, searched: Match[str]) -> ParseResult:
         pid = searched.group("pid")
         body = await self.api.get_illust_detail(pid)

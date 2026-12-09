@@ -1,9 +1,12 @@
 import re
 from typing import ClassVar
+from urllib.parse import parse_qs, urlparse, urlunparse
 
 import msgspec
 from aiohttp import ClientError
 from msgspec import Struct
+
+from astrbot.api import logger
 
 from ..config import PluginConfig
 from ..constants import COMMON_HEADER
@@ -18,6 +21,19 @@ _AUDIO_LINK_PATTERN = (
     r"^ym(?P<url>https?://(?:www\.)?(?:youtu\.be/[A-Za-z\d_-]+|"
     r"youtube\.com/(?:watch|shorts)(?:\?v=[A-Za-z\d_-]+|/[A-Za-z\d_-]+)))"
 )
+
+
+def _single_video_url(url: str) -> str:
+    """Drop a playlist parameter so a shared video is not expanded to a playlist."""
+    normalized = url if url.startswith(("http://", "https://")) else f"https://{url}"
+    parsed = urlparse(normalized)
+    if parsed.netloc.lower().endswith("youtu.be"):
+        return urlunparse(parsed._replace(query="", fragment=""))
+    if "youtube.com" in parsed.netloc.lower():
+        video_id = (parse_qs(parsed.query).get("v") or [""])[0]
+        if video_id:
+            return urlunparse(parsed._replace(query=f"v={video_id}"))
+    return normalized
 
 
 class YouTubeParser(BaseParser):
@@ -49,12 +65,15 @@ class YouTubeParser(BaseParser):
         return await self.parse_video(searched)
 
     async def parse_video(self, searched: re.Match[str]):
-        url = searched.group(0)
+        url = _single_video_url(searched.group(0))
 
         video_info = await self.ytdlp.extract_info(
             url, cookiefile=self.cookiejar.cookie_file, format=_VIDEO_FORMAT, node=True
         )
-        author = await self._fetch_author_info(video_info.channel_id)
+        author = await self._fetch_author_info(
+            video_info.channel_id,
+            fallback_name=video_info.channel or video_info.uploader,
+        )
 
         contents: list[Content] = []
         if video_info.duration <= self.cfg.max_duration:
@@ -106,7 +125,10 @@ class YouTubeParser(BaseParser):
         video_info = await self.ytdlp.extract_info(
             url, cookiefile=self.cookiejar.cookie_file, format=_AUDIO_FORMAT
         )
-        author = await self._fetch_author_info(video_info.channel_id)
+        author = await self._fetch_author_info(
+            video_info.channel_id,
+            fallback_name=video_info.channel or video_info.uploader,
+        )
 
         cover = self.downloader.download_img(video_info.thumbnail)
         contents: list[Content] = [ImageContent(cover)]
@@ -140,46 +162,55 @@ class YouTubeParser(BaseParser):
             url=video_info.webpage_url or url,
         )
 
-    async def _fetch_author_info(self, channel_id: str):
-        url = f"{self.BASE_URL}/youtubei/v1/browse?prettyPrint=false"
-        payload = {
-            "context": {
-                "client": {
-                    "hl": "zh-HK",
-                    "gl": "US",
-                    "deviceMake": "Apple",
-                    "deviceModel": "",
-                    "clientName": "WEB",
-                    "clientVersion": "2.20251002.00.00",
-                    "osName": "Macintosh",
-                    "osVersion": "10_15_7",
+    async def _fetch_author_info(
+        self, channel_id: str, *, fallback_name: str = ""
+    ) -> Author | None:
+        try:
+            url = f"{self.BASE_URL}/youtubei/v1/browse?prettyPrint=false"
+            payload = {
+                "context": {
+                    "client": {
+                        "hl": "zh-HK",
+                        "gl": "US",
+                        "deviceMake": "Apple",
+                        "deviceModel": "",
+                        "clientName": "WEB",
+                        "clientVersion": "2.20251002.00.00",
+                        "osName": "Macintosh",
+                        "osVersion": "10_15_7",
+                    },
+                    "user": {"lockedSafetyMode": False},
+                    "request": {
+                        "useSsl": True,
+                        "internalExperimentFlags": [],
+                        "consistencyTokenJars": [],
+                    },
                 },
-                "user": {"lockedSafetyMode": False},
-                "request": {
-                    "useSsl": True,
-                    "internalExperimentFlags": [],
-                    "consistencyTokenJars": [],
-                },
-            },
-            "browseId": channel_id,
-        }
-        async with self.session.post(
-            url,
-            json=payload,
-            headers=self.headers,
-            proxy=self.proxy,
-        ) as resp:
-            if resp.status >= 400:
-                raise ClientError(f"YouTube browse API {resp.status} {resp.reason}")
-            browse = msgspec.json.decode(await resp.read(), type=BrowseResponse)
+                "browseId": channel_id,
+            }
+            async with self.session.post(
+                url,
+                json=payload,
+                headers=self.headers,
+                proxy=self.proxy,
+            ) as resp:
+                if resp.status >= 400:
+                    raise ClientError(
+                        f"YouTube browse API {resp.status} {resp.reason}"
+                    )
+                browse = msgspec.json.decode(await resp.read(), type=BrowseResponse)
 
-        return Author(
-            browse.name,
-            avatar=self.downloader.download_img(browse.avatar_url)
-            if browse.avatar_url
-            else None,
-            description=browse.description,
-        )
+            return Author(
+                browse.name,
+                avatar=self.downloader.download_img(browse.avatar_url)
+                if browse.avatar_url
+                else None,
+                description=browse.description,
+            )
+        except Exception as exc:
+            # 作者资料只是附加信息，拿不到时不要让整条视频解析失败。
+            logger.warning(f"YouTube 作者信息获取失败，降级为频道名: {exc}")
+            return Author(fallback_name) if fallback_name else None
 
 
 class Thumbnail(Struct):

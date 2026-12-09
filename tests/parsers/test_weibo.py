@@ -17,7 +17,7 @@ from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
 async def test_status_retains_original_post_and_full_size_image(
     make_parser, http, response, downloader
 ):
-    parser = make_parser(WeiBoParser)
+    parser = make_parser(WeiBoParser, cookies="SUB=secret")
     case = CASES["weibo"]["status"]
     post_id = urlsplit(case.url).path.rstrip("/").rsplit("/", 1)[-1]
     photo = "https://cdn.example/large.jpg"
@@ -55,7 +55,11 @@ async def test_status_retains_original_post_and_full_size_image(
     result = await parser.parse(*parser.search_url(case.url))
 
     requested_id = parse_qs(urlsplit(http.get.call_args.kwargs["url"]).query)["id"][0]
+    sent_headers = http.get.call_args.kwargs["headers"]
     assert requested_id == post_id
+    assert sent_headers["x-requested-with"] == "XMLHttpRequest"
+    assert sent_headers["accept"] == "application/json, text/plain, */*"
+    assert "cookie" not in {name.lower() for name in sent_headers}
     assert result.url == f"https://weibo.com/7/{post_id}"
     assert result.text == "First line\nSecond line"
     assert result.author and result.author.name == "Alice"
@@ -110,6 +114,9 @@ async def test_fid_video_selects_stream_and_cover(
     assert http.post.call_args.args == (
         f"https://h5.video.weibo.com/api/component?page=/show/{fid}",
     )
+    sent_headers = http.post.call_args.kwargs["headers"]
+    assert sent_headers["Referer"] == f"https://h5.video.weibo.com/show/{fid}"
+    assert sent_headers["Content-Type"] == "application/x-www-form-urlencoded"
     assert downloader.download_video.call_args.args == (
         high_quality if use_quality_list else fallback,
     )

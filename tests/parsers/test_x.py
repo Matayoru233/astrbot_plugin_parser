@@ -43,6 +43,13 @@ async def test_status_extracts_video_and_cover(
     assert http.post.call_args.kwargs["data"]["q"] == url
 
 
+def test_xdown_headers_never_include_user_cookie(make_parser):
+    parser = make_parser(XParser, cookies="auth_token=secret")
+
+    assert "cookie" not in {name.lower() for name in parser.headers}
+    assert parser.cookiejar.domain == "x.com"
+
+
 @pytest.mark.asyncio
 async def test_media_only_status_generates_placeholder_text(
     make_parser, downloader, monkeypatch

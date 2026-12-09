@@ -77,7 +77,7 @@ class DouyinParser(BaseParser):
         Returns:
             Search results that can be parsed by their video URLs.
         """
-        search_count = self.mycfg.search_count or 18
+        search_count = count if count > 0 else (self.mycfg.search_count or 18)
         return await self.search_client.search_videos(
             keyword, page=page, count=search_count
         )

@@ -18,6 +18,21 @@ from data.plugins.astrbot_plugin_parser.core.models import (
 )
 from data.plugins.astrbot_plugin_parser.core.parsers.zhihu import ZhihuParser
 from data.plugins.astrbot_plugin_parser.core.parsers.zhihu import request as zhihu_http
+
+
+def test_zhihu_link_does_not_swallow_following_punctuation():
+    patterns = dict(ZhihuParser._key_patterns)
+    cases = {
+        "zhuanlan.zhihu.com/p/": "https://zhuanlan.zhihu.com/p/123，正文",
+        "/answer/": "https://www.zhihu.com/question/1/answer/2。下一句",
+        "www.zhihu.com/question/": "https://www.zhihu.com/question/1？还有",
+        "www.zhihu.com/pin/": "https://www.zhihu.com/pin/1！后续",
+    }
+
+    for keyword, text in cases.items():
+        match = patterns[keyword].search(text)
+        assert match is not None
+        assert match.group(0).endswith(("123", "2", "1"))
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
     CASES,

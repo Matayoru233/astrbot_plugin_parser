@@ -133,6 +133,7 @@ class QZoneParser(BaseParser):
             api,
             context=getattr(self.cfg, "context", None),
             timeout=self.cfg.network.common_timeout,
+            media_timeout=self.cfg.network.common_timeout,
         )
 
         contents: list[Content] = []

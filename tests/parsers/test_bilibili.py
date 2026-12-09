@@ -12,13 +12,33 @@ from bilibili_api.opus import Opus
 from bilibili_api.video import Video
 
 from data.plugins.astrbot_plugin_parser.core.models import MediaSource
-from data.plugins.astrbot_plugin_parser.core.parsers.bilibili import BilibiliParser
+from data.plugins.astrbot_plugin_parser.core.parsers.bilibili import (
+    BilibiliParser,
+    _stream_candidates,
+)
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
     CASES,
     Case,
     case_params,
 )
+
+
+def test_stream_candidates_prioritize_clean_nodes_and_keep_fallbacks():
+    from types import SimpleNamespace
+
+    stream = SimpleNamespace(
+        url="https://mcdn.bilivideo.com/video.m4s",
+        backup_url=[
+            "https://upos-sz-mirrorakam.akamaized.net/video.m4s",
+            "https://xy1x2x3x4x5.szbdyd.com/video.m4s",
+        ],
+    )
+
+    candidates = _stream_candidates(stream, filter_pcdn=True)
+
+    assert candidates[0] == "https://upos-sz-mirrorakam.akamaized.net/video.m4s"
+    assert "https://mcdn.bilivideo.com/video.m4s" in candidates
 
 
 @pytest.mark.asyncio

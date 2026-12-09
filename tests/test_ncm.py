@@ -29,3 +29,21 @@ def test_default_and_unknown_use_320():
 
 def test_override_quality():
     assert _parser("320")._quality_chain("flac") == ["flac", "320", "128"]
+
+
+def _direct_mp3_pattern():
+    return next(
+        pattern
+        for keyword, pattern in NCMParser._key_patterns
+        if keyword == "music.126.net"
+    )
+
+
+def test_direct_mp3_requires_real_netease_host():
+    pattern = _direct_mp3_pattern()
+
+    assert pattern.search("https://p1.music.126.net/abc.mp3?auth=1 听歌")
+    assert pattern.search("https://music.126.net/abc.mp3")
+    assert not pattern.search("http://127.0.0.1:8080?music.126.net/a.mp3")
+    assert not pattern.search("https://music.126.net.evil.com/a.mp3")
+    assert not pattern.search("https://evil.com/?next=music.126.net/a.mp3")

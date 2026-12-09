@@ -7,12 +7,28 @@ import pytest
 
 from data.plugins.astrbot_plugin_parser.core.models import ImageContent, TextContent
 from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe import XiaoheiheParser
+from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe.game import (
+    _devalue_resolve_root,
+)
 from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe.card import (
     find_split,
     split_card_text,
     split_forward_text,
 )
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+
+
+def test_nuxt_scalar_values_are_not_resolved_as_indexes_again():
+    payload = [
+        {"like": 1, "is_top": 2, "name": 3},
+        1,
+        True,
+        "Sample",
+    ]
+
+    root = _devalue_resolve_root(payload)
+
+    assert root == {"like": 1, "is_top": True, "name": "Sample"}
 
 
 @pytest.mark.asyncio

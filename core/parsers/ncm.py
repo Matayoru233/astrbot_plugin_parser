@@ -502,7 +502,14 @@ class NCMParser(BaseParser):
         )
 
     # 3. 直链 mp3 —— 直接下载
-    @handle("music.126.net", r"https?://[^/]*music\.126\.net/.*\.mp3(?:\?.*)?$")
+    # 主机名必须完整锚定在 music.126.net（允许 p1/p2 这类 CDN 子域），
+    # 不能写成 [^/]*music\.126\.net，否则
+    # http://127.0.0.1:8080?music.126.net/a.mp3 这种 SSRF 构造也能命中。
+    @handle(
+        "music.126.net",
+        r"https?://(?:[A-Za-z0-9-]+\.)*music\.126\.net/"
+        r"[^\s?#]*\.mp3(?:\?[^\s#]*)?(?=\s|$|[\"'\)\]，。！？；：、])",
+    )
     async def _parse_direct_mp3(self, searched: Match[str]):
         url = searched.group(0)  # 整条 url
         audio = self.create_audio_content(url, name="网易云音乐.mp3")

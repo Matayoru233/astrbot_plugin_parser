@@ -17,6 +17,22 @@ from data.plugins.astrbot_plugin_parser.core.parsers.instagram import InstagramP
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
 
 
+def test_redirect_headers_only_attach_cookie_to_instagram_hosts():
+    parser = object.__new__(InstagramParser)
+    parser.headers = {"User-Agent": "test"}
+    parser.cookiejar = SimpleNamespace(
+        get_cookie_header_for_url=lambda url: "sessionid=secret"
+    )
+
+    instagram = parser._redirect_headers("https://www.instagram.com/reel/abc/")
+    short_domain = parser._redirect_headers("https://www.instagr.am/p/abc/")
+    external = parser._redirect_headers("https://evil.example/reel/abc/")
+
+    assert instagram["Cookie"] == "sessionid=secret"
+    assert short_domain["Cookie"] == "sessionid=secret"
+    assert "Cookie" not in external
+
+
 @pytest.mark.asyncio
 async def test_carousel_keeps_mixed_media_in_source_order(
     make_parser, monkeypatch, http, response, downloader
@@ -130,3 +146,5 @@ async def test_video_source_preserves_only_complete_direct_url(
     assert downloader.download_img.call_args.args == (cover_url,)
     if split:
         assert downloader.download_av_and_merge.call_args.args == (video_url, audio_url)
+    else:
+        assert downloader.download_video.call_args.args == (video_url,)

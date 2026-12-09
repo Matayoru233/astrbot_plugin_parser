@@ -6,6 +6,8 @@ import asyncio
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlsplit
 
+from astrbot.api import logger
+
 from .share_page import (
     QZoneImageRef,
     QZonePost,
@@ -168,6 +170,7 @@ async def upgrade_post_media(
     *,
     context: Context | None,
     timeout: float,
+    media_timeout: float | None = None,
 ) -> QZonePost:
     """Update the share with original images and video from the media APIs.
 
@@ -209,17 +212,31 @@ async def upgrade_post_media(
         # Keep the public share media if the feed request fails.
         pass
 
+    per_image_timeout = media_timeout or timeout
+
     async def upgrade_image(ref: QZoneImageRef) -> str:
         if not ref.topic_id or not ref.pic_key:
-            return ref.url
-        detail = await api.get_media_detail(
-            host_uin=host_uin,
-            topic_id=ref.topic_id,
-            pic_key=ref.pic_key,
-        )
+            return ref.fallback_url or ref.url
+        try:
+            async with asyncio.timeout(per_image_timeout):
+                detail = await api.get_media_detail(
+                    host_uin=host_uin,
+                    topic_id=ref.topic_id,
+                    pic_key=ref.pic_key,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # 单张原图详情超时/失败时退回预览图，别让一张图拖死整条解析。
+            logger.debug(f"QQ空间原图详情获取失败，回退预览图: {exc}")
+            return ref.fallback_url or ref.url
         if detail is None or not detail.best_image_url:
-            return ref.url
-        return normalize_url(detail.best_image_url, page_url) or ref.url
+            return ref.fallback_url or ref.url
+        return (
+            normalize_url(detail.best_image_url, page_url)
+            or ref.fallback_url
+            or ref.url
+        )
 
     if post.image_refs:
         upgraded = await asyncio.gather(

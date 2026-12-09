@@ -32,6 +32,16 @@ async def test_configured_cookie_accepts_empty_and_malformed_fragments(
     assert credential.bili_jct == "x"
 
 
+def test_corrupt_credential_file_is_ignored(make_parser_config):
+    login = bili_login.BilibiliLogin(make_parser_config("bilibili"))
+    login.credential_file.parent.mkdir(parents=True, exist_ok=True)
+    login.credential_file.write_text("{not-json", encoding="utf-8")
+
+    login._load_credential()
+
+    assert login._credential is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("responses", "statuses"),
