@@ -1,7 +1,9 @@
 import asyncio
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import lru_cache, wraps
 from io import BytesIO
@@ -22,7 +24,7 @@ except ImportError:  # fonttools 未安装时降级，只影响字形回退，�
 from astrbot.api import logger
 
 from .config import PluginConfig
-from .models import GraphicsContent, ParseResult
+from .models import GraphicsContent, MediaSource, ParseResult
 
 # 定义类型变量
 P = ParamSpec("P")
@@ -273,6 +275,10 @@ class Renderer:
     """最小封面高度"""
     MAX_IMAGE_HEIGHT = 800
     """图片最大高度限制"""
+    MAX_CARD_HEIGHT = 20000
+    """卡片最大高度：超过后 JPEG 尺寸和 RGBA 画布内存都会失控"""
+    MAX_CARD_PIXELS = 16_000_000
+    """卡片最大像素数：约 800x20000，限制圆角/阴影阶段的峰值内存"""
     IMAGE_3_GRID_SIZE = 300
     """图片3列网格最大尺寸"""
     IMAGE_2_GRID_SIZE = 400
@@ -325,6 +331,10 @@ class Renderer:
     _EMOJIS = "emojis"
     _RESOURCES = "resources"
     _LOGOS = "logos"
+    EMOJI_TIMEOUT = 6.0
+    """单张 emoji 的单次下载超时；失败后不阻塞整张卡片"""
+    EMOJI_FAILURE_TTL = 3600
+    """失败标记有效期，避免同一批 emoji 每张卡片都重复等超时"""
     _BUTTON_FILENAME = "media_button.png"
     _FONT_FILENAME = "HYSongYunLangHeiW-1.ttf"
 
@@ -362,9 +372,34 @@ class Renderer:
 
     def __init__(self, config: PluginConfig, load_media=None):
         self.cfg = config
-        # 上游 service 传入 load_media 回调；fork 渲染器经 MediaSource.get_path
-        # 自行惰性加载媒体，这里保留参数以兼容构造签名。
+        # service 传入统一的媒体加载回调；渲染器必须走这条路径，
+        # 才能复用大小上限、并发限制、超时和插件卸载时的取消。
         self._load_media = load_media
+        # 本次卡片是否有配图加载失败。发送器据此决定卡外是否补发配文。
+        self.card_media_failed = False
+
+    async def _resolve_media(
+        self, result: ParseResult, source: MediaSource | None
+    ) -> Path | None:
+        """Resolve one media source for a card without failing the whole card."""
+        if source is None:
+            return None
+        try:
+            if self._load_media is not None:
+                return await self._load_media(result, source)
+            return await source.get_path()
+        except Exception as exc:
+            logger.debug(f"卡片媒体加载失败，跳过该项: {exc}")
+            return None
+
+    @staticmethod
+    def _cover_source(result: ParseResult) -> MediaSource | None:
+        """Match ParseResult.cover_path but return the source for shared loading."""
+        for content in result.video_contents:
+            if content.cover is not None:
+                return content.cover
+        images = result.img_contents
+        return images[0] if images else None
 
     @classmethod
     def load_resources(cls):
@@ -713,15 +748,24 @@ class Renderer:
                         return emoji, self._resize_emoji(candidate, size=size)
 
                 path = cache_dir / f"{emoji}.png"
+                failed_marker = cache_dir / f"{emoji}.missing"
+                if failed_marker.exists():
+                    try:
+                        age = time.time() - failed_marker.stat().st_mtime
+                    except OSError:
+                        age = self.EMOJI_FAILURE_TTL + 1
+                    if age < self.EMOJI_FAILURE_TTL:
+                        return emoji, None
+
                 url = f"{self.cfg.emoji_cdn}/{emoji}?style={style}"
-                # emoji CDN 在国内单张约 4-5 秒，超时给足并重试一次，
-                # 否则首次渲染会因下载未完成而回退到字体，出现错误字形。
+                # emoji CDN 在国内可能很慢；单张最多等 2 次 6 秒，
+                # 失败后写短期标记，下一张卡片不再为同一个 emoji 反复等超时。
                 for attempt in range(2):
                     try:
                         async with session.get(
                             url,
                             proxy=self.cfg.network.proxy or None,
-                            timeout=aiohttp.ClientTimeout(total=20),
+                            timeout=aiohttp.ClientTimeout(total=self.EMOJI_TIMEOUT),
                         ) as resp:
                             if resp.status != 200:
                                 logger.debug(
@@ -729,14 +773,20 @@ class Renderer:
                                 )
                                 if attempt == 0:
                                     continue
+                                with suppress(OSError):
+                                    failed_marker.touch()
                                 return emoji, None
                             path.write_bytes(await resp.read())
+                            with suppress(OSError):
+                                failed_marker.unlink(missing_ok=True)
                             break
                     except Exception as exc:
                         logger.debug(f"emoji 下载异常 {emoji}: {exc!r}")
                         if attempt == 0:
-                            await asyncio.sleep(1)
+                            await asyncio.sleep(0.3)
                             continue
+                        with suppress(OSError):
+                            failed_marker.touch()
                         return emoji, None
                 return emoji, self._resize_emoji(path, size=size)
 
@@ -782,6 +832,16 @@ class Renderer:
         # 计算总高度
         card_height = sum(section.height for section in sections)
         card_height += self.PADDING * 2 + self.SECTION_SPACING * (len(sections) - 1)
+
+        # 先限制尺寸再创建画布，避免超长卡片在圆角/阴影阶段同时持有
+        # 多张同尺寸 RGBA 画布，内存峰值达到 GB 级。
+        if (
+            card_height > self.MAX_CARD_HEIGHT
+            or card_width * card_height > self.MAX_CARD_PIXELS
+        ):
+            raise ValueError(
+                f"卡片尺寸过大（{card_width}x{card_height}），跳过渲染"
+            )
 
         # 创建画布
         bg_color = self.BG_COLOR if not_repost else self.REPOST_BG_COLOR
@@ -849,6 +909,7 @@ class Renderer:
         if not self.resources_ready:
             logger.debug("卡片渲染资源未就绪，跳过卡片")
             return None
+        self.card_media_failed = False
         cache = self.cfg.temp_dir / f"card_{uuid.uuid4().hex}.jpg"
         try:
             img = await self._create_card_image(result)
@@ -864,9 +925,14 @@ class Renderer:
                 await fp.write(buf.getvalue())
             return cache
         except Exception:
-            logger.error(
-                f"Failed to render card for result={result}",
+            title = (result.title or "")[:80]
+            logger.exception(
+                f"卡片渲染失败: platform={result.platform.name}, title={title!r}"
             )
+            try:
+                await asyncio.to_thread(cache.unlink, missing_ok=True)
+            except OSError as exc:
+                logger.warning(f"Failed to remove {cache}: {exc}")
             return None
 
     @suppress_exception
@@ -1004,7 +1070,7 @@ class Renderer:
             if img_grid_section:
                 media_sections.append(img_grid_section)
         elif cover_img := self._load_and_resize_cover(
-            await result.cover_path,
+            await self._resolve_media(result, self._cover_source(result)),
             content_width=content_width,
         ):
             media_sections.append(
@@ -1020,6 +1086,7 @@ class Renderer:
         elif result.graphics_contents:
             for graphics_content in result.graphics_contents:
                 graphics_section = await self._calculate_graphics_section(
+                    result,
                     graphics_content,
                     content_width,
                 )
@@ -1050,11 +1117,17 @@ class Renderer:
 
     @suppress_exception_async
     async def _calculate_graphics_section(
-        self, graphics_content: GraphicsContent, content_width: int
+        self,
+        result: ParseResult,
+        graphics_content: GraphicsContent,
+        content_width: int,
     ) -> GraphicsSectionData | None:
         """计算图文内容部分的高度和内容"""
-        # 加载图片
-        img_path = await graphics_content.get_path()
+        # 加载图片；失败时只跳过这一张，不影响整张卡片
+        img_path = await self._resolve_media(result, graphics_content)
+        if img_path is None:
+            self.card_media_failed = True
+            return None
         with Image.open(img_path) as original_img:
             # 调整图片尺寸以适应内容宽度
             if original_img.width > content_width:
@@ -1110,11 +1183,7 @@ class Renderer:
 
         # 加载头像。头像下载可能失败（部分 CDN 需要特定 Referer/UA），
         # 此时应降级为无头像，不能让整个卡片渲染失败。
-        try:
-            avatar_path = await result.author.get_avatar_path()
-        except Exception as exc:
-            logger.debug(f"头像获取失败，降级为无头像: {exc}")
-            avatar_path = None
+        avatar_path = await self._resolve_media(result, result.author.avatar)
         avatar_img = self._load_and_process_avatar(avatar_path)
 
         # 计算文字区域宽度（始终预留头像空间）
@@ -1192,11 +1261,19 @@ class Renderer:
             img_contents = result.img_contents[: self.MAX_IMAGES_DISPLAY]
             remaining_count = 0
 
-        processed_images = []
-        img_count = len(img_contents)
-
+        resolved_paths: list[Path] = []
         for img_content in img_contents:
-            img_path = await img_content.get_path()
+            img_path = await self._resolve_media(result, img_content)
+            if img_path is None:
+                # 单张图下载/超限失败只跳过这一张，不能让整个网格失败。
+                self.card_media_failed = True
+                continue
+            resolved_paths.append(img_path)
+
+        # 按实际成功加载的图片数量处理，避免失败一张后仍按原数量算尺寸。
+        img_count = len(resolved_paths)
+        processed_images = []
+        for img_path in resolved_paths:
             # 使用装饰器保护的方法，失败会返回 None
             img = await self._load_and_process_grid_image(
                 img_path, content_width, img_count
@@ -1481,15 +1558,16 @@ class Renderer:
         x_pos = self.PADDING
         ctx.image.paste(cover_img, (x_pos, ctx.y_pos))
 
-        # 添加视频播放按钮（居中）
-        button_size = 128  # 固定使用 128x128 尺寸
-        button_x = x_pos + (cover_img.width - button_size) // 2
-        button_y = ctx.y_pos + (cover_img.height - button_size) // 2
-        ctx.image.paste(
-            self.video_button_image,
-            (button_x, button_y),
-            self.video_button_image,
-        )
+        # 添加视频播放按钮（居中）；单图帖没有视频，不能画播放按钮
+        if ctx.result.video_contents:
+            button_size = 128  # 固定使用 128x128 尺寸
+            button_x = x_pos + (cover_img.width - button_size) // 2
+            button_y = ctx.y_pos + (cover_img.height - button_size) // 2
+            ctx.image.paste(
+                self.video_button_image,
+                (button_x, button_y),
+                self.video_button_image,
+            )
 
         ctx.y_pos += cover_img.height + self.SECTION_SPACING
 

@@ -8,6 +8,7 @@ import shutil
 from contextlib import aclosing
 from itertools import chain
 from pathlib import Path
+from tempfile import mkdtemp
 from typing import NamedTuple
 
 import botpy.message
@@ -51,6 +52,7 @@ from .models import (
     TextContent,
     VideoContent,
 )
+from .long_text import split_forward_text
 from .service import ParserService
 from .utils.selection import SearchSelectionManager
 from .utils.transcode import transcode_video_audio_to_lc
@@ -357,13 +359,15 @@ class MessageSender:
                 parts.append(text)
         return tuple(parts)
 
-    @staticmethod
-    def _card_renders_graphics(result: ParseResult) -> bool:
+    def _card_renders_graphics(self, result: ParseResult) -> bool:
         """卡片是否逐张渲染了 GraphicsContent 的配文。
 
         渲染器只有在没有任何 ImageContent、也没有视频封面时才会走图文分支，
         其余情况配文不会出现在卡上，发送时就得照常补发。
         """
+        # 本次渲染有配图失败时，卡上的配文不完整，卡外必须补发。
+        if getattr(self.renderer, "card_media_failed", False):
+            return False
         if result.img_contents:
             return False
         return not any(
@@ -382,6 +386,40 @@ class MessageSender:
         """
         stripped = text.strip()
         return bool(stripped) and stripped in rendered
+
+    def _result_text_segments(
+        self,
+        result: ParseResult,
+        plan: dict,
+        card: CardReport | None,
+    ) -> list[BaseMessageComponent]:
+        """把只写在 ``result.title/text`` 里的正文补成普通消息段。
+
+        卡片关闭或渲染失败时，发送流程原先只遍历 ``contents``，导致这些平台的
+        标题和正文完全丢失。这里同时避开三种重复：卡面已完整呈现的、与
+        ``TextContent`` 完全相同的，以及 title 与 text 自身重复的。
+        """
+        rendered = card.texts if card and card.sent and card.complete else ()
+        inline_texts = {
+            cont.text.strip()
+            for cont in plan["light"]
+            if isinstance(cont, TextContent) and cont.text.strip()
+        }
+        parts: list[str] = []
+        # 长文规则已把完整正文放进 contents/send_groups，result.text 只是卡片预览，
+        # 再补发会重复一遍正文开头。
+        values = (result.title,) if result.card_truncated else (
+            result.title,
+            result.text,
+        )
+        for value in values:
+            text = (value or "").strip()
+            if not text or text in inline_texts or text in parts:
+                continue
+            if rendered and self._shown_in_card(rendered, text):
+                continue
+            parts.append(text)
+        return [Plain(text) for text in parts]
 
     async def _build_segments(
         self,
@@ -486,16 +524,24 @@ class MessageSender:
         return segs
 
     async def _audio_send_path(self, path: Path, title: str) -> Path:
-        """QQ 侧显示文件自身名字，发送前物理改名（移动而非拷贝）。"""
+        """Copy the cached audio to a uniquely named file for display.
+
+        QQ 显示的是文件自身名字，但直接移动缓存文件会让同名歌曲互相覆盖，
+        无后缀标题会发出无后缀文件，改名后的文件也脱离原缓存的清理范围。
+        因此保留缓存原件，只复制到独立子目录。
+        """
         if not title:
             return path
+        safe_name = self._safe_filename(title)
+        if not Path(safe_name).suffix:
+            safe_name = f"{safe_name}{path.suffix or '.mp3'}"
         try:
-            target = path.with_name(self._safe_filename(title))
-            if target != path:
-                await asyncio.to_thread(shutil.move, str(path), str(target))
-                return target
+            send_dir = Path(mkdtemp(prefix="parser_audio_", dir=path.parent))
+            target = send_dir / safe_name
+            await asyncio.to_thread(shutil.copy2, str(path), str(target))
+            return target
         except OSError as exc:
-            logger.warning(f"音频重命名失败: {exc}")
+            logger.warning(f"音频复制失败，使用缓存文件原名: {exc}")
         return path
 
     def _split_media_chains(
@@ -518,6 +564,48 @@ class MessageSender:
             chains.append(chain)
         return chains
 
+    @staticmethod
+    def _text_limit_for(event: AstrMessageEvent) -> int:
+        """Approximate per-message text limits for non-OneBot adapters."""
+        name = type(event).__name__.lower()
+        if "telegram" in name:
+            return 4000
+        if "discord" in name:
+            return 1900
+        if "slack" in name:
+            return 3500
+        if "qqofficial" in name:
+            return 2000
+        return 3000
+
+    def _split_long_text_chains(
+        self,
+        event: AstrMessageEvent,
+        chains: list[list[BaseMessageComponent]],
+    ) -> list[list[BaseMessageComponent]]:
+        """Split oversized plain-text chains for non-QQ adapters.
+
+        OneBot uses merged forward nodes, where the per-node limit is handled
+        elsewhere. Other adapters would receive one huge message and reject it,
+        so long text is broken into independent chains before sending.
+        """
+        limit = self._text_limit_for(event)
+        split_chains: list[list[BaseMessageComponent]] = []
+        for chain in chains:
+            current: list[BaseMessageComponent] = []
+            for seg in chain:
+                if isinstance(seg, Plain) and len(seg.text) > limit:
+                    if current:
+                        split_chains.append(current)
+                        current = []
+                    for piece in split_forward_text(seg.text, limit):
+                        split_chains.append([Plain(piece)])
+                    continue
+                current.append(seg)
+            if current:
+                split_chains.append(current)
+        return split_chains
+
     def _merge_segments_if_needed(
         self,
         event: AstrMessageEvent,
@@ -530,7 +618,10 @@ class MessageSender:
             not force_merge
             or not isinstance(event, AiocqhttpMessageEvent)
         ):
-            return self._split_media_chains(segs)
+            chains = self._split_media_chains(segs)
+            if isinstance(event, AiocqhttpMessageEvent):
+                return chains
+            return self._split_long_text_chains(event, chains)
         nodes = Nodes([])
         self_id = event.get_self_id()
         for seg in segs:
@@ -561,6 +652,7 @@ class MessageSender:
         group: SendGroup,
         *,
         allow_card: bool = True,
+        include_result_text: bool = False,
     ) -> bool:
         # 组内可携带独立的卡片内容（如 Pixiv 小说的原文卡 / 译文卡）
         card_result = group.card or result
@@ -574,6 +666,10 @@ class MessageSender:
         card = await self._send_preview_card(event, card_result, plan)
         # 卡片成功发出后，卡内已渲染过的正文不再重复发送
         segs = await self._build_segments(result, plan, card=card)
+        if include_result_text:
+            # 不开卡片（或卡片渲染失败）时，result.title/text 原本只在卡片里出现，
+            # 必须在消息里补发，否则微博/抖音/X 等平台只剩图片。
+            segs = self._result_text_segments(result, plan, card) + segs
         chains = self._merge_segments_if_needed(event, segs, plan["force_merge"])
         if not chains:
             return card.sent
@@ -615,7 +711,11 @@ class MessageSender:
             )
             sent = (
                 await self._send_group(
-                    event, result, group, allow_card=allow_card
+                    event,
+                    result,
+                    group,
+                    allow_card=allow_card,
+                    include_result_text=index == 0 and group.card is None,
                 )
                 or sent
             )

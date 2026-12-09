@@ -347,6 +347,54 @@ def test_merge_requires_force_merge_and_aiocqhttp(make_parser_config, monkeypatc
     assert non_aio == [segments]
 
 
+@pytest.mark.asyncio
+async def test_audio_send_path_copies_without_moving_cache(
+    make_parser_config, tmp_path
+):
+    config = make_parser_config("ncm")
+    sender = sender_module.MessageSender(config, ParserService(config))
+    cached = tmp_path / "cached-audio.mp3"
+    cached.write_bytes(b"audio-data")
+
+    first = await sender._audio_send_path(cached, "同名歌曲")
+    second = await sender._audio_send_path(cached, "同名歌曲")
+
+    assert cached.read_bytes() == b"audio-data"
+    assert first != cached and second != cached and first != second
+    assert first.name == second.name == "同名歌曲.mp3"
+    assert first.read_bytes() == b"audio-data"
+    assert second.read_bytes() == b"audio-data"
+
+    flac = tmp_path / "cached-audio.flac"
+    flac.write_bytes(b"flac-data")
+    third = await sender._audio_send_path(flac, "无后缀标题")
+    assert third.name == "无后缀标题.flac"
+
+
+def test_non_qq_long_text_is_split_into_multiple_chains(make_parser_config):
+    """Telegram / QQ 官方等没有合并转发的平台不能收到一条超长正文。"""
+    config = make_parser_config("zhihu")
+    sender = sender_module.MessageSender(config, ParserService(config))
+    text = "甲" * 7000
+    event = Mock()
+
+    chains = sender._merge_segments_if_needed(event, [Plain(text)], False)
+
+    assert len(chains) >= 3
+    assert all(
+        len(seg.text) <= sender._text_limit_for(event)
+        for chain in chains
+        for seg in chain
+        if isinstance(seg, Plain)
+    )
+    assert "".join(
+        seg.text
+        for chain in chains
+        for seg in chain
+        if isinstance(seg, Plain)
+    ) == text
+
+
 def test_split_media_chains_separates_each_media(make_parser_config, tmp_path):
     """连续媒体应拆成多条链，文字与紧随其后的媒体留在同一条链中。"""
     from astrbot.core.message.components import Image
@@ -427,6 +475,104 @@ def test_card_stays_outside_merged_forward(make_parser_config, tmp_path):
 
     assert plan["force_merge"] is True
     assert plan["preview_card"] is True
+
+@pytest.mark.asyncio
+async def test_card_disabled_sends_title_and_text_before_media(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """关闭卡片后，只写在 result.title/text 里的正文也必须发出去。"""
+    config = make_parser_config("weibo")
+    config.send.render_card = False
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    image_path = tmp_path / "post.jpg"
+    image_path.write_bytes(b"img")
+    monkeypatch.setattr(
+        sender, "_image_from_path", lambda path: Image.fromFileSystem(str(path))
+    )
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    result = ParseResult(
+        Platform("weibo", "微博"),
+        title="微博标题",
+        text="微博正文",
+        contents=[ImageContent(MediaSource.from_path(image_path))],
+    )
+
+    assert await sender.send_parse_result(event, result)
+
+    segments = event.send.call_args.args[0]
+    assert [type(seg) for seg in segments] == [Plain, Plain, Image]
+    assert [seg.text for seg in segments if isinstance(seg, Plain)] == [
+        "微博标题",
+        "微博正文",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_long_text_preview_is_not_sent_before_full_forward(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """长文卡预览不能当成正文补发，否则完整正文前会多一段预告。"""
+    config = make_parser_config("zhihu")
+    config.send.render_card = False
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    full = "完整正文"
+    result = ParseResult(
+        Platform("zhihu", "知乎"),
+        text="预览…完整内容见下方合并转发",
+        contents=[TextContent(full)],
+        send_groups=[SendGroup(contents=[TextContent(full)], forward=True)],
+        card_truncated=True,
+    )
+
+    assert await sender.send_parse_result(event, result)
+
+    texts = [
+        seg.text
+        for seg in event.send.call_args.args[0]
+        if isinstance(seg, Plain)
+    ]
+    assert texts == [full]
+
+
+@pytest.mark.asyncio
+async def test_graphics_caption_is_resent_when_card_image_failed(
+    make_parser_config, monkeypatch, tmp_path
+):
+    """卡片内配图失败时，配文不能因为“卡片已发”而丢失。"""
+    config = make_parser_config("weibo")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    card_path = tmp_path / "card.jpg"
+    card_path.write_bytes(b"card")
+    image_path = tmp_path / "only.jpg"
+    image_path.write_bytes(b"img")
+
+    async def render(_result):
+        sender.renderer.card_media_failed = True
+        return card_path
+
+    monkeypatch.setattr(sender.renderer, "render_card", render)
+    monkeypatch.setattr(
+        sender, "_image_from_path", lambda path: Image.fromFileSystem(str(path))
+    )
+    result = ParseResult(
+        Platform("weibo", "微博"),
+        contents=[GraphicsContent(MediaSource.from_path(image_path), text="配文正文")],
+    )
+
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+
+    assert await sender.send_parse_result(event, result)
+
+    sent = [
+        seg for call in event.send.call_args_list for seg in call.args[0]
+    ]
+    assert "配文正文" in [seg.text for seg in sent if isinstance(seg, Plain)]
+
 
 @pytest.mark.asyncio
 async def test_graphics_text_is_not_repeated_after_card(

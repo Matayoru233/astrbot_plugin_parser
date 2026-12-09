@@ -227,6 +227,56 @@ def test_extra_text_group_is_kept(tmp_path):
     assert result.send_groups[1].contents[0].text == "蓝色链接提示"
 
 
+def test_media_only_group_survives_long_text_rewrite(tmp_path):
+    """Pixiv 原图/PDF 只在 send_groups 里，长文改写不能把它们丢掉。"""
+    body = "壬" * 2600
+    cover = ImageContent(MediaSource.from_path(tmp_path / "cover.jpg"))
+    originals = [
+        ImageContent(MediaSource.from_path(tmp_path / f"page{i}.jpg"))
+        for i in range(2)
+    ]
+    result = ParseResult(
+        platform=Platform("pixiv", "Pixiv"),
+        text=body,
+        contents=[cover],
+        send_groups=[SendGroup(contents=originals)],
+    )
+
+    assert apply_long_text_rule(result, limit=2000) is True
+
+    assert result.send_groups[0].contents == result.contents
+    preserved_media = [
+        content
+        for group in result.send_groups[1:]
+        for content in group.contents
+        if isinstance(content, ImageContent)
+    ]
+    assert preserved_media == originals
+
+
+def test_media_already_in_contents_is_not_sent_twice(tmp_path):
+    """原组里与转发正文相同的封面要去重，只保留额外媒体。"""
+    body = "癸" * 2600
+    cover = ImageContent(MediaSource.from_path(tmp_path / "cover.jpg"))
+    extra = ImageContent(MediaSource.from_path(tmp_path / "extra.jpg"))
+    result = ParseResult(
+        platform=Platform("test", "Test"),
+        text=body,
+        contents=[cover],
+        send_groups=[SendGroup(contents=[cover, extra])],
+    )
+
+    assert apply_long_text_rule(result, limit=2000) is True
+
+    preserved = [
+        content
+        for group in result.send_groups[1:]
+        for content in group.contents
+        if isinstance(content, ImageContent)
+    ]
+    assert preserved == [extra]
+
+
 def test_empty_card_group_is_dropped(tmp_path):
     body = "己" * 2600
     result = make_result(body, 1, tmp_path=tmp_path)

@@ -16,6 +16,7 @@ from .models.result import (
     Content,
     GraphicsContent,
     ImageContent,
+    MediaSource,
     ParseResult,
     SendGroup,
     TextContent,
@@ -94,6 +95,20 @@ def split_forward_text(text: str, size: int = FORWARD_TEXT_LIMIT) -> list[str]:
 
 def _is_media(content: object) -> bool:
     return not isinstance(content, TextContent)
+
+
+def _media_key(content: Content) -> object:
+    """Identify the same media even when it is wrapped in a new content object."""
+    if not _is_media(content):
+        return None
+    if isinstance(content, MediaSource):
+        origin = content.origin
+        if origin.url:
+            return ("url", origin.url)
+        if origin.path is not None:
+            return ("path", str(origin.path))
+        return ("media", id(origin))
+    return ("content", id(content))
 
 
 def _graphics(contents: list[Content]) -> list[GraphicsContent]:
@@ -175,17 +190,38 @@ def _finish(result: ParseResult, preview: str, forwarded: list[Content]) -> None
         content for content in forwarded if isinstance(content, ImageContent)
     ]
     result.contents = forwarded
-    # 保留解析器额外附加的纯文字分组（如 QQ 空间的蓝色链接提示），
-    # 丢弃只用于触发卡片的空分组，避免重复出卡。
-    extras = [
-        group
-        for group in result.send_groups
-        if group.contents
-        and not any(_is_media(content) for content in group.contents)
-    ]
+
+    # 重写转发组时，原 send_groups 里可能有不在 contents 中的媒体
+    # （Pixiv 原图/PDF/GIF、B 站转发动态的图片和视频）。只保留纯文字组会把这些
+    # 媒体整组丢掉，所以这里保留含唯一媒体的分组，同时过滤掉已进转发正文的
+    # 重复媒体，避免封面或图片发两遍。
+    seen_media = {
+        key for content in forwarded if (key := _media_key(content)) is not None
+    }
+    preserved: list[SendGroup] = []
+    for group in result.send_groups:
+        kept: list[Content] = []
+        for content in group.contents:
+            key = _media_key(content)
+            if key is not None:
+                if key in seen_media:
+                    continue
+                seen_media.add(key)
+            kept.append(content)
+        if not kept:
+            # 只用于触发卡片的空分组，或整组都是已转发媒体，直接丢弃。
+            continue
+        preserved.append(
+            SendGroup(
+                contents=kept,
+                forward=group.forward,
+                render_card=group.render_card,
+                card=group.card,
+            )
+        )
     result.send_groups = [
         SendGroup(contents=list(forwarded), forward=True),
-        *extras,
+        *preserved,
     ]
 
 
