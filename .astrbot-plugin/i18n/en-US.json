@@ -8,7 +8,7 @@
       "description": "Parse shared links, preview and download media",
       "platforms": "Platforms",
       "sourceLabel": "Link, share text, or search keyword",
-      "placeholder": "Paste a link, share text, or a content ID",
+      "placeholder": "Paste a link or enter a keyword",
       "testLinks": "Test links",
       "scrollLeft": "Scroll platforms left",
       "scrollRight": "Scroll platforms right",
@@ -19,11 +19,10 @@
       "retry": "Retry",
       "preview": "View full image",
       "image": "Image",
-      "copyLink": "Copy original link",
-      "copyText": "Copy text",
+      "shareLink": "Share link",
       "repost": "Original post",
       "download": "Download",
-      "copied": "Copied",
+      "copied": "Link copied and ready to share",
       "copyFailed": "Clipboard unavailable",
       "parsing": "Parsing…",
       "loadingMedia": "Preparing media…",
@@ -54,14 +53,9 @@
       },
       "parseAction": "Parse",
       "searchAction": "Search",
-      "enterParseHint": "Press Enter to parse the link or share text",
-      "enterSearchHint": "Press Enter to search",
-      "searchPlaceholder": "Enter a search query",
       "searching": "Searching…",
       "noSearchResults": "No results found",
-      "searchFailed": "Search failed. Try again shortly.",
-      "inputHint": "Paste a link to parse or a keyword to search",
-      "noAutomaticAction": "Enter a link to parse, or choose a searchable platform for keywords"
+      "searchFailed": "Search failed. Try again shortly."
     }
   }
 }
