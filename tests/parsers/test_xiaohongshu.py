@@ -1,12 +1,15 @@
 """Test Xiaohongshu note parsing."""
 
 import json
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlsplit
 
 import pytest
 
-from data.plugins.astrbot_plugin_parser.core.exception import ParseException
+from data.plugins.astrbot_plugin_parser.core.exception import (
+    LoginRequiredError,
+    ParseException,
+)
 from data.plugins.astrbot_plugin_parser.core.models import MediaSource
 from data.plugins.astrbot_plugin_parser.core.parsers.xiaohongshu import (
     XiaohongshuParser,
@@ -26,6 +29,44 @@ EXPLORE = CASES["xiaohongshu"]["explore"]
 DISCOVERY_URL = EXPLORE.url.replace("/explore/", "/discovery/item/")
 
 
+class FakePage:
+    """Minimal stand-in for a curl_cffi response."""
+
+    def __init__(
+        self,
+        html: str = "",
+        *,
+        url: str | None = None,
+        status: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.text = html
+        self.url = url
+        self.status_code = status
+        self.headers = headers or {}
+
+
+@pytest.fixture
+def pages(monkeypatch: pytest.MonkeyPatch):
+    """Replace the page fetcher with a scripted queue and record calls."""
+
+    def install(parser: XiaohongshuParser, items: list[FakePage]):
+        queue = iter(items)
+        calls: list[tuple[str, dict[str, str] | None, bool]] = []
+
+        async def fake_fetch(url, *, headers=None, allow_redirects=True):
+            calls.append((url, headers, allow_redirects))
+            page = next(queue)
+            if page.url is None:
+                page.url = url
+            return page
+
+        monkeypatch.setattr(parser, "_fetch_page", fake_fetch)
+        return calls
+
+    return install
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("kind", "codec_options", "expected", "discovery"),
@@ -43,9 +84,8 @@ async def test_note_uses_selected_stream_in_webui_and_chat(
     expected,
     discovery,
     make_parser,
-    http,
-    response,
     downloader,
+    pages,
     tmp_path,
     monkeypatch,
 ):
@@ -76,19 +116,19 @@ async def test_note_uses_selected_stream_in_webui_and_chat(
         "imageList": [{"urlDefault": cover, "width": 800, "height": 600}],
         "video": {"media": {"stream": streams}},
     }
-    responses = []
+    items: list[FakePage] = []
     if discovery:
         note["user"] = {"nickName": "Alice", "avatar": ""}
         note["imageList"] = [{"url": cover}]
         note.update(time=1700000000123, lastUpdateTime=1700000000123)
         state = {"noteData": {"data": {"noteData": note}}}
-        responses.append(response(html="<html></html>"))
+        items.append(FakePage("<html></html>"))
     else:
         state = {"note": {"noteDetailMap": {note_id: {"note": note}}}}
-    responses.append(
-        response(html=f"<script>window.__INITIAL_STATE__={json.dumps(state)}</script>")
+    items.append(
+        FakePage(f"<script>window.__INITIAL_STATE__={json.dumps(state)}</script>")
     )
-    http.get.side_effect = responses
+    pages(parser, items)
     url = DISCOVERY_URL if discovery else EXPLORE.url
 
     result = await parser.parse(*parser.search_url(url))
@@ -129,7 +169,7 @@ async def test_note_uses_selected_stream_in_webui_and_chat(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", case_params("xiaohongshu", "short_com", "short_cn"))
 async def test_short_link_redirects_to_discovery_when_explore_has_no_note(
-    case: Case, make_parser, http, response, downloader
+    case: Case, make_parser, downloader, pages
 ):
     parser = make_parser(XiaohongshuParser)
     short_url = case.url.rsplit(maxsplit=1)[-1]
@@ -149,11 +189,14 @@ async def test_short_link_redirects_to_discovery_when_explore_has_no_note(
             }
         }
     }
-    http.get.side_effect = [
-        response(status=302, headers={"Location": DISCOVERY_URL}),
-        response(html="<script>window.__INITIAL_STATE__={}</script>"),
-        response(html=f"<script>window.__INITIAL_STATE__={json.dumps(state)}</script>"),
-    ]
+    calls = pages(
+        parser,
+        [
+            FakePage(status=302, headers={"Location": DISCOVERY_URL}),
+            FakePage("<script>window.__INITIAL_STATE__={}</script>"),
+            FakePage(f"<script>window.__INITIAL_STATE__={json.dumps(state)}</script>"),
+        ],
+    )
 
     result = await parser.parse(*parser.search_url(case.url))
 
@@ -164,29 +207,75 @@ async def test_short_link_redirects_to_discovery_when_explore_has_no_note(
     assert result.timestamp == 1700000000
     assert len(result.img_contents) == 1
     assert downloader.download_img.call_args.args == (image,)
-    assert http.get.call_args_list == [
-        call(short_url, headers=parser.ios_headers, allow_redirects=False, proxy=None),
-        call(EXPLORE.url, headers=parser.headers),
-        call(DISCOVERY_URL, headers=parser.ios_headers, allow_redirects=True),
-    ]
+    assert [url for url, _, _ in calls] == [short_url, EXPLORE.url, DISCOVERY_URL]
+    # 短链只取重定向，不跟到底
+    assert calls[0][2] is False
+    assert calls[1][1] is parser.headers
+    assert calls[2][1] is parser.ios_headers
 
 
 @pytest.mark.asyncio
 async def test_note_raises_parse_error_when_both_pages_lack_content(
-    make_parser, http, response, downloader
+    make_parser, downloader, pages
 ):
     parser = make_parser(XiaohongshuParser)
-    http.get.side_effect = [
-        response(html="<html>Unavailable</html>"),
-        response(html="<script>window.__INITIAL_STATE__={}</script>"),
-    ]
+    calls = pages(
+        parser,
+        [
+            FakePage("<html>Unavailable</html>"),
+            FakePage("<script>window.__INITIAL_STATE__={}</script>"),
+        ],
+    )
 
     with pytest.raises(ParseException):
         await parser.parse(*parser.search_url(EXPLORE.url))
 
-    assert [request.args[0] for request in http.get.call_args_list] == [
-        EXPLORE.url,
-        DISCOVERY_URL,
-    ]
+    assert [url for url, _, _ in calls] == [EXPLORE.url, DISCOVERY_URL]
     downloader.download_img.assert_not_called()
     downloader.download_video.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_captcha_redirect_reports_login_required(make_parser, downloader, pages):
+    """被风控跳到验证码页时提示登录验证，而不是「链接失效」。"""
+    parser = make_parser(XiaohongshuParser)
+    captcha_url = "https://www.xiaohongshu.com/website-login/captcha?redirectPath=x"
+    pages(parser, [FakePage("<html>captcha</html>", url=captcha_url)])
+
+    with pytest.raises(LoginRequiredError):
+        await parser.parse(*parser.search_url(EXPLORE.url))
+
+    downloader.download_img.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_explore_page_with_top_level_note_data_skips_discovery(
+    make_parser, downloader, pages
+):
+    """新版 explore 页面与 discovery 同构，只应请求一次。"""
+    parser = make_parser(XiaohongshuParser)
+    image = "https://cdn.example/explore.jpg"
+    state = {
+        "noteData": {
+            "data": {
+                "noteData": {
+                    "type": "normal",
+                    "title": "Explore note",
+                    "desc": "Body",
+                    "user": {"nickName": "Alice", "avatar": ""},
+                    "time": 1700000000123,
+                    "lastUpdateTime": 1700000000123,
+                    "imageList": [{"url": image}],
+                }
+            }
+        }
+    }
+    calls = pages(
+        parser,
+        [FakePage(f"<script>window.__INITIAL_STATE__={json.dumps(state)}</script>")],
+    )
+
+    result = await parser.parse(*parser.search_url(EXPLORE.url))
+
+    assert result.title == "Explore note"
+    assert [url for url, _, _ in calls] == [EXPLORE.url]
