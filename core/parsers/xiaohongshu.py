@@ -1,7 +1,10 @@
 import json
 import re
+from asyncio import to_thread
 from typing import Any, ClassVar
+from urllib.parse import urljoin
 
+from curl_cffi import requests as cffi_requests
 from msgspec import Struct, convert, field
 
 from astrbot.api import logger
@@ -9,13 +12,25 @@ from astrbot.api import logger
 from ..config import PluginConfig
 from ..constants import COMMON_HEADER, IOS_HEADER
 from ..downloaders import AiohttpDownloader
-from ..exception import ContentUnavailableError
+from ..exception import ContentUnavailableError, LoginRequiredError
 from ..models import Author, ImageContent, VideoContent
 from ..utils.cookie import CookieJar
 from .base import BaseParser, ParseException, Platform, handle
 
 
 _XHS_TOPIC_RE = re.compile(r"#([^\s#]+?)\[话题\]#")
+
+# 小红书的页面请求会被校验 TLS 指纹：aiohttp 的指纹会被 302 到
+# /website-login/captcha，而 iOS Safari 的指纹可以直接拿到 SSR 数据。
+_PAGE_IMPERSONATE = "safari17_2_ios"
+_CHALLENGE_MARKERS = ("/website-login", "website-login/captcha")
+
+# 小红书还会校验 UA：带 `Edg/` 标记的 iOS UA 必被挑战验证码，
+# 桌面 UA 只会拿到不含笔记数据的空壳首页，所以统一用纯 Safari UA。
+_PAGE_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+)
 
 
 def _clean_xhs_topics(text: str) -> str:
@@ -71,11 +86,62 @@ class XiaohongshuParser(BaseParser):
         )
         self._resources.push_async_callback(self.downloader.close)
 
+    def _page_headers(self, headers: dict[str, str] | None) -> dict[str, str]:
+        """页面请求只保留 UA 和 Cookie。
+
+        小红书会把「Safari UA + Chrome 风格的 accept / XHR 头」判定为异常客户端并
+        挑战验证码，所以这里不沿用平台接口用的那套头，只带最小的导航头。
+        """
+        source = headers or self.ios_headers
+        cookie = source.get("cookie") or source.get("Cookie")
+        merged = {"User-Agent": _PAGE_UA}
+        if cookie:
+            merged["cookie"] = cookie
+        return merged
+
+    async def _fetch_page(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        allow_redirects: bool = True,
+    ):
+        """抓取页面，使用 iOS Safari 的 TLS 指纹。
+
+        小红书的页面请求会校验 TLS 指纹和 UA：aiohttp 会被 302 到验证码页，
+        带 `Edg/` 的 UA 也会被挑战，所以这里固定用 curl_cffi + 纯 Safari UA。
+        """
+        return await to_thread(
+            cffi_requests.get,
+            url,
+            headers=self._page_headers(headers),
+            impersonate=_PAGE_IMPERSONATE,
+            proxy=self.proxy,
+            timeout=self.cfg.network.common_timeout,
+            allow_redirects=allow_redirects,
+        )
+
+    @staticmethod
+    def _check_challenge(url: str, html: str) -> None:
+        """被跳到验证码页时抛出可读错误，而不是误报「链接失效」。"""
+        if any(marker in (url or "") for marker in _CHALLENGE_MARKERS) or any(
+            marker in (html or "")[:4000] for marker in _CHALLENGE_MARKERS
+        ):
+            raise LoginRequiredError(
+                "小红书要求登录验证（触发了验证码），请稍后重试；"
+                "若持续出现，请更新小红书 Cookies"
+            )
+
     @handle("xhslink.com", r"xhslink\.com/[A-Za-z0-9._?%&+=/#@-]+")
     @handle("xhslink.cn", r"xhslink\.cn/[A-Za-z0-9._?%&+=/#@-]+")
     async def _parse_short_link(self, searched: re.Match[str]):
         url = f"https://{searched.group(0)}"
-        return await self.parse_with_redirect(url, self.ios_headers)
+        resp = await self._fetch_page(url, allow_redirects=False)
+        self._check_challenge(str(resp.url), resp.text)
+        location = resp.headers.get("location") or resp.headers.get("Location")
+        target = urljoin(url, location) if location else str(resp.url)
+        keyword, matched = self.search_url(target)
+        return await self.parse(keyword, matched)
 
     # https://www.xiaohongshu.com/discovery/item/68e8e3fa00000000030342ec?app_platform=android&ignoreEngage=true&app_version=9.6.0&share_from_user_hidden=true&xsec_source=app_share&type=normal&xsec_token=CBW9rwIV2qhcCD-JsQAOSHd2tTW9jXAtzqlgVXp6c52Sw%3D&author_share=1&xhsshare=QQ&shareRedId=ODs3RUk5ND42NzUyOTgwNjY3OTo8S0tK&apptime=1761372823&share_id=3b61945239ac403db86bea84a4f15124&share_channel=qq
     @handle(
@@ -87,6 +153,8 @@ class XiaohongshuParser(BaseParser):
 
         try:
             return await self.parse_explore(f"{self.BASE_URL}/explore/{query}", note_id)
+        except LoginRequiredError:
+            raise
         except Exception as e:
             logger.warning(
                 f"parse_explore failed, error: {e}, fallback to parse_discovery"
@@ -94,11 +162,16 @@ class XiaohongshuParser(BaseParser):
             return await self.parse_discovery(f"{self.BASE_URL}/discovery/item/{query}")
 
     async def parse_explore(self, url: str, note_id: str):
-        async with self.session.get(url, headers=self.headers) as resp:
-            html = await resp.text()
-            logger.debug(f"url: {resp.url} | status: {resp.status}")
+        resp = await self._fetch_page(url, headers=self.headers)
+        logger.debug(f"url: {resp.url} | status: {resp.status_code}")
+        self._check_challenge(str(resp.url), resp.text)
 
-        json_obj = self._extract_initial_state_json(html)
+        json_obj = self._extract_initial_state_json(resp.text, str(resp.url))
+
+        # 新版 explore 页面与 discovery 同构，笔记数据直接在顶层 noteData，
+        # 不再需要额外请求一次 /discovery/item。
+        if json_obj.get("noteData"):
+            return self._build_from_discovery_state(json_obj, url)
 
         note_data = (
             json_obj.get("note", {})
@@ -195,14 +268,12 @@ class XiaohongshuParser(BaseParser):
         )
 
     async def parse_discovery(self, url: str):
-        async with self.session.get(
-            url,
-            headers=self.ios_headers,
-            allow_redirects=True,
-        ) as resp:
-            html = await resp.text()
+        resp = await self._fetch_page(url, headers=self.ios_headers)
+        self._check_challenge(str(resp.url), resp.text)
+        json_obj = self._extract_initial_state_json(resp.text, str(resp.url))
+        return self._build_from_discovery_state(json_obj, url)
 
-        json_obj = self._extract_initial_state_json(html)
+    def _build_from_discovery_state(self, json_obj: dict[str, Any], url: str):
         note_data = json_obj.get("noteData")
         if not note_data:
             raise ParseException("can't find noteData in json_obj")
@@ -299,14 +370,22 @@ class XiaohongshuParser(BaseParser):
             url=url,
         )
 
-    def _extract_initial_state_json(self, html: str) -> dict[str, Any]:
+    def _extract_initial_state_json(
+        self, html: str, final_url: str = ""
+    ) -> dict[str, Any]:
         pattern = r"window\.__INITIAL_STATE__=(.*?)</script>"
         matched = re.search(pattern, html)
         if not matched:
-            raise ContentUnavailableError("小红书分享链接失效或内容已删除")
+            self._check_challenge(final_url, html)
+            raise ContentUnavailableError(
+                "小红书页面没有返回笔记数据（可能被风控或内容已删除）"
+            )
 
         json_str = matched.group(1).replace("undefined", "null")
-        return json.loads(json_str)
+        try:
+            return json.loads(json_str)
+        except ValueError as exc:
+            raise ContentUnavailableError("小红书页面数据结构异常") from exc
 
 
 class VideoFormat(Struct):

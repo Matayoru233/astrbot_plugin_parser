@@ -34,6 +34,7 @@
 - Pixiv：支持 `/en/artworks/`、`/zh/artworks/` 等本地化链接
 - 小黑盒：卡片截断跟随全局 `card_text_limit`；修复 devalue 还原把数字/布尔标量再次当索引解析
 - QQ 空间：原图详情单张超时后回退预览图，不再一张图拖死整条解析
+- 小红书：页面抓取改用 iOS Safari 指纹（curl_cffi），并去掉带 `Edg` 标记的 UA 与 Chrome 风格 `accept`，不再被验证码页拦截后误报「链接失效」；新版页面与 discovery 同构时省掉一次重复请求
 - X：第三方解析服务与账号 Cookie 解耦
 
 ### 发送与渲染
