@@ -5,6 +5,7 @@ import json
 import socket
 import subprocess
 from shutil import which
+from unittest.mock import call
 from urllib.parse import urlsplit
 
 import pytest
@@ -17,7 +18,7 @@ from data.plugins.astrbot_plugin_parser.core.exception import (
 )
 from data.plugins.astrbot_plugin_parser.core.models import MediaSource, SearchResult
 from data.plugins.astrbot_plugin_parser.core.parsers.acfun import AcfunParser
-from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
 MOMENT = CASES["acfun"]["moment"]
 
@@ -127,7 +128,9 @@ def test_search_thumbnail_uses_parser_downloader(make_parser):
     image = parser.search_thumbnail(result)
 
     assert image is not None
-    parser.downloader.download_img.assert_called_once_with(result.thumbnail)
+    assert download_calls(parser.downloader, ".jpg") == [
+        call(result.thumbnail, default_suffix=".jpg")
+    ]
 
 
 @pytest.mark.asyncio
@@ -158,7 +161,7 @@ async def test_moment_extracts_text_and_uses_each_image_once(
     assert http.get.call_args.kwargs["params"] == {
         "momentId": urlsplit(MOMENT.url).path.rstrip("/").rsplit("/", 1)[-1]
     }
-    assert downloader.download_img.call_args.args == (image,)
+    assert download_calls(downloader, ".jpg")[-1].args == (image,)
 
 
 @pytest.mark.asyncio

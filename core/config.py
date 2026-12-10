@@ -111,6 +111,7 @@ class ParserItem(ConfigNode):
     use_proxy: bool
     cookies: str | None
     show_body_text: bool | None
+    show_cover: bool | None
     use_original_image: bool | None
     mixed_layout: bool | None
     show_work_content: bool | None
@@ -140,13 +141,17 @@ class ParserConfig(ConfigNodeContainer):
     allcpp: ParserItem
     bilibili: ParserItem
     douyin: ParserItem
+    fanqie: ParserItem
+    github: ParserItem
     instagram: ParserItem
     kuaishou: ParserItem
     metube: ParserItem
+    miyoushe: ParserItem
     nga: ParserItem
     pixiv: ParserItem
     tiktok: ParserItem
     weibo: ParserItem
+    weishi: ParserItem
     x: ParserItem
     xiaoheihe: ParserItem
     zhihu: ParserItem
@@ -154,6 +159,18 @@ class ParserConfig(ConfigNodeContainer):
     youtube: ParserItem
     shipinhao: ParserItem
     qzone: ParserItem
+    qqchannel: ParserItem
+    tieba: ParserItem
+    wechat_article: ParserItem
+    steam: ParserItem
+    v2ex: ParserItem
+    hupu: ParserItem
+    cnblogs: ParserItem
+    toutiao: ParserItem
+    douban: ParserItem
+    csdn: ParserItem
+    gitee: ParserItem
+    gitlab: ParserItem
 
     def __init__(self, nodes: list[dict[str, Any]]):
         super().__init__(nodes, item_cls=ParserItem)
@@ -242,7 +259,7 @@ class PluginConfig(ConfigNode):
         self.default_template_file = self.plugin_dir / "default_template.json"
         self.sample_file = self.plugin_dir / "tests" / "parsers" / "cases.toml"
         self.resource_dir = self.plugin_dir / "resources"
-        self.logo_dir = self.resource_dir / "logos"
+        self.logo_dir = self.plugin_dir / "views" / "parser" / "logos"
         self.video_button_path = self.resource_dir / "media_button.png"
         self.font_path = self.resource_dir / "HYSongYunLangHeiW-1.ttf"
 
@@ -253,6 +270,26 @@ class PluginConfig(ConfigNode):
             self.save_config()
 
         self.parser = ParserConfig(self.parsers_template)
+
+    def get_cookies(self, platform: str) -> str:
+        """Read the configured credentials for a platform"""
+        return getattr(self.parser, platform).cookies or ""
+
+    def set_cookies(
+        self, platform: str, cookies: str, *, expected: str | None = None
+    ) -> bool:
+        """Persist a complete replacement for a platform's credentials"""
+        item = getattr(self.parser, platform)
+        previous = item.cookies
+        if expected is not None and (previous or "") != expected:
+            return False
+        item.cookies = cookies
+        try:
+            self.save_config()
+        except OSError:
+            item.cookies = previous
+            raise
+        return True
 
     @staticmethod
     def load_parser_template(file: Path) -> list[dict[str, Any]]:

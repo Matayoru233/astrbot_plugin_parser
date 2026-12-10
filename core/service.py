@@ -5,8 +5,10 @@ import hashlib
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
 from contextlib import AsyncExitStack, aclosing
+from functools import partial
 from pathlib import Path
 from stat import S_ISREG
+from typing import cast
 
 from astrbot.api import logger
 
@@ -19,6 +21,7 @@ from .models import (
     GraphicsContent,
     ImageContent,
     LoginEvent,
+    LoginStatus,
     MediaSource,
     MediaUpdate,
     ParseResult,
@@ -28,10 +31,12 @@ from .models import (
     TextContent,
     VideoContent,
 )
-from .parsers import BaseParser
+from .models.login import LoginCredential
+from .parsers import BaseParser, QQChannelParser
 from .parsers.base import LoginFlow
 from .renderer import Renderer
 from .utils.debounce import Debouncer
+from .utils.share import QQChannelCard
 
 
 class ParserService:
@@ -45,6 +50,13 @@ class ParserService:
         self._parser_map: dict[str, BaseParser] = {}
         self._key_patterns: list[tuple[str, re.Pattern[str]]] = []
         self._login_flows: dict[str, tuple[Platform, LoginFlow]] = {}
+        self._active_logins: dict[
+            str, AsyncGenerator[LoginEvent | LoginCredential, None]
+        ] = {}
+        self._login_tasks: set[asyncio.Future[LoginEvent | LoginCredential | None]] = (
+            set()
+        )
+        self._cookie_checks: dict[str, tuple[bytes, str]] = {}
         self._parsers: dict[str, BaseParser] = {}
         self._media_slots = asyncio.Semaphore(8)
         self._media_tasks: set[asyncio.Task[MediaUpdate]] = set()
@@ -92,15 +104,21 @@ class ParserService:
 
     async def terminate(self) -> None:
         """Cancel media loads and close the parsers' resources."""
-        tasks = tuple(self._media_tasks)
+        self._login_flows.clear()
+        tasks = (*self._media_tasks, *self._login_tasks)
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        pending = cast("tuple[Awaitable[object], ...]", tasks)
+        await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.gather(
+            *(updates.aclose() for updates in self._active_logins.values()),
+            return_exceptions=True,
+        )
 
         resources, self._resources = self._resources, None
         self._parser_map.clear()
         self._key_patterns.clear()
-        self._login_flows.clear()
+        self._cookie_checks.clear()
         self._parsers.clear()
         if resources is not None:
             await resources.aclose()
@@ -262,38 +280,52 @@ class ParserService:
         session_id: str,
         *,
         before_parse: Callable[[], Awaitable[bool]] | None = None,
+        channel_card: QQChannelCard | None = None,
+        send_result: Callable[[ParseResult], Awaitable[bool]] | None = None,
     ) -> ParseResult | None:
-        """Parse the first supported link in a message, skipping duplicates.
+        """Parse the first supported link and optionally deliver the result.
 
         Args:
             text: Text extracted from the message.
             session_id: Unified message origin used for deduplication.
             before_parse: Optional arbitration callback run after a link matches.
+            channel_card: Public QQ Channel fields associated with the selected message.
+            send_result: Delivery callback. When supplied, deduplication is recorded
+                only if the callback confirms delivery. Otherwise, parsing is sufficient.
 
         Returns:
-            The parsed media and metadata, or None if parsing or sending is skipped.
+            The parsed result on success, or None when skipped or delivery failed.
         """
-        if not text:
+        channel = self._parsers.get("qqchannel") if channel_card else None
+        if channel_card and isinstance(channel, QQChannelParser):
+            link = channel_card.url
+            parse = partial(channel.parse_card, channel_card)
+        elif text and (matched := self._match_text(text)):
+            keyword, match = matched
+            link = match.group(0)
+            parse = partial(self._parser_map[keyword].parse, keyword, match)
+        else:
             return None
-
-        matched = self._match_text(text)
-        if matched is None:
-            return None
-        keyword, match = matched
-        parser = self._parser_map[keyword]
         if before_parse is not None and not await before_parse():
             return None
 
-        link = match.group(0)
-        if self._debouncer.hit_link(session_id, link):
-            logger.warning(f"[parser] Skipping duplicate link: {link}")
-            return None
-
-        result = await parser.parse(keyword, match)
-        resource_id = self._get_resource_id(result)
-        if self._debouncer.hit_resource(session_id, resource_id):
-            logger.warning(f"[parser] Skipping duplicate resource: {resource_id}")
-            return None
+        link_key = f"link:{link}"
+        with self._debouncer.claim(session_id, link_key) as link_claimed:
+            if not link_claimed:
+                logger.warning(f"[parser] Skipping duplicate link: {link}")
+                return None
+            result = await parse()
+            resource_id = self._get_resource_id(result)
+            resource_key = f"res:{resource_id}"
+            with self._debouncer.claim(session_id, resource_key) as resource_claimed:
+                if not resource_claimed:
+                    logger.warning(
+                        f"[parser] Skipping duplicate resource: {resource_id}"
+                    )
+                    return None
+                if send_result is not None and not await send_result(result):
+                    return None
+                self._debouncer.record(session_id, link_key, resource_key)
         return result
 
     def enabled_platforms(self) -> list[Platform]:
@@ -436,6 +468,111 @@ class ParserService:
             raise ValueError(f"Unsupported login platform: {platform_name}")
 
         _, login_flow = entry
-        async with aclosing(login_flow()) as updates:
-            async for update in updates:
-                yield update
+        if platform_name in self._active_logins:
+            yield LoginEvent(LoginStatus.BUSY)
+            return
+        updates = login_flow()
+        self._active_logins[platform_name] = updates
+        try:
+            async with aclosing(updates):
+                while self._login_flows.get(platform_name) is entry:
+                    pending = asyncio.ensure_future(anext(updates, None))
+                    self._login_tasks.add(pending)
+                    try:
+                        update = await pending
+                    finally:
+                        self._login_tasks.discard(pending)
+                    if (
+                        update is None
+                        or self._login_flows.get(platform_name) is not entry
+                    ):
+                        return
+                    if isinstance(update, LoginCredential):
+                        try:
+                            self._config.set_cookies(platform_name, update.cookies)
+                        except OSError as exc:
+                            logger.warning(
+                                "Could not save %s login (%s)",
+                                platform_name,
+                                type(exc).__name__,
+                            )
+                            yield LoginEvent(LoginStatus.SAVE_FAILED)
+                        else:
+                            self._cookie_checks[platform_name] = (
+                                hashlib.sha256(update.cookies.encode()).digest(),
+                                "valid",
+                            )
+                            yield LoginEvent(LoginStatus.SUCCESS)
+                        return
+                    yield update
+        finally:
+            self._active_logins.pop(platform_name, None)
+
+    def credential_status(self, platform_name: str) -> str | None:
+        """Return the local credential state for a configured platform.
+
+        Args:
+            platform_name: Exact platform identifier.
+
+        Returns:
+            The credential state, or None for platforms without a cookie setting.
+        """
+        item = getattr(self._config.parser, platform_name)
+        if "cookies" not in item.raw_data() and platform_name not in self._login_flows:
+            return None
+        cookies = self._config.get_cookies(platform_name)
+        if not cookies.strip():
+            return "missing"
+        fingerprint, status = self._cookie_checks.get(
+            platform_name, (b"", "unverified")
+        )
+        if fingerprint == hashlib.sha256(cookies.encode()).digest():
+            return status
+        return "unverified"
+
+    def can_check_login(self, platform_name: str) -> bool:
+        """Return whether the enabled parser can check its credentials.
+
+        Args:
+            platform_name: Exact platform identifier.
+
+        Returns:
+            Whether the platform exposes a credential check.
+        """
+        parser = self._parsers.get(platform_name)
+        return parser is not None and parser.check_login is not None
+
+    async def check_login(self, platform_name: str) -> str:
+        """Verify the configured credentials and retain the result for this value.
+
+        Args:
+            platform_name: Exact platform identifier with a credential check.
+
+        Returns:
+            The credential status, including temporary verification errors.
+        """
+        check = self._parsers[platform_name].check_login
+        if check is None:
+            return "unavailable"
+        cookies = self._config.get_cookies(platform_name)
+        if not cookies.strip():
+            return "missing"
+        try:
+            valid = await asyncio.wait_for(check(cookies), timeout=15)
+        except Exception as exc:
+            logger.warning(
+                "Could not check %s login (%s)", platform_name, type(exc).__name__
+            )
+            return "unavailable"
+        if cookies != self._config.get_cookies(
+            platform_name
+        ) or not self.can_check_login(platform_name):
+            return self.credential_status(platform_name) or "unavailable"
+        if valid is None:
+            return "unavailable"
+        status = "valid" if valid else "invalid"
+        self._cookie_checks[platform_name] = (
+            hashlib.sha256(cookies.encode()).digest(),
+            status,
+        )
+        return status

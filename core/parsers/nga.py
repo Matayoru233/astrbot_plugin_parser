@@ -169,7 +169,7 @@ class NGAParser(BaseParser):
                     normalized_urls.append(f"{self.ATTACHMENTS_URL}/{u.lstrip('/')}")
             contents.extend(
                 [
-                    ImageContent(self.downloader.download_img(url))
+                    ImageContent(self.downloader.download(url, default_suffix=".jpg"))
                     for url in normalized_urls
                 ]
             )

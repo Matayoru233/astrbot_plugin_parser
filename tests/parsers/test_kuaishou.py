@@ -6,7 +6,7 @@ from unittest.mock import call
 import pytest
 
 from data.plugins.astrbot_plugin_parser.core.parsers.kuaishou import KuaiShouParser
-from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
 
 @pytest.mark.asyncio
@@ -45,4 +45,4 @@ async def test_short_link_resolves_to_video_page(
     assert result.author and result.author.name == "Alice"
     assert result.timestamp == 1700000000
     assert len(result.video_contents) == 1
-    assert downloader.download_video.call_args.args == (video,)
+    assert download_calls(downloader, ".mp4")[-1].args == (video,)

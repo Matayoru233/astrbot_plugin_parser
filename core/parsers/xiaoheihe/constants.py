@@ -1,4 +1,6 @@
-"""Define the device profile payload constants used by Xiaoheihe."""
+"""Define Xiaoheihe API and device profile constants."""
+
+API_BASE_URL = "https://api.xiaoheihe.cn"
 
 V4_EP = (
     "V1ZCERzVgMWrKv+VcTl5QmS9JuPWLOQ8A0mACeTyYXtTbiguOrHhwaqnagZ6zdAgF"

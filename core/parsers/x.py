@@ -142,8 +142,8 @@ class XParser(BaseParser):
         if video_url:
             contents.append(
                 VideoContent(
-                    self.downloader.download_video(video_url),
-                    cover=self.downloader.download_img(cover_url)
+                    self.downloader.download(video_url, default_suffix=".mp4"),
+                    cover=self.downloader.download(cover_url, default_suffix=".jpg")
                     if cover_url
                     else None,
                 )
@@ -152,14 +152,17 @@ class XParser(BaseParser):
         # 添加图片内容
         if images_urls:
             contents.extend(
-                [ImageContent(self.downloader.download_img(url)) for url in images_urls]
+                [
+                    ImageContent(self.downloader.download(url, default_suffix=".jpg"))
+                    for url in images_urls
+                ]
             )
 
         # 添加动态内容
         if dynamic_urls:
             contents.extend(
                 [
-                    DynamicContent(self.downloader.download_video(url))
+                    DynamicContent(self.downloader.download(url, default_suffix=".mp4"))
                     for url in dynamic_urls
                 ]
             )

@@ -4,6 +4,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 from sys import modules
+from types import SimpleNamespace
 from typing import TypeVar, cast
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -23,27 +24,17 @@ from data.plugins.astrbot_plugin_parser.core.parsers import BaseParser
 Parser = TypeVar("Parser", bound=BaseParser)
 
 
-def pytest_addoption(parser: pytest.Parser) -> None:
-    parser.addoption(
-        "--live-parser",
-        action="store_true",
-        help="Run opt-in parser smoke tests against public platform URLs.",
-    )
-
-
 @pytest.fixture
 def downloader(tmp_path: Path) -> Mock:
     mock = Mock(spec=AiohttpDownloader)
-    mock.download_img.return_value = MediaSource.from_path(tmp_path / "image.jpg")
-    mock.download_video.return_value = MediaSource.from_path(tmp_path / "video.mp4")
+    mock.download.return_value = MediaSource.from_path(tmp_path / "media")
     return mock
 
 
 @pytest.fixture
 def ytdlp_downloader(tmp_path: Path) -> Mock:
     mock = Mock(spec=YtDlpDownloader)
-    mock.download_video.return_value = MediaSource.from_path(tmp_path / "video.mp4")
-    mock.download_audio.return_value = MediaSource.from_path(tmp_path / "audio.flac")
+    mock.download.return_value = MediaSource.from_path(tmp_path / "video.mp4")
     return mock
 
 
@@ -80,6 +71,22 @@ def response() -> Callable[..., MagicMock]:
         return result
 
     return make_response
+
+
+@pytest.fixture
+def body_response(response: Callable[..., MagicMock]) -> Callable[[str], MagicMock]:
+    def create(html: str) -> MagicMock:
+        async def chunks(size: int):
+            data = html.encode()
+            for offset in range(0, len(data), size):
+                yield data[offset : offset + size]
+
+        reply = response()
+        reply.content = SimpleNamespace(iter_chunked=chunks)
+        reply.charset = "utf-8"
+        return reply
+
+    return create
 
 
 @pytest.fixture

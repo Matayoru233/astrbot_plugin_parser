@@ -8,6 +8,7 @@ from data.plugins.astrbot_plugin_parser.core.parsers.bilibili import BilibiliPar
 from data.plugins.astrbot_plugin_parser.core.parsers.bilibili.api import (
     BilibiliApiClient,
 )
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import download_calls
 
 
 @pytest.mark.asyncio
@@ -98,7 +99,7 @@ def test_search_thumbnail_uses_bilibili_search_referer(make_parser):
     media = parser.search_thumbnail(result)
 
     assert media is not None
-    parser.downloader.download_img.assert_called_once()
-    args, kwargs = parser.downloader.download_img.call_args
+    assert len(download_calls(parser.downloader, ".jpg")) == 1
+    args, kwargs = download_calls(parser.downloader, ".jpg")[-1]
     assert args == (result.thumbnail,)
     assert kwargs["headers"]["Referer"] == "https://search.bilibili.com"

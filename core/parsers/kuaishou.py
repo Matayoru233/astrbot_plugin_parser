@@ -81,8 +81,10 @@ class KuaiShouParser(BaseParser):
         if video_url := photo.video_url:
             contents.append(
                 VideoContent(
-                    self.downloader.download_video(video_url),
-                    cover=self.downloader.download_img(photo.cover_url)
+                    self.downloader.download(video_url, default_suffix=".mp4"),
+                    cover=self.downloader.download(
+                        photo.cover_url, default_suffix=".jpg"
+                    )
                     if photo.cover_url
                     else None,
                     duration=photo.duration,
@@ -97,7 +99,7 @@ class KuaiShouParser(BaseParser):
                 width, height = image_size.get("width"), image_size.get("height")
                 contents.append(
                     ImageContent(
-                        self.downloader.download_img(url),
+                        self.downloader.download(url, default_suffix=".jpg"),
                         dimensions=(width, height)
                         if isinstance(width, int)
                         and isinstance(height, int)
@@ -109,7 +111,7 @@ class KuaiShouParser(BaseParser):
         # 构建作者
         author = Author(
             photo.name,
-            avatar=self.downloader.download_img(photo.head_url)
+            avatar=self.downloader.download(photo.head_url, default_suffix=".jpg")
             if photo.head_url
             else None,
         )

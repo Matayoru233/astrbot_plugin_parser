@@ -8,16 +8,11 @@ from msgspec import Struct
 from ..config import PluginConfig
 from ..constants import COMMON_HEADER
 from ..downloaders import AiohttpDownloader, YtDlpDownloader
-from ..models import AudioContent, Author, Content, ImageContent, VideoContent
+from ..models import Author, Content, ImageContent, VideoContent
 from ..utils.cookie import CookieJar
 from .base import BaseParser, Platform, handle
 
 _VIDEO_FORMAT = "bv*[height<=720]+ba/b[height<=720]"
-_AUDIO_FORMAT = "bestaudio/best"
-_AUDIO_LINK_PATTERN = (
-    r"^ym(?P<url>https?://(?:www\.)?(?:youtu\.be/[A-Za-z\d_-]+|"
-    r"youtube\.com/(?:watch|shorts)(?:\?v=[A-Za-z\d_-]+|/[A-Za-z\d_-]+)))"
-)
 
 
 class YouTubeParser(BaseParser):
@@ -58,7 +53,7 @@ class YouTubeParser(BaseParser):
 
         contents: list[Content] = []
         if video_info.duration <= self.cfg.max_duration:
-            video = self.ytdlp.download_video(
+            video = self.ytdlp.download(
                 url,
                 cookiefile=self.cookiejar.cookie_file,
                 format=_VIDEO_FORMAT,
@@ -74,7 +69,9 @@ class YouTubeParser(BaseParser):
             contents.append(
                 VideoContent(
                     video,
-                    cover=self.downloader.download_img(video_info.thumbnail)
+                    cover=self.downloader.download(
+                        video_info.thumbnail, default_suffix=".jpg"
+                    )
                     if video_info.thumbnail
                     else None,
                     duration=video_info.duration,
@@ -86,49 +83,10 @@ class YouTubeParser(BaseParser):
             )
         else:
             contents.append(
-                ImageContent(self.downloader.download_img(video_info.thumbnail))
-            )
-
-        return self.result(
-            title=video_info.title,
-            author=author,
-            contents=contents,
-            timestamp=video_info.timestamp,
-            url=video_info.webpage_url or f"https://{url}",
-        )
-
-    # The longer keywords give audio links precedence over the video rules.
-    @handle("ymhttps://", _AUDIO_LINK_PATTERN)
-    @handle("ymhttp://", _AUDIO_LINK_PATTERN)
-    async def ym(self, searched: re.Match[str]):
-        """获取油管的音频(需加ym前缀)"""
-        url = searched.group("url")
-        video_info = await self.ytdlp.extract_info(
-            url, cookiefile=self.cookiejar.cookie_file, format=_AUDIO_FORMAT
-        )
-        author = await self._fetch_author_info(video_info.channel_id)
-
-        cover = self.downloader.download_img(video_info.thumbnail)
-        contents: list[Content] = [ImageContent(cover)]
-
-        if video_info.duration <= self.cfg.max_duration:
-            audio = self.ytdlp.download_audio(
-                url, cookiefile=self.cookiejar.cookie_file, format=_AUDIO_FORMAT
-            )
-            if video_info.vcodec == "none":
-                audio.url = video_info.url
-            contents.append(
-                AudioContent(
-                    audio,
-                    duration=video_info.duration,
-                    title=video_info.track or "",
-                    artists=", ".join(video_info.artists or ())
-                    or video_info.artist
-                    or "",
-                    album=video_info.album or "",
-                    cover=cover,
-                    size=video_info.size if audio.url else 0,
-                    format="flac",
+                ImageContent(
+                    self.downloader.download(
+                        video_info.thumbnail, default_suffix=".jpg"
+                    )
                 )
             )
 
@@ -137,7 +95,7 @@ class YouTubeParser(BaseParser):
             author=author,
             contents=contents,
             timestamp=video_info.timestamp,
-            url=video_info.webpage_url or url,
+            url=video_info.webpage_url or f"https://{url}",
         )
 
     async def _fetch_author_info(self, channel_id: str):
@@ -175,7 +133,7 @@ class YouTubeParser(BaseParser):
 
         return Author(
             browse.name,
-            avatar=self.downloader.download_img(browse.avatar_url)
+            avatar=self.downloader.download(browse.avatar_url, default_suffix=".jpg")
             if browse.avatar_url
             else None,
             description=browse.description,

@@ -13,7 +13,7 @@ from data.plugins.astrbot_plugin_parser.core.parsers.douyin import (
     DouyinParser,
     ProbedVideo,
 )
-from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
 
 @pytest.mark.asyncio
@@ -71,12 +71,12 @@ async def test_slides_extract_static_and_animated_images(
     (group,) = result.send_groups
     assert group.contents == [clip.preview, image, clip]
     assert clip.preview.origin in result.iter_media_sources()
-    assert [call.args[0] for call in downloader.download_img.call_args_list] == [
+    assert [call.args[0] for call in download_calls(downloader, ".jpg")] == [
         photo,
         still,
         avatar,
     ]
-    assert downloader.download_video.call_args.args == (animation,)
+    assert download_calls(downloader, ".mp4")[-1].args == (animation,)
 
 
 @pytest.mark.asyncio
@@ -124,14 +124,16 @@ async def test_video_uses_probe_result_or_play_address(
     (content,) = result.video_contents
     assert content.duration == 12
     assert content.size == size
-    assert downloader.download_video.call_args.args == (
+    assert download_calls(downloader, ".mp4")[-1].args == (
         probed_url if size else "https://cdn.example/aweme/play/?video_id=sample",
     )
-    assert downloader.download_img.call_args.args == (cover,)
+    assert download_calls(downloader, ".jpg")[-1].args == (cover,)
 
 
 def test_configured_ttwid_is_reused_for_share_page(make_parser):
-    parser = make_parser(DouyinParser, cookies="sessionid=test; ttwid=ttwid_from_config")
+    parser = make_parser(
+        DouyinParser, cookies="sessionid=test; ttwid=ttwid_from_config"
+    )
 
     assert parser._has_ttwid() is True
     headers = parser._sync_headers_for_url(

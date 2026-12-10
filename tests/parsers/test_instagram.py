@@ -14,7 +14,7 @@ from data.plugins.astrbot_plugin_parser.core.models import (
     VideoContent,
 )
 from data.plugins.astrbot_plugin_parser.core.parsers.instagram import InstagramParser
-from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
 
 @pytest.mark.asyncio
@@ -58,11 +58,11 @@ async def test_carousel_keeps_mixed_media_in_source_order(
         VideoContent,
         ImageContent,
     ]
-    assert [call.args[0] for call in downloader.download_img.call_args_list] == [
+    assert [call.args[0] for call in download_calls(downloader, ".jpg")] == [
         first,
         last,
     ]
-    assert [call.args[0] for call in downloader.download_video.call_args_list] == [
+    assert [call.args[0] for call in download_calls(downloader, ".mp4")] == [
         first_video,
         second_video,
     ]
@@ -127,6 +127,6 @@ async def test_video_source_preserves_only_complete_direct_url(
     assert video.url == ("" if split else video_url)
     assert video.size == (0 if split else 123456)
     assert video.format == "mp4"
-    assert downloader.download_img.call_args.args == (cover_url,)
+    assert download_calls(downloader, ".jpg")[-1].args == (cover_url,)
     if split:
         assert downloader.download_av_and_merge.call_args.args == (video_url, audio_url)

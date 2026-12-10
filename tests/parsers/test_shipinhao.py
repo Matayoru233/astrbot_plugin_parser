@@ -5,22 +5,26 @@ from urllib.parse import urlsplit
 import pytest
 
 from data.plugins.astrbot_plugin_parser.core.parsers.shipinhao import ShipinhaoParser
-from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("from_share", [True, False], ids=["share", "preview"])
+@pytest.mark.parametrize(
+    "credentials",
+    ["hy_user=fixture", "yb_user_id=fixture; yb_token=token", None],
+    ids=["share-cookie", "share-scan", "preview"],
+)
 async def test_channels_fetches_feed(
-    from_share, make_parser, http, response, downloader
+    credentials, make_parser, http, response, downloader
 ):
-    parser = make_parser(
-        ShipinhaoParser, cookies="hy_user=fixture" if from_share else None
-    )
+    parser = make_parser(ShipinhaoParser)
+    if credentials:
+        parser.cfg.set_cookies("shipinhao", credentials)
     target: str | None = None
     preview = (
         "https://channels.weixin.qq.com/finder-preview/pages/feed?token=fixture&eid=123"
     )
-    if from_share:
+    if credentials:
         url = CASES["shipinhao"]["short_link"].url
         share_id = urlsplit(url).path.rsplit("/", 1)[-1]
         target = (
@@ -56,15 +60,22 @@ async def test_channels_fetches_feed(
     assert result.author and result.author.name == "Alice"
     (content,) = result.video_contents
     assert content.duration == 24
-    assert downloader.download_video.call_args.args == (video,)
-    assert downloader.download_img.call_args.args == (cover,)
-    if from_share:
+    assert download_calls(downloader, ".mp4")[-1].args == (video,)
+    assert download_calls(downloader, ".jpg")[-1].args == (cover,)
+    if credentials:
         http.get.assert_called_once()
         assert http.get.call_args.args == (url,)
         assert http.post.call_count == 2
         first = http.post.call_args_list[0]
         assert first.args == (parser.PARSE_URL,)
         assert first.kwargs["json"]["url"] == target
+        headers = first.kwargs["headers"]
+        if "yb_token" in credentials:
+            assert headers["X-ID"] == "fixture"
+            assert headers["X-Token"] == "token"
+            assert "Cookie" not in headers
+        else:
+            assert headers["Cookie"] == credentials
     else:
         http.get.assert_not_called()
         http.post.assert_called_once()

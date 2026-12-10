@@ -63,8 +63,8 @@ class InstagramParser(BaseParser):
         cmd = [sys.executable, "-m", "gallery_dl", "-j"]
         if self.proxy:
             cmd += ["--proxy", self.proxy]
-        if self.cookiejar.cookie_file.exists():
-            cmd += ["--cookies", str(self.cookiejar.cookie_file)]
+        if cookie_file := self.cookiejar.cookie_file:
+            cmd += ["--cookies", str(cookie_file)]
         cmd.append(url)
 
         process = await asyncio.create_subprocess_exec(
@@ -419,11 +419,14 @@ class InstagramParser(BaseParser):
                         url=final_url,
                     )
                 for idx, image_url in enumerate(gallery_urls, start=1):
-                    # Stories / 图集里可能混有视频，按直链后缀分流：
-                    # 视频交给视频下载器，其余走图片下载器。
+                    # Stories and galleries can contain both videos and images.
                     if urlparse(image_url).path.lower().endswith(_VIDEO_SUFFIXES):
                         contents.append(
-                            VideoContent(self.downloader.download_video(image_url))
+                            VideoContent(
+                                self.downloader.download(
+                                    image_url, default_suffix=".mp4"
+                                )
+                            )
                         )
                         continue
                     image_name = (
@@ -431,12 +434,12 @@ class InstagramParser(BaseParser):
                         if shortcode
                         else None
                     )
-                    image_task = self.downloader.download_img(
-                        image_url, img_name=image_name
+                    image_task = self.downloader.download(
+                        image_url, file_name=image_name, default_suffix=".jpg"
                     )
                     contents.append(ImageContent(image_task))
                 return self.result(contents=contents, url=final_url)
-            source = self.ytdlp.download_video(
+            source = self.ytdlp.download(
                 final_url,
                 cookiefile=self.cookiejar.cookie_file,
                 format="best[height<=720]/bestvideo[height<=720]+bestaudio/best",
@@ -461,7 +464,7 @@ class InstagramParser(BaseParser):
             title = entry.get("title")
             thumbnail = entry.get("thumbnail")
             cover = (
-                self.downloader.download_img(thumbnail)
+                self.downloader.download(thumbnail, default_suffix=".jpg")
                 if isinstance(thumbnail, str)
                 and thumbnail.startswith(("https://", "http://"))
                 else None
@@ -506,7 +509,7 @@ class InstagramParser(BaseParser):
                     )
             else:
                 fallback_video_tried = True
-                video_source = self.ytdlp.download_video(
+                video_source = self.ytdlp.download(
                     final_url,
                     cookiefile=self.cookiejar.cookie_file,
                     format="best[height<=720]/bestvideo[height<=720]+bestaudio/best",
@@ -547,7 +550,7 @@ class InstagramParser(BaseParser):
             fallback_url = meta.get("webpage_url") or final_url
             if is_video_url and not fallback_video_tried:
                 if isinstance(fallback_url, str) and fallback_url:
-                    source = self.ytdlp.download_video(
+                    source = self.ytdlp.download(
                         fallback_url,
                         cookiefile=self.cookiejar.cookie_file,
                         format="best[height<=720]/bestvideo[height<=720]+bestaudio/best",
@@ -567,8 +570,8 @@ class InstagramParser(BaseParser):
                         if shortcode
                         else None
                     )
-                    image_task = self.downloader.download_img(
-                        image_url, img_name=image_name
+                    image_task = self.downloader.download(
+                        image_url, file_name=image_name, default_suffix=".jpg"
                     )
                     contents.append(ImageContent(image_task))
             if not contents:

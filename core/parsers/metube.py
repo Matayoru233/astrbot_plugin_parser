@@ -148,7 +148,7 @@ class MetubeParser(BaseParser):
             logger.info(f"[metube] 清晰度选择: {chosen} (预估 {est_mb}) | {url}")
             quality = chosen
 
-        source = self.metube.download_video(
+        source = self.metube.download(
             self._strip_timestamp_param(url),
             video_id=video_id,
             canonical_url=f"{self.YOUTUBE_BASE_URL}/watch?v={video_id}"
@@ -167,7 +167,7 @@ class MetubeParser(BaseParser):
             contents=[
                 VideoContent(
                     source,
-                    cover=self.downloader.download_img(thumbnail)
+                    cover=self.downloader.download(thumbnail, default_suffix=".jpg")
                     if isinstance(thumbnail, str)
                     and thumbnail.startswith(("http://", "https://"))
                     else None,

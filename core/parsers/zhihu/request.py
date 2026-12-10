@@ -1,6 +1,5 @@
 """Request Zhihu pages and JSON endpoints."""
 
-import asyncio
 import json
 import re
 from collections.abc import Callable
@@ -8,12 +7,12 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
-from curl_cffi import requests
-from curl_cffi.requests import BrowserTypeLiteral
+from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, RequestsError
 
 from astrbot.api import logger
 
 from ...exception import LoginRequiredError, ParseException
+from ...utils.cookie import CookieJar
 from .common import ARTICLE_BASE_URL, BASE_URL
 from .models import Page
 
@@ -34,7 +33,7 @@ class ZhihuClient:
         headers: dict[str, str],
         ios_headers: dict[str, str],
         android_headers: dict[str, str],
-        cookies: str | None,
+        cookie_jar: CookieJar,
         proxy: str | None,
         timeout: int,
     ):
@@ -44,7 +43,7 @@ class ZhihuClient:
             ("safari_ios", ios_headers),
             ("chrome_android", android_headers),
         )
-        self._cookies = cookies
+        self._cookies = cookie_jar
         self._proxy = proxy
         self._timeout = timeout
 
@@ -73,7 +72,7 @@ class ZhihuClient:
         login_required = False
         received_payload = False
         for browser, base_headers in self._profiles:
-            headers = self._request_headers(base_headers, json_endpoint)
+            headers = self._request_headers(url, base_headers, json_endpoint)
             try:
                 response = await self._get(url, headers, browser)
                 body = response.text.lower()
@@ -109,7 +108,7 @@ class ZhihuClient:
                         continue
                     raw = script.get_text(strip=True)
                 data = json.loads(raw)
-            except (requests.RequestsError, ValueError) as exc:
+            except (RequestsError, ValueError) as exc:
                 last_error = exc
                 logger.debug(f"Zhihu {browser} request failed for {url}: {exc!r}")
                 continue
@@ -163,14 +162,14 @@ class ZhihuClient:
         else:
             return None
 
-        headers = self._request_headers(self._headers, json_endpoint=True)
+        headers = self._request_headers(api_url, self._headers, json_endpoint=True)
         browser: BrowserTypeLiteral = "chrome"
         try:
             response = await self._get(api_url, headers, browser)
             if response.status >= 400:
                 return None
             data = json.loads(response.text)
-        except (requests.RequestsError, ValueError) as exc:
+        except (RequestsError, ValueError) as exc:
             logger.debug(f"Zhihu API request failed for {url}: {exc!r}")
             return None
 
@@ -193,7 +192,7 @@ class ZhihuClient:
         return page if validate(page) else None
 
     def _request_headers(
-        self, profile: dict[str, str], json_endpoint: bool
+        self, url: str, profile: dict[str, str], json_endpoint: bool
     ) -> dict[str, str]:
         headers = profile | {
             name: self._headers[name]
@@ -208,20 +207,20 @@ class ZhihuClient:
         }
         if json_endpoint:
             headers["accept"] = "application/json, text/plain, */*"
-        if self._cookies:
-            headers["cookie"] = self._cookies.strip()
+        if cookie := self._cookies.get_cookie_header_for_url(url):
+            headers["cookie"] = cookie
         return headers
 
     async def _get(
         self, url: str, headers: dict[str, str], browser: BrowserTypeLiteral
     ) -> Response:
-        response = await asyncio.to_thread(
-            requests.get,
-            url,
-            headers=headers,
-            impersonate=browser,
-            proxy=self._proxy,
-            timeout=self._timeout,
-            allow_redirects=True,
-        )
+        async with AsyncSession() as session:
+            response = await session.get(
+                url,
+                headers=headers,
+                impersonate=browser,
+                proxy=self._proxy,
+                timeout=self._timeout,
+                allow_redirects="cookie" not in headers,
+            )
         return Response(response.status_code, str(response.url), response.text)

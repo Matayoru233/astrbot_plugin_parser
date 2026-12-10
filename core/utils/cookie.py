@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable
+from dataclasses import dataclass, field
 from http import cookiejar
 from http.cookies import SimpleCookie
+from pathlib import Path
 from urllib.parse import urlparse
 
 from astrbot.api import logger
@@ -15,10 +17,21 @@ from ..config import ParserItem, PluginConfig
 
 @dataclass(slots=True)
 class Cookie:
+    """Store a cookie and the scope in which it can be sent.
+
+    Attributes:
+        domain: Exact host, or a domain with a leading dot to include subdomains.
+        path: Request path prefix.
+        name: Cookie name.
+        value: Cookie value.
+        secure: Whether the cookie requires HTTPS.
+        expires: Unix timestamp in seconds, with zero for a session cookie.
+    """
+
     domain: str
     path: str
     name: str
-    value: str
+    value: str = field(repr=False)
     secure: bool
     expires: int
 
@@ -26,9 +39,24 @@ class Cookie:
         self.domain = self.domain.lower()
 
     def is_expired(self) -> bool:
-        return self.expires != 0 and self.expires < int(time.time())
+        """Check the expiration against the current time.
+
+        Returns:
+            Whether the cookie's expiration time has passed or been reached.
+        """
+        return self.expires != 0 and self.expires <= int(time.time())
 
     def match(self, domain: str, path: str, secure: bool) -> bool:
+        """Check whether this unexpired cookie can be sent with a request.
+
+        Args:
+            domain: Lowercase host name of the request.
+            path: Request path, excluding the query string.
+            secure: Whether the request uses HTTPS.
+
+        Returns:
+            Whether the cookie matches the request.
+        """
         if self.is_expired():
             return False
 
@@ -62,33 +90,111 @@ class Cookie:
 
 
 class CookieJar:
+    """Load a parser's configured cookies for HTTP requests and downloaders.
+
+    Access to cookies reloads the jar when the platform's configuration changes.
+    Reloading resets in-memory response cookies and removes the generated file.
+
+    Attributes:
+        domain: Default domain used for manual Cookie headers and lookups.
+    """
+
     def __init__(
         self, config: PluginConfig, parser_cfg: ParserItem, domain: str
     ) -> None:
+        """Load the Cookie header or Netscape text configured for a parser.
+
+        Args:
+            config: Plugin configuration supplying cookie text and the file directory.
+            parser_cfg: Parser configuration identifying the platform.
+            domain: Default host name for manual Cookie headers and lookups.
+
+        Raises:
+            OSError: A previously generated cookie file could not be removed.
+        """
         self.domain = domain.lower()
 
-        self.cookie_file = config.cookie_dir / f"{parser_cfg.name}_cookies.txt"
-        self.cookies: list[Cookie] = []
+        self._config = config
+        self._platform = parser_cfg.name
+        self._cookie_file = config.cookie_dir / f"{self._platform}_cookies.txt"
+        self._cookies: list[Cookie] = []
+        self._raw_cookies: str | None = None
+        self._sync_config()
 
-        self.raw_cookies = parser_cfg.cookies
-        self.cookies_str = ""
+    def _sync_config(self) -> None:
+        raw = self._config.get_cookies(self._platform)
+        if raw == self._raw_cookies:
+            return
+        self._cookies.clear()
+        self._load_from_cookies_str(raw)
+        self._raw_cookies = raw
+        # The downloader file is derived from the current configuration.
+        self._cookie_file.unlink(missing_ok=True)
 
-        if self.raw_cookies:
-            self.cookies_str = self.clean_cookies_str(self.raw_cookies)
-            self._load_from_cookies_str(self.cookies_str)
-            self.save_to_file()
+    @property
+    def cookies(self) -> list[Cookie]:
+        """Expose cookie records for inspection by a parser.
 
-        if self.cookie_file.exists():
-            self.load_from_file()
+        Returns:
+            The jar's live list, including any expired records still in it.
+            Treat this list and its records as read-only.
+        """
+        self._sync_config()
+        return self._cookies
 
-    # ---------------- public ----------------
+    @property
+    def cookies_str(self) -> str:
+        """Serialize unexpired cookies across all domains and paths.
 
-    def file_exists(self) -> bool:
-        return self.cookie_file.exists()
+        Use get_cookie_header_for_url() to select cookies for an HTTP request.
+
+        Returns:
+            A semicolon-separated string, or an empty string when every cookie
+            has expired or the jar is empty.
+        """
+        return "; ".join(
+            f"{cookie.name}={cookie.value}"
+            for cookie in self.cookies
+            if not cookie.is_expired()
+        )
+
+    @property
+    def cookie_file(self) -> Path | None:
+        """Generate or reuse the Netscape cookie file for a downloader.
+
+        The jar writes the file on first access and reuses it until the
+        configuration changes or the file is removed.
+
+        Returns:
+            A local file path, or None if the configuration is empty or the
+            jar has no unexpired cookies.
+
+        Raises:
+            OSError: The cookie file could not be removed or written.
+        """
+        self._sync_config()
+        if not self._raw_cookies or not any(
+            not cookie.is_expired() for cookie in self._cookies
+        ):
+            return None
+        if not self._cookie_file.is_file():
+            self._save_to_file()
+        return self._cookie_file
 
     def get(
         self, path: str = "/", secure: bool = True, domain: str | None = None
     ) -> dict[str, str]:
+        """Select one matching value per cookie name for a request.
+
+        Args:
+            path: Request path, excluding the query string.
+            secure: Whether the request uses HTTPS.
+            domain: Request host, or None to use the jar's default domain.
+
+        Returns:
+            A dictionary of unexpired cookies. When names repeat, the match
+            with the longest cookie path wins.
+        """
         cookies: dict[str, str] = {}
         for cookie in self._ordered_matching_cookies(
             path=path, secure=secure, domain=domain
@@ -99,12 +205,35 @@ class CookieJar:
     def get_cookie_header(
         self, path: str = "/", secure: bool = True, domain: str | None = None
     ) -> str:
+        """Build the Cookie header value for explicit request components.
+
+        Args:
+            path: Request path, excluding the query string.
+            secure: Whether the request uses HTTPS.
+            domain: Request host, or None to use the jar's default domain.
+
+        Returns:
+            A header value ordered by descending cookie path length, or an
+            empty string if no cookies match. Duplicate names are preserved.
+        """
         cookies = self._ordered_matching_cookies(
             path=path, secure=secure, domain=domain
         )
         return "; ".join(f"{cookie.name}={cookie.value}" for cookie in cookies)
 
     def get_cookie_header_for_url(self, url: str) -> str:
+        """Build the Cookie header value for an absolute request URL.
+
+        Args:
+            url: Target URL supplying the host, path, and scheme.
+
+        Returns:
+            The matching header value, or an empty string if no cookies
+            match or the URL has no host.
+
+        Raises:
+            ValueError: The URL contains a malformed host.
+        """
         parsed = urlparse(url)
         if not parsed.hostname:
             return ""
@@ -114,60 +243,22 @@ class CookieJar:
             secure=parsed.scheme == "https",
         )
 
-    def purge_expired(self) -> None:
-        self.cookies = [c for c in self.cookies if not c.is_expired()]
-        self._sync_cookies_str()
-        if self.cookie_file.exists() or self.cookies:
-            self.save_to_file()
-
-    def _matching_cookies(
-        self, path: str = "/", secure: bool = True, domain: str | None = None
-    ) -> list[Cookie]:
-        request_domain = (domain or self.domain).lower()
-        return [c for c in self.cookies if c.match(request_domain, path, secure)]
-
     def _ordered_matching_cookies(
         self, path: str = "/", secure: bool = True, domain: str | None = None
     ) -> list[Cookie]:
+        request_domain = (domain or self.domain).lower()
         return sorted(
-            self._matching_cookies(path=path, secure=secure, domain=domain),
+            (
+                cookie
+                for cookie in self.cookies
+                if cookie.match(request_domain, path, secure)
+            ),
             key=lambda cookie: len(cookie.path),
             reverse=True,
         )
 
-    def to_dict(self) -> dict[str, str]:
-        return self.get()
-
-    # ---------------- persistence ----------------
-
     @staticmethod
-    def _normalize_cookie_newlines(cookies_str: str) -> str:
-        return cookies_str.replace("\r\n", "\n").replace("\r", "\n")
-
-    @staticmethod
-    def clean_cookies_str(cookies_str: str) -> str:
-        return CookieJar._normalize_cookie_newlines(cookies_str).strip(" \n")
-
-    @staticmethod
-    def _normalize_header_cookies_str(cookies_str: str) -> str:
-        return CookieJar.clean_cookies_str(cookies_str).replace("\n", "")
-
-    @staticmethod
-    def _is_netscape_cookie_file(cookies_str: str) -> bool:
-        valid_row_count = 0
-        for line in cookies_str.splitlines():
-            if line.strip().lower() == "# netscape http cookie file":
-                return True
-            if CookieJar._parse_netscape_cookie_line(line) is not None:
-                valid_row_count += 1
-                if valid_row_count >= 2:
-                    return True
-        return False
-
-    @staticmethod
-    def _parse_netscape_cookie_line(
-        line: str,
-    ) -> tuple[str, str, str, str, int, str, str] | None:
+    def _parse_netscape_cookie_line(line: str) -> Cookie | None:
         if not line.strip():
             return None
 
@@ -201,42 +292,39 @@ class CookieJar:
             return None
 
         try:
-            expires_at = int(expires)
+            expires_at = int(expires) if expires else 0
         except ValueError:
             return None
 
-        return domain, include_subdomains, path, secure, expires_at, name, value
-
-    def _sync_cookies_str(self) -> None:
-        self.cookies_str = "; ".join(f"{c.name}={c.value}" for c in self.cookies)
+        domain = domain.lstrip(".")
+        if include_subdomains.upper() == "TRUE":
+            domain = f".{domain}"
+        return Cookie(domain, path, name, value, secure.upper() == "TRUE", expires_at)
 
     def _load_from_cookies_str(self, cookies_str: str) -> None:
-        cookies_str = self.clean_cookies_str(cookies_str)
+        cookies_str = cookies_str.strip()
+        if cookies_str[:7].casefold() == "cookie:":
+            cookies_str = cookies_str[7:].strip()
         if not cookies_str:
             return
 
-        if self._is_netscape_cookie_file(cookies_str):
-            self._load_from_netscape_cookies_str(cookies_str)
+        lines = cookies_str.splitlines()
+        netscape_cookies = [
+            cookie
+            for line in lines
+            if (cookie := self._parse_netscape_cookie_line(line)) is not None
+        ]
+        if netscape_cookies or any(
+            line.strip().casefold() == "# netscape http cookie file" for line in lines
+        ):
+            self._cookies.extend(netscape_cookies)
             return
 
-        self._load_from_header_cookies_str(cookies_str)
-
-    def _load_from_header_cookies_str(self, cookies_str: str) -> None:
-        normalized = self._normalize_header_cookies_str(cookies_str)
-
-        for item in normalized.split(";"):
-            item = item.strip()
-            if not item or "=" not in item:
+        for item in "".join(lines).split(";"):
+            name, separator, value = item.partition("=")
+            if not separator or not name.strip():
                 continue
-
-            parts = item.split("=", 1)
-            if len(parts) != 2:
-                continue
-
-            name, value = parts
-            if not name.strip():
-                continue
-            self.cookies.append(
+            self._cookies.append(
                 Cookie(
                     domain=f".{self.domain}",
                     path="/",
@@ -247,39 +335,12 @@ class CookieJar:
                 )
             )
 
-        self._sync_cookies_str()
+    def _save_to_file(self) -> None:
+        cj = cookiejar.MozillaCookieJar(self._cookie_file)
 
-    def _load_from_netscape_cookies_str(self, cookies_str: str) -> None:
-        for line in cookies_str.splitlines():
-            parsed = self._parse_netscape_cookie_line(line)
-            if parsed is None:
+        for c in self._cookies:
+            if c.is_expired():
                 continue
-
-            domain, include_subdomains, path, secure, expires_at, name, value = parsed
-
-            if include_subdomains.upper() == "TRUE":
-                if not domain.startswith("."):
-                    domain = f".{domain}"
-            else:
-                domain = domain.lstrip(".")
-
-            self.cookies.append(
-                Cookie(
-                    domain=domain,
-                    path=path,
-                    name=name,
-                    value=value,
-                    secure=secure.upper() == "TRUE",
-                    expires=expires_at,
-                )
-            )
-
-        self._sync_cookies_str()
-
-    def save_to_file(self) -> None:
-        cj = cookiejar.MozillaCookieJar(self.cookie_file)
-
-        for c in self.cookies:
             cj.set_cookie(
                 cookiejar.Cookie(
                     version=0,
@@ -293,7 +354,7 @@ class CookieJar:
                     path=c.path,
                     path_specified=True,
                     secure=c.secure,
-                    expires=c.expires,
+                    expires=c.expires or None,
                     discard=c.expires == 0,
                     comment=None,
                     comment_url=None,
@@ -303,43 +364,25 @@ class CookieJar:
             )
 
         cj.save(ignore_discard=True, ignore_expires=True)
-        logger.debug(f"已保存 {len(cj)} 个 Cookie 到 {self.cookie_file}")
-
-    def load_from_file(self) -> None:
-        cj = cookiejar.MozillaCookieJar(self.cookie_file)
-        try:
-            cj.load(ignore_discard=True, ignore_expires=True)
-        except Exception:
-            logger.warning(f"加载 cookie 文件失败：{self.cookie_file}")
-            return
-
-        self.cookies = []
-        for c in cj:
-            self.cookies.append(
-                Cookie(
-                    domain=c.domain,
-                    path=c.path,
-                    name=c.name,
-                    value=c.value or "",
-                    secure=c.secure,
-                    expires=c.expires or 0,
-                )
-            )
-
-        self._sync_cookies_str()
-        logger.debug(f"从文件加载 {len(self.cookies)} 个 Cookie")
-
-    # ---------------- update from response ----------------
 
     def update_from_response(self, set_cookie_headers: list[str]) -> None:
-        """Update stored cookies from response headers.
+        """Merge Set-Cookie headers into the current in-memory jar.
+
+        A missing Domain uses the jar's default domain and its subdomains.
+        A missing Path uses the root path. Call this only for trusted platform
+        responses. Updates last until the configured cookie text changes or
+        the jar is discarded.
 
         Args:
-            set_cookie_headers: Raw Set-Cookie header values from the response.
+            set_cookie_headers: Individual Set-Cookie header values.
+
+        Raises:
+            CookieError: A header has malformed cookie attributes.
         """
         if not set_cookie_headers:
             return
 
+        cookies = self.cookies
         added = changed = unchanged = 0
 
         for header in set_cookie_headers:
@@ -368,7 +411,7 @@ class CookieJar:
                 existing = next(
                     (
                         c
-                        for c in self.cookies
+                        for c in cookies
                         if c.name == name and c.domain == domain and c.path == path
                     ),
                     None,
@@ -388,7 +431,7 @@ class CookieJar:
                     existing.expires = expires
                     changed += 1
                 else:
-                    self.cookies.append(
+                    cookies.append(
                         Cookie(
                             domain=domain,
                             path=path,
@@ -401,8 +444,7 @@ class CookieJar:
                     added += 1
 
         if added or changed:
-            self.purge_expired()
-            self.save_to_file()
+            cookies[:] = [cookie for cookie in cookies if not cookie.is_expired()]
         logger.debug(
             "Processed %d Set-Cookie headers (%d added, %d updated, %d unchanged)",
             len(set_cookie_headers),
@@ -410,3 +452,76 @@ class CookieJar:
             changed,
             unchanged,
         )
+
+
+def is_safe_cookie_value(value: object, *, max_length: int = 4096) -> bool:
+    """Check that a platform credential can be placed in a header.
+
+    Args:
+        value: Candidate cookie value.
+        max_length: Maximum accepted value length.
+
+    Returns:
+        Whether the value is a nonempty printable header fragment.
+    """
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= max_length
+        and value.isascii()
+        and value.isprintable()
+        and ";" not in value
+    )
+
+
+def cookie_header_from_jar(
+    jar: Iterable[cookiejar.Cookie],
+    names: tuple[str, ...],
+    *,
+    domain_allowed: Callable[[str], bool],
+    required_names: Collection[str] = (),
+    value_allowed: Callable[[str], bool] = is_safe_cookie_value,
+) -> str:
+    """Serialize only the account cookies requested by a platform.
+
+    Args:
+        jar: Cookies collected during the exchange.
+        names: Allowed names in output order.
+        domain_allowed: Predicate matching cookie domains.
+        required_names: Cookie names required for a complete credential.
+        value_allowed: Predicate validating cookie values.
+
+    Returns:
+        Serialized Cookie header, or an empty string if a required name is absent.
+    """
+    values = {
+        cookie.name: cookie.value
+        for cookie in jar
+        if cookie.name in names
+        and domain_allowed(cookie.domain)
+        and cookie.value is not None
+        and value_allowed(cookie.value)
+        and not cookie.is_expired()
+    }
+    if any(name not in values for name in required_names):
+        return ""
+    return "; ".join(f"{name}={values[name]}" for name in names if name in values)
+
+
+def parse_cookie_header(raw: str) -> list[tuple[str, str]]:
+    """Read semicolon-delimited pairs from configured Cookie text.
+
+    Args:
+        raw: Header value or copied Cookie header.
+
+    Returns:
+        Parsed cookie pairs.
+    """
+    raw = raw.strip()
+    if raw[:7].casefold() == "cookie:":
+        raw = raw[7:].strip()
+    pairs = []
+    for part in raw.split(";"):
+        name, separator, value = part.strip().partition("=")
+        if separator and name and name.isascii() and name.isprintable() and value:
+            pairs.append((name, value))
+    return pairs

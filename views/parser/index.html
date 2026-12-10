@@ -20,7 +20,7 @@
             data-icon="chevron-right" data-label="scrollRight" aria-controls="platform-picker" hidden></button>
         </div>
         <button id="platforms-button" class="icon-button platform-login" type="button"
-          data-icon="scan-text" data-label="login" aria-haspopup="dialog" aria-controls="platforms-dialog"></button>
+          data-icon="scan-text" data-label="platformLogin" aria-haspopup="dialog" aria-controls="platforms-dialog"></button>
       </nav>
       <form id="parse-form" class="parse-form">
         <div class="input-controls">
@@ -50,22 +50,31 @@
     </div>
     <p id="toast" class="toast" role="status" hidden></p>
   </main>
-  <dialog id="platforms-dialog" aria-labelledby="platforms-title">
+  <dialog id="platforms-dialog" class="platforms-dialog" aria-labelledby="platforms-title">
     <div class="dialog-heading">
-      <h2 id="platforms-title" data-i18n="platforms">解析平台</h2>
-      <button class="icon-button" type="button" data-close="platforms-dialog" data-label="close" data-icon="x"></button>
+      <h2 id="platforms-title" class="text-h3 pa-4 pb-0 pl-6" data-i18n="platformLogin">平台登录</h2>
+      <button class="icon-button" type="button" data-close="platforms-dialog" data-label="close" data-icon="x" autofocus></button>
     </div>
-    <div id="platform-list"></div>
+    <div class="login-platforms" role="region" aria-labelledby="platforms-title" tabindex="0">
+      <p id="platform-login-note" class="status platform-login-note" role="status" hidden></p>
+      <ul id="platform-list" class="login-grid" hidden></ul>
+    </div>
   </dialog>
-  <dialog id="login-dialog" aria-labelledby="login-title">
+  <dialog id="login-dialog" class="scan-dialog" aria-labelledby="login-title">
     <div class="dialog-heading">
-      <h2 id="login-title" data-i18n="login">扫码登录</h2>
+      <div class="scan-heading">
+        <span id="login-brand"></span>
+        <h2 id="login-title" class="text-h3 pa-4 pb-0 pl-6"></h2>
+      </div>
       <button class="icon-button" type="button" data-close="login-dialog" data-label="close" data-icon="x"></button>
     </div>
     <div class="login-body">
-      <img id="qr" width="224" height="224" data-label="qrLabel" hidden>
-      <p id="login-status" role="status"></p>
-      <button id="retry-login" class="button secondary" type="button" data-i18n="retry" hidden>重试</button>
+      <div id="login-stage" class="login-stage" hidden>
+        <div id="login-placeholder" class="login-placeholder" data-icon="scan-text" aria-hidden="true"></div>
+        <img id="qr" width="224" height="224" data-label="qrLabel" hidden>
+      </div>
+      <p id="login-status" class="login-status" role="status"></p>
+      <button id="retry-login" class="button login-primary" type="button" data-i18n="retry" hidden>重试</button>
     </div>
   </dialog>
   <dialog id="image-dialog" class="image-dialog" aria-label="图片预览" data-label="preview">

@@ -17,6 +17,10 @@ class LoginRequiredError(ParseException):
     """The platform requires valid credentials to access the content."""
 
 
+class VerificationRequiredError(ParseException):
+    """The platform requires interactive verification to access the content."""
+
+
 class ContentUnavailableError(ParseException):
     """The requested content is unavailable on the platform."""
 

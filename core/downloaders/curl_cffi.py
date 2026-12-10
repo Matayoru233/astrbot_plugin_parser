@@ -1,22 +1,20 @@
 """Download direct media URLs with curl_cffi."""
 
-from asyncio import sleep, to_thread
+from functools import partial
 from pathlib import Path
-from uuid import uuid4
 
 from curl_cffi import CurlECode, CurlError, CurlOpt
 from curl_cffi.curl import CURL_WRITEFUNC_ERROR
 from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 
-from astrbot.api import logger
-
 from ..config import PluginConfig
-from ..exception import DownloadException, SizeLimitException, ZeroSizeException
+from ..exception import SizeLimitException
 from ..models import MediaSource
-from .common import defer_media, generate_file_name
+from .base import BaseDownloader
+from .common import download_http
 
 
-class CurlCffiDownloader:
+class CurlCffiDownloader(BaseDownloader):
     """Stream direct media through a reusable curl_cffi session.
 
     Args:
@@ -67,141 +65,96 @@ class CurlCffiDownloader:
             await self._client.close()
             self._client = None
 
-    @defer_media(direct_url=True)
-    async def streamd(
+    def download(
         self,
         url: str,
         *,
         file_name: str | None = None,
+        default_suffix: str = "",
         headers: dict[str, str] | None = None,
         impersonate: BrowserTypeLiteral | None = None,
-    ) -> Path:
+        backup_urls: tuple[str, ...] = (),
+    ) -> MediaSource:
         """Create a source that streams the URL to disk on demand.
 
         Args:
             url: Direct HTTP(S) media URL.
             file_name: Local file name, generated from the URL if omitted.
+            default_suffix: Extension to use when other format information is unavailable.
             headers: Request headers to use in place of the downloader defaults.
             impersonate: Browser profile to use in place of the session default.
+            backup_urls: Alternate media URLs in preference order.
 
         Returns:
-            Path to the downloaded file when the source is loaded.
+            The media source for the cached file.
+        """
+        request_headers = self.default_headers if headers is None else headers
+        return download_http(
+            url,
+            self.cfg.temp_dir,
+            partial(
+                self._download_once, headers=request_headers, impersonate=impersonate
+            ),
+            file_name=file_name,
+            default_suffix=default_suffix,
+            retries=self.cfg.network.download_retry_times,
+            retryable_errors=(CurlError, TimeoutError),
+            backup_urls=backup_urls,
+        )
+
+    async def _download_once(
+        self,
+        url: str,
+        path: Path,
+        *,
+        headers: dict[str, str] | None,
+        impersonate: BrowserTypeLiteral | None,
+    ) -> str | None:
+        """Write one response through libcurl's synchronous write callback.
+
+        Args:
+            url: Media URL to fetch.
+            path: Temporary path supplied by the cache.
+            headers: Request headers, or None to use browser defaults.
+            impersonate: Browser profile override for the request.
+
+        Returns:
+            The Content-Type of the downloaded response, if supplied.
 
         Raises:
             SizeLimitException: The response exceeds the configured size limit.
-            ZeroSizeException: The response has no body.
-            DownloadException: The request fails after the configured retries.
+            OSError: The temporary file cannot be written.
+            CurlError: The HTTP transfer fails.
         """
-        file_name = file_name or generate_file_name(url)
-        file_path = self.cfg.temp_dir / file_name
-        if file_path.exists():
-            return file_path
-
+        downloaded = 0
+        write_error: OSError | SizeLimitException | None = None
         max_bytes = self.cfg.max_size
-        request_headers = self.default_headers if headers is None else headers
-        partial_path = file_path.with_name(f".{uuid4().hex}.part")
-        retries = self.cfg.network.download_retry_times
-        for attempt in range(retries + 1):
-            downloaded = 0
-            write_error: OSError | SizeLimitException | None = None
+        with path.open("wb") as file:
+
+            def write_chunk(chunk: bytes) -> int:
+                nonlocal downloaded, write_error
+                if downloaded + len(chunk) > max_bytes:
+                    write_error = SizeLimitException()
+                    return CURL_WRITEFUNC_ERROR
+                try:
+                    written = file.write(chunk)
+                except OSError as exc:
+                    write_error = exc
+                    return CURL_WRITEFUNC_ERROR
+                downloaded += written
+                return written
+
             try:
-                with partial_path.open("wb") as file:
-
-                    def write_chunk(chunk: bytes) -> int:
-                        nonlocal downloaded, write_error
-                        if downloaded + len(chunk) > max_bytes:
-                            write_error = SizeLimitException()
-                            return CURL_WRITEFUNC_ERROR
-                        try:
-                            written = file.write(chunk)
-                        except OSError as exc:
-                            write_error = exc
-                            return CURL_WRITEFUNC_ERROR
-                        downloaded += written
-                        return written
-
-                    await self.client.get(
-                        url,
-                        headers=request_headers,
-                        impersonate=impersonate,
-                        content_callback=write_chunk,
-                    )
-                if downloaded == 0:
-                    raise ZeroSizeException
-
-                partial_path.replace(file_path)
-                return file_path
+                response = await self.client.get(
+                    url,
+                    headers=headers,
+                    impersonate=impersonate,
+                    content_callback=write_chunk,
+                )
             except CurlError as exc:
                 if write_error is not None:
                     raise write_error from exc
                 if exc.code == CurlECode.FILESIZE_EXCEEDED:
                     raise SizeLimitException from exc
-                if attempt == retries:
-                    raise DownloadException() from exc
-            finally:
-                try:
-                    await to_thread(partial_path.unlink, missing_ok=True)
-                except OSError as exc:
-                    logger.warning(f"Failed to remove {partial_path}: {exc}")
-            await sleep(1 + attempt)
-        raise DownloadException()
-
-    def download_video(
-        self,
-        url: str,
-        *,
-        video_name: str | None = None,
-        headers: dict[str, str] | None = None,
-        impersonate: BrowserTypeLiteral | None = None,
-    ) -> MediaSource:
-        return self.streamd(
-            url,
-            file_name=video_name or generate_file_name(url, ".mp4"),
-            headers=headers,
-            impersonate=impersonate,
-        )
-
-    def download_audio(
-        self,
-        url: str,
-        *,
-        audio_name: str | None = None,
-        headers: dict[str, str] | None = None,
-        impersonate: BrowserTypeLiteral | None = None,
-    ) -> MediaSource:
-        return self.streamd(
-            url,
-            file_name=audio_name or generate_file_name(url, ".mp3"),
-            headers=headers,
-            impersonate=impersonate,
-        )
-
-    def download_file(
-        self,
-        url: str,
-        *,
-        file_name: str | None = None,
-        headers: dict[str, str] | None = None,
-        impersonate: BrowserTypeLiteral | None = None,
-    ) -> MediaSource:
-        return self.streamd(
-            url,
-            file_name=file_name or generate_file_name(url, ".zip"),
-            headers=headers,
-            impersonate=impersonate,
-        )
-
-    def download_img(
-        self,
-        url: str,
-        *,
-        img_name: str | None = None,
-        headers: dict[str, str] | None = None,
-        impersonate: BrowserTypeLiteral | None = None,
-    ) -> MediaSource:
-        return self.streamd(
-            url,
-            file_name=img_name or generate_file_name(url, ".jpg"),
-            headers=headers,
-            impersonate=impersonate,
-        )
+                raise
+        return response.headers.get("Content-Type")

@@ -1,11 +1,10 @@
 import asyncio
 import io
-import json
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 
 from aiohttp import ClientSession
-from bilibili_api import Credential
+from bilibili_api import Credential, ResponseCodeException, user
 from qrcode import QRCode
 from qrcode.constants import ERROR_CORRECT_M
 
@@ -13,6 +12,7 @@ from astrbot.api import logger
 
 from ...config import PluginConfig
 from ...models import LoginEvent, LoginStatus
+from ...models.login import LoginCredential
 from .common import WEB_BASE_URL
 
 QR_GENERATE_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
@@ -33,6 +33,7 @@ QR_HEADERS = {
 }
 
 CREDENTIAL_KEYS = ("SESSDATA", "bili_jct", "DedeUserID")
+CONFIG_COOKIE_KEYS = (*CREDENTIAL_KEYS, "buvid3", "buvid4", "ac_time_value")
 
 
 def parse_qr_login_cookies(
@@ -64,71 +65,40 @@ def parse_qr_login_cookies(
 
 
 class BilibiliLogin:
-    """哔哩哔哩登录类"""
+    """Run Bilibili QR login and refresh the configured SDK credentials."""
 
     def __init__(self, config: PluginConfig):
-        self.credential_file = config.data_dir / "cookies" / "bilibili_credential.json"
-        self.raw_cookies = config.parser.bilibili.cookies
+        self.config = config
         self.proxy = config.network.proxy if config.parser.bilibili.use_proxy else None
-        self._credential: Credential | None = None
-        self._qr_key: str | None = None
-        self._login_lock = asyncio.Lock()
+        self._refresh_lock = asyncio.Lock()
+        self._checked_cookies = ""
+        self._next_refresh_check = 0.0
 
-    async def run(self) -> AsyncGenerator[LoginEvent, None]:
-        """Run the QR login flow with exclusive access to the shared QR key.
+    async def run(self) -> AsyncGenerator[LoginEvent | LoginCredential, None]:
+        """Generate a QR code and poll Bilibili for account confirmation.
 
         Yields:
-            The QR image and subsequent login status updates.
+            QR login progress or the confirmed cookie text.
         """
-        async with self._login_lock:
-            try:
-                qr_code = await self.login_with_qrcode()
-                yield LoginEvent(LoginStatus.QR_READY, qr_code=qr_code)
-                async with aclosing(self.check_qr_state()) as statuses:
-                    async for status in statuses:
-                        yield LoginEvent(status)
-            except Exception:
-                logger.exception("Bilibili QR login failed")
-                yield LoginEvent(LoginStatus.FAILED)
-            finally:
-                self._qr_key = None
+        try:
+            qr_code, qr_key = await self.login_with_qrcode()
+            yield LoginEvent(LoginStatus.QR_READY, qr_code=qr_code)
+            async with aclosing(self.check_qr_state(qr_key)) as updates:
+                async for update in updates:
+                    yield update
+        except Exception as exc:
+            logger.warning("Bilibili QR login failed (%s)", type(exc).__name__)
+            yield LoginEvent(LoginStatus.FAILED)
 
-    def _save_credential(self):
-        """存储哔哩哔哩登录凭证"""
-        if self._credential is None:
-            return
-        if not self._credential.has_sessdata():
-            logger.warning("哔哩哔哩凭证缺少 SESSDATA, 跳过保存")
-            return
+    async def login_with_qrcode(self) -> tuple[bytes, str]:
+        """Request a challenge and render its QR code.
 
-        cookies = {
-            name: value
-            for name, value in self._credential.get_cookies().items()
-            if value
-        }
-        self.credential_file.parent.mkdir(parents=True, exist_ok=True)
-        self.credential_file.write_text(
-            json.dumps(cookies, ensure_ascii=False), encoding="utf-8"
-        )
+        Returns:
+            The PNG image and the corresponding challenge key.
 
-    def _load_credential(self):
-        """从文件加载哔哩哔哩登录凭证"""
-        if not self.credential_file.exists():
-            return
-
-        cookies = json.loads(self.credential_file.read_text())
-        if "SESSDATA" not in cookies and "sessdata" in cookies:
-            cookies["SESSDATA"] = cookies["sessdata"]
-        if "DedeUserID" not in cookies and "dedeuserid" in cookies:
-            cookies["DedeUserID"] = cookies["dedeuserid"]
-        credential = Credential.from_cookies(cookies)
-        if credential.has_sessdata():
-            self._credential = credential
-        else:
-            logger.warning(f"哔哩哔哩凭证文件缺少 SESSDATA: {self.credential_file}")
-
-    async def login_with_qrcode(self) -> bytes:
-        """通过二维码登录获取哔哩哔哩登录凭证"""
+        Raises:
+            ValueError: Bilibili did not return a complete challenge.
+        """
         async with ClientSession(headers=QR_HEADERS) as session:
             async with session.get(
                 QR_GENERATE_URL, timeout=15, proxy=self.proxy
@@ -140,31 +110,31 @@ class BilibiliLogin:
         if not url or not qr_key:
             raise ValueError("Bilibili did not return a QR URL and key")
 
-        self._qr_key = qr_key
         qr = QRCode(error_correction=ERROR_CORRECT_M, box_size=10, border=2)
         qr.add_data(url)
         qr.make(fit=True)
         buffer = io.BytesIO()
         qr.make_image(fill_color="black", back_color="white").save(buffer)
-        return buffer.getvalue()
+        return buffer.getvalue(), qr_key
 
-    async def check_qr_state(self) -> AsyncGenerator[LoginStatus, None]:
-        """Poll the platform and save the credential after confirmation.
+    async def check_qr_state(
+        self, qr_key: str
+    ) -> AsyncGenerator[LoginEvent | LoginCredential, None]:
+        """Poll for the scan result and extract the issued credentials.
+
+        Args:
+            qr_key: Challenge issued by Bilibili.
 
         Yields:
-            The scan confirmation and final login status.
+            QR login progress or the confirmed cookie text.
         """
-        if not self._qr_key:
-            yield LoginStatus.FAILED
-            return
-
         scan_tip_pending = True
 
         async with ClientSession(headers=QR_HEADERS) as session:
             for _ in range(30):
                 async with session.get(
                     QR_POLL_URL,
-                    params={"qrcode_key": self._qr_key},
+                    params={"qrcode_key": qr_key},
                     timeout=15,
                     proxy=self.proxy,
                 ) as response:
@@ -177,117 +147,113 @@ class BilibiliLogin:
                     )
                     if not cookies.get("SESSDATA"):
                         logger.warning("Bilibili QR login did not return SESSDATA")
-                        yield LoginStatus.FAILED
+                        yield LoginEvent(LoginStatus.FAILED)
                         return
-                    logger.debug(
-                        "哔哩哔哩扫码登录: SESSDATA 取自 %s",
-                        "url 参数"
-                        if "SESSDATA=" in (payload.get("url") or "")
-                        else "Set-Cookie 响应头",
+                    if refresh_token := payload.get("refresh_token"):
+                        cookies["ac_time_value"] = refresh_token
+                    yield LoginCredential(
+                        "; ".join(f"{name}={value}" for name, value in cookies.items())
                     )
-                    self._credential = Credential(
-                        sessdata=cookies["SESSDATA"],
-                        bili_jct=cookies.get("bili_jct", ""),
-                        dedeuserid=cookies.get("DedeUserID", ""),
-                        ac_time_value=payload.get("refresh_token") or "",
-                    )
-                    self._save_credential()
-                    yield LoginStatus.SUCCESS
                     return
 
                 if status == QR_STATUS_CONFIRM:
                     if scan_tip_pending:
-                        yield LoginStatus.SCANNED
+                        yield LoginEvent(LoginStatus.SCANNED)
                         scan_tip_pending = False
                 elif status == QR_STATUS_EXPIRED:
-                    yield LoginStatus.EXPIRED
+                    yield LoginEvent(LoginStatus.EXPIRED)
                     return
                 await asyncio.sleep(2)
 
-        yield LoginStatus.TIMEOUT
+        yield LoginEvent(LoginStatus.TIMEOUT)
 
-    def _cookies_to_dict(self, cookies_str: str) -> dict[str, str]:
-        """Parse a copied Cookie header, skipping malformed fragments.
+    @staticmethod
+    def read_cookies(raw: str) -> dict[str, str]:
+        """Extract the cookie names Bilibili's SDK expects.
 
         Args:
-            cookies_str: Semicolon-separated cookie pairs from the configuration.
+            raw: The configured Cookie header and optional refresh token.
 
         Returns:
-            Cookie names and values for credential initialization.
+            Recognized account and device cookies.
         """
+        names = {name.casefold(): name for name in CONFIG_COOKIE_KEYS}
         cookies = {}
-        for fragment in cookies_str.split(";"):
+        raw = raw.strip()
+        if raw[:7].casefold() == "cookie:":
+            raw = raw[7:].strip()
+        for fragment in raw.split(";"):
             name, separator, value = fragment.partition("=")
-            name = name.strip()
-            if separator and name:
-                cookies[name] = value.strip()
+            key = names.get(name.strip().casefold())
+            if separator and key and value.strip():
+                cookies[key] = value.strip()
         return cookies
-
-    async def _init_credential(self):
-        """初始化哔哩哔哩登录凭证"""
-        if not self.raw_cookies:
-            self._load_credential()
-            return
-
-        credential = Credential.from_cookies(self._cookies_to_dict(self.raw_cookies))
-        try:
-            ck_valid = await credential.check_valid()
-        except Exception:
-            # 检查接口偶发异常(如 -101), 按未通过处理, 回退到凭证文件
-            ck_valid = False
-        if ck_valid:
-            logger.info(f"`parser_bili_ck` 有效, 保存到 {self.credential_file}")
-            self._credential = credential
-            self._save_credential()
-        else:
-            logger.info(f"`parser_bili_ck` 已过期, 尝试从 {self.credential_file} 加载")
-            self._load_credential()
 
     @property
     async def credential(self) -> Credential | None:
-        """哔哩哔哩登录凭证"""
+        """Return current request cookies and check refresh when it is due.
 
-        if self._credential is None:
-            await self._init_credential()
-            return self._credential
-
-        if not self._credential.has_sessdata():
-            self._load_credential()
-            if self._credential is None or not self._credential.has_sessdata():
-                logger.warning("哔哩哔哩凭证缺少 SESSDATA, 请重新登录")
-                return None
-
-        try:
-            cv_valid = await self._credential.check_valid()
-        except Exception:
-            # 检查接口偶发异常, 按未通过处理
-            cv_valid = False
-        if not cv_valid:
-            # bilibili-api 的 check_valid 对有效凭证也会间歇性返回 False
-            # (接口误报), 同一凭证往往仍可正常解析, 告警放行而非直接拦截
-            logger.warning(
-                "哔哩哔哩凭证 check_valid 未通过(可能为接口误报, 跳过拦截继续使用)"
+        Returns:
+            An SDK credential for requests, or None for guest access.
+        """
+        raw = self.config.get_cookies("bilibili")
+        cookies = self.read_cookies(raw)
+        if not cookies.get("SESSDATA"):
+            return None
+        refresh_token = cookies.pop("ac_time_value", None)
+        loop = asyncio.get_running_loop()
+        if (
+            refresh_token
+            and cookies.get("bili_jct")
+            and not self._refresh_lock.locked()
+            and (
+                raw != self._checked_cookies or loop.time() >= self._next_refresh_check
             )
-
-        try:
-            need_refresh = await self._credential.check_refresh()
-        except Exception:
-            # check_refresh 对失效/被风控凭证会抛 ResponseCodeException(-101),
-            # 异常时跳过刷新检查, 不中断解析
-            need_refresh = False
-        if need_refresh:
-            logger.info("哔哩哔哩凭证需要刷新")
-            if self._credential.has_ac_time_value() and self._credential.has_bili_jct():
-                try:
-                    await self._credential.refresh()
-                except Exception as e:
-                    logger.warning(f"哔哩哔哩凭证刷新失败, 继续使用当前凭证: {e!r}")
-                else:
-                    logger.info(f"哔哩哔哩凭证刷新成功, 保存到 {self.credential_file}")
-                    self._save_credential()
-            else:
-                logger.warning(
-                    "哔哩哔哩凭证刷新需要包含 `SESSDATA`, `ac_time_value` 项"
+        ):
+            async with self._refresh_lock:
+                self._checked_cookies = raw
+                self._next_refresh_check = loop.time() + 300
+                refresh_credential = Credential.from_cookies(
+                    {**cookies, "ac_time_value": refresh_token}
                 )
+                refresh_credential.proxy = self.proxy
+                try:
+                    if await refresh_credential.check_refresh():
+                        await refresh_credential.refresh()
+                        updated = "; ".join(
+                            f"{name}={value}"
+                            for name, value in refresh_credential.get_cookies().items()
+                            if value and name in CONFIG_COOKIE_KEYS
+                        )
+                        if self.config.set_cookies("bilibili", updated, expected=raw):
+                            self._checked_cookies = updated
+                except Exception as exc:
+                    logger.warning(
+                        "Bilibili credential refresh failed (%s)", type(exc).__name__
+                    )
+                current = self.config.get_cookies("bilibili")
+                if current != raw:
+                    cookies = self.read_cookies(current)
+                    cookies.pop("ac_time_value", None)
+        return Credential.from_cookies(cookies) if cookies.get("SESSDATA") else None
 
-        return self._credential
+    async def check(self, raw: str) -> bool | None:
+        """Check the configured account against Bilibili's account endpoint.
+
+        Args:
+            raw: Configured cookie text.
+
+        Returns:
+            Whether the account is signed in, or None if the check failed.
+        """
+        cookies = self.read_cookies(raw)
+        if not cookies.get("SESSDATA"):
+            return False
+        cookies.pop("ac_time_value", None)
+        credential = Credential.from_cookies(cookies)
+        credential.proxy = self.proxy
+        try:
+            account = await user.get_self_info(credential)
+        except ResponseCodeException as exc:
+            return False if exc.code == -101 else None
+        return True if account.get("mid") else None

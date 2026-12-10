@@ -6,11 +6,11 @@ from unittest.mock import call
 import pytest
 
 from data.plugins.astrbot_plugin_parser.core.constants import COMMON_HEADER
-from data.plugins.astrbot_plugin_parser.core.downloaders.common import (
+from data.plugins.astrbot_plugin_parser.core.parsers.tiktok import TikTokParser
+from data.plugins.astrbot_plugin_parser.core.utils.media_files import (
     generate_file_name,
 )
-from data.plugins.astrbot_plugin_parser.core.parsers.tiktok import TikTokParser
-from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
 
 @pytest.mark.asyncio
@@ -49,9 +49,7 @@ async def test_short_link_uses_photo_endpoint_after_redirect(
     assert result.author and result.author.name == "Alice"
     assert result.timestamp == 1700000000
     assert len(result.img_contents) == 2
-    assert [
-        call.kwargs["url"] for call in downloader.download_img.call_args_list
-    ] == photos
+    assert [call.kwargs["url"] for call in download_calls(downloader, ".jpg")] == photos
     ytdlp_downloader.extract_info.assert_not_called()
 
 
@@ -92,10 +90,10 @@ async def test_video_uses_configured_codec_order_for_selection_and_caching(
     ytdlp_downloader.extract_info.assert_awaited_once_with(
         url, cookiefile=parser.cookiejar.cookie_file, format=selector
     )
-    download = ytdlp_downloader.download_video.call_args
+    download = ytdlp_downloader.download.call_args
     assert download.args == (url,)
     assert download.kwargs["format"] == selector
-    assert download.kwargs["video_name"] == (
+    assert download.kwargs["file_name"] == (
         f"tiktok-{generate_file_name(f'{url}#{selector}', '.mp4')}"
     )
     assert result.video_contents[0].dimensions == (540, 960)

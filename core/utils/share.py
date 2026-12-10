@@ -2,8 +2,11 @@
 
 import json
 import re
+from dataclasses import dataclass
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from .url import is_trusted_https_url
 
 URL_RE = re.compile(r"https?://[^\s\"'<>\\]+")
 
@@ -69,6 +72,99 @@ QQ_CARD_ASSET_KEYS = {
     "sourcelogo",
 }
 QQ_CARD_FIELD_RE = re.compile(r"^\s*([a-zA-Z0-9_]+)\s*[:：]\s*(.+)$")
+
+
+@dataclass(frozen=True, slots=True)
+class QQChannelCard:
+    """Public fields needed to resolve a QQ Channel post card."""
+
+    url: str
+    feed_id: str = ""
+    title: str = ""
+    cover: str = ""
+
+
+def extract_qqchannel_card(data: object) -> QQChannelCard | None:
+    """Read the channel target and its matching metadata from a QQ card.
+
+    Args:
+        data: QQ JSON card or the official adapter's card wrapper.
+
+    Returns:
+        The validated public fields, or None for other cards.
+    """
+    pending = [data]
+    for _ in range(64):
+        if not pending:
+            return None
+        payload = pending.pop()
+        if isinstance(payload, str) and len(payload) <= 256 * 1024:
+            try:
+                pending.append(json.loads(payload))
+            except (ValueError, RecursionError):
+                continue
+        elif isinstance(payload, list):
+            pending.extend(reversed(payload[:32]))
+        elif isinstance(payload, dict):
+            meta = payload.get("meta")
+            feed = meta.get("feed") if isinstance(meta, dict) else None
+            if not isinstance(feed, dict):
+                pending.extend(
+                    payload[key]
+                    for key in ("ark_data", "ark", "kv", "value")
+                    if key in payload
+                )
+                continue
+            url = feed.get("jumpUrl")
+            if (
+                not isinstance(url, str)
+                or len(url) > 8192
+                or not is_trusted_https_url(url, ("pd.qq.com",), allow_fragment=False)
+            ):
+                continue
+            parsed = urlsplit(url)
+            if parsed.hostname != "pd.qq.com" or parsed.path != "/qqweb/qunpro/share":
+                continue
+            params = (
+                parse_qs(parsed.query, max_num_fields=128)
+                if parsed.query.count("&") < 128
+                else {}
+            )
+            if not any(
+                len(values) == 1 and re.fullmatch(pattern, values[0])
+                for key, pattern in (
+                    ("contentID", r"[A-Za-z0-9_-]{1,128}"),
+                    ("attaContentID", r"[A-Fa-f0-9]{1,128}"),
+                )
+                if (values := params.get(key))
+            ):
+                continue
+            business = feed.get("busiData")
+            if isinstance(business, str) and len(business) <= 32768:
+                try:
+                    business = json.loads(business)
+                except (ValueError, RecursionError):
+                    business = None
+            share = (
+                business.get("share_biz_data") if isinstance(business, dict) else None
+            )
+            feed_id = (
+                share.get("feed_id") if isinstance(share, dict) else None
+            ) or feed.get("ark_reserved3")
+            title = feed.get("title") or payload.get("prompt")
+            cover = feed.get("cover")
+            return QQChannelCard(
+                url=url,
+                feed_id=feed_id
+                if isinstance(feed_id, str)
+                and re.fullmatch(r"B_[A-Za-z0-9_-]{1,190}", feed_id)
+                else "",
+                title=" ".join(title.removeprefix("[分享帖子]").split())[:300]
+                if isinstance(title, str)
+                else "",
+                cover=cover if isinstance(cover, str) and len(cover) <= 8192 else "",
+            )
+    return None
 
 
 def _iter_json_string_values(obj: Any):

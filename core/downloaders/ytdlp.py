@@ -5,6 +5,7 @@ from asyncio import to_thread
 from collections import OrderedDict
 from contextlib import suppress
 from gc import collect
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -25,8 +26,10 @@ from ..exception import (
     ParseException,
     SizeLimitException,
 )
+from ..utils.media_files import generate_file_name
 from ..utils.transcode import write_mp4_with_aac_lc
-from .common import defer_media, generate_file_name
+from .base import BaseDownloader
+from .common import defer_media
 
 
 class YtDlpVideoInfo(Struct):
@@ -48,22 +51,17 @@ class YtDlpVideoInfo(Struct):
     """频道 id"""
     width: int | None = None
     height: int | None = None
-    track: str | None = None
-    artist: str | None = None
-    artists: list[str] | None = None
-    album: str | None = None
     url: str = ""
     size: int = 0
     webpage_url: str | None = None
-    vcodec: str | None = None
 
     @property
     def author_name(self) -> str:
         return f"{self.channel}@{self.uploader}"
 
 
-class YtDlpDownloader:
-    """Extract media metadata and load audio or video on demand.
+class YtDlpDownloader(BaseDownloader):
+    """Extract media metadata and load video on demand.
 
     Args:
         config: Plugin configuration.
@@ -79,6 +77,7 @@ class YtDlpDownloader:
         proxy: str | None = None,
     ) -> None:
         self.cfg = config
+        self.temp_dir = self.cfg.temp_dir
         self.default_headers = (COMMON_HEADER if headers is None else headers).copy()
         # An empty proxy disables yt-dlp's automatic proxy discovery.
         self.proxy = proxy or ""
@@ -96,6 +95,15 @@ class YtDlpDownloader:
         Returns:
             A client to use as a context manager.
         """
+        if cookiefile := opts.get("cookiefile"):
+            opts = opts.copy()
+            try:
+                # yt-dlp saves its session cookies when the client closes.
+                contents = Path(cookiefile).read_text(encoding="utf-8")
+            except FileNotFoundError:
+                opts.pop("cookiefile")
+            else:
+                opts["cookiefile"] = StringIO(contents)
         return yt_dlp.YoutubeDL(opts)  # pyright: ignore[reportArgumentType]
 
     async def extract_info(
@@ -187,11 +195,11 @@ class YtDlpDownloader:
         return dict(raw) if isinstance(raw, dict) else None
 
     @defer_media()
-    async def download_video(
+    async def download(
         self,
         url: str,
         *,
-        video_name: str | None = None,
+        file_name: str | None = None,
         cookiefile: Path | None = None,
         headers: dict[str, str] | None = None,
         format: str | None = None,
@@ -210,7 +218,7 @@ class YtDlpDownloader:
         if info.duration > self.cfg.max_duration:
             raise DurationLimitException
 
-        video_path = self.cfg.temp_dir / (video_name or generate_file_name(url, ".mp4"))
+        video_path = self.temp_dir / (file_name or generate_file_name(url, ".mp4"))
         if video_path.exists():
             return video_path
 
@@ -246,12 +254,12 @@ class YtDlpDownloader:
         node: bool = False,
     ) -> Path:
         file_stem = generate_file_name(url)
-        video_path = self.cfg.temp_dir / f"{file_stem}.mp4"
+        video_path = self.temp_dir / f"{file_stem}.mp4"
         if video_path.exists():
             return video_path
 
         opts = {
-            "outtmpl": str(self.cfg.temp_dir / file_stem) + ".%(ext)s",
+            "outtmpl": str(self.temp_dir / file_stem) + ".%(ext)s",
             "merge_output_format": "mp4",
             "format": format or None,
             "postprocessors": [
@@ -297,7 +305,7 @@ class YtDlpDownloader:
             DownloadException: The stream could not be downloaded or converted.
             SizeLimitException: The source or converted video exceeds the size limit.
         """
-        video_path = self.cfg.temp_dir / video_name
+        video_path = self.temp_dir / video_name
         if video_path.is_file():
             if video_path.stat().st_size > self.cfg.max_size:
                 raise SizeLimitException
@@ -307,7 +315,7 @@ class YtDlpDownloader:
             with TemporaryDirectory(dir=self.cfg.temp_dir) as directory:
                 temp_dir = Path(directory)
                 source = (
-                    self.cfg.temp_dir / legacy_cache_name if legacy_cache_name else None
+                    self.temp_dir / legacy_cache_name if legacy_cache_name else None
                 )
                 if source is None or not source.is_file():
                     source = temp_dir / "video.ts"
@@ -409,38 +417,3 @@ class YtDlpDownloader:
             raise SizeLimitException
         if failed or not path.is_file() or not path.stat().st_size:
             raise DownloadException("HLS 视频下载失败")
-
-    @defer_media()
-    async def download_audio(
-        self,
-        url: str,
-        *,
-        cookiefile: Path | None,
-        headers: dict[str, str] | None = None,
-        format: str | None = None,
-    ) -> Path:
-        file_name = generate_file_name(url)
-        audio_path = self.cfg.temp_dir / f"{file_name}.flac"
-        if audio_path.exists():
-            return audio_path
-
-        opts = {
-            "outtmpl": str(self.cfg.temp_dir / file_name) + ".%(ext)s",
-            "format": format or "bestaudio/best",
-            "postprocessors": [
-                {
-                    "key": "FFmpegExtractAudio",
-                    "preferredcodec": "flac",
-                    "preferredquality": "0",
-                }
-            ],
-            "cookiefile": None,
-            "http_headers": self.default_headers if headers is None else headers,
-            "proxy": self.proxy,
-        }
-        if cookiefile and cookiefile.is_file():
-            opts["cookiefile"] = str(cookiefile)
-
-        with self.client(opts) as ydl:
-            await to_thread(ydl.download, [url])
-        return audio_path

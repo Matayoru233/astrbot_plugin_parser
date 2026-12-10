@@ -296,7 +296,7 @@ class PixivParser(BaseParser):
         if not frames:
             raise ParseException("动图帧数据为空")
 
-        zip_path = await self.downloader.download_file(
+        zip_path = await self.downloader.download(
             zip_url, file_name=f"ugoira_{pid}.zip"
         )
         gif_path = self.cfg.temp_dir / f"pixiv_{pid}.gif"
@@ -326,7 +326,9 @@ class PixivParser(BaseParser):
         avatar_url = body.get("imageBig") or body.get("image")
         return Author(
             name,
-            avatar=self.downloader.download_img(avatar_url) if avatar_url else None,
+            avatar=self.downloader.download(avatar_url, default_suffix=".jpg")
+            if avatar_url
+            else None,
         )
 
     def _cover_contents(self, cover_url: str) -> list[Content]:
@@ -340,7 +342,9 @@ class PixivParser(BaseParser):
         """
         if not cover_url:
             return []
-        return [ImageContent(self.downloader.download_img(cover_url))]
+        return [
+            ImageContent(self.downloader.download(cover_url, default_suffix=".jpg"))
+        ]
 
     async def _get_series_info(self, body: dict[str, Any], user_id: str) -> str:
         """从 seriesNavData 提取系列进度信息"""
@@ -509,7 +513,7 @@ class PixivParser(BaseParser):
                 )
                 content_contents.append(
                     ImageContent(
-                        self.downloader.download_img(url),
+                        self.downloader.download(url, default_suffix=".jpg"),
                         dimensions=dimensions,
                     )
                 )

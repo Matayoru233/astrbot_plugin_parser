@@ -4,7 +4,7 @@ import asyncio
 import json
 from contextlib import aclosing
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
 import pytest
@@ -23,6 +23,7 @@ from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
     CASES,
     Case,
     case_params,
+    download_calls,
 )
 
 ARTICLE = CASES["zhihu"]["article"]
@@ -34,8 +35,8 @@ TIMESTAMP = 1700000000
 
 @pytest.fixture
 def zhihu_get(monkeypatch):
-    get = Mock(side_effect=AssertionError("Unexpected Zhihu request"))
-    monkeypatch.setattr(zhihu_http.requests, "get", get)
+    get = AsyncMock(side_effect=AssertionError("Unexpected Zhihu request"))
+    monkeypatch.setattr(zhihu_http.AsyncSession, "get", get)
     return get
 
 
@@ -94,8 +95,8 @@ async def test_article_truncates_card_and_forwards_full_body_in_order(
     assert inline_video.format == ""
     assert attachment.url == attachment_url
     assert attachment.format == "mp4"
-    assert downloader.download_video.call_args.args == (video_url,)
-    assert downloader.download_video.call_args.kwargs["impersonate"] == "safari_ios"
+    assert download_calls(downloader, ".mp4")[-1].args == (video_url,)
+    assert download_calls(downloader, ".mp4")[-1].kwargs["impersonate"] == "safari_ios"
     assert ytdlp_downloader.download_video_relaxed.call_args.args == (attachment_url,)
 
     forwarded, embedded_group, attachment_group = result.send_groups
@@ -108,8 +109,8 @@ async def test_article_truncates_card_and_forwards_full_body_in_order(
     assert isinstance(after, TextContent) and after.text == last
     assert embedded_group.contents == [inline_video]
     assert attachment_group.contents == [attachment]
-    assert downloader.download_img.call_args.args == (PHOTO_URL,)
-    assert downloader.download_img.call_args.kwargs["impersonate"] == "safari_ios"
+    assert download_calls(downloader, ".jpg")[-1].args == (PHOTO_URL,)
+    assert download_calls(downloader, ".jpg")[-1].kwargs["impersonate"] == "safari_ios"
 
 
 @pytest.mark.asyncio
@@ -138,6 +139,7 @@ async def test_article_loads_images_independently_of_body_and_image_order(
             await release_first.wait()
             raise FileNotFoundError
         content_callback(b"image")
+        return SimpleNamespace(headers={"Content-Type": "image/jpeg"})
 
     get = AsyncMock(side_effect=download)
     parser.downloader = CurlCffiDownloader(parser.cfg)
@@ -202,7 +204,7 @@ async def test_post_falls_back_to_json_api(case: Case, make_parser, zhihu_get):
     assert result.text == "Body from the API"
     assert result.author and result.author.name == "Alice"
     assert result.timestamp == TIMESTAMP
-    assert zhihu_get.call_args.args[0].split("?")[0] == endpoint
+    assert zhihu_get.await_args.args[0].split("?")[0] == endpoint
 
 
 @pytest.mark.asyncio
@@ -255,7 +257,7 @@ async def test_question_refetches_first_ranked_answer_when_truncated(
     assert result.text == "Question details"
     assert result.author and result.author.name == "Bob"
     assert any("Complete answer" in item.text for item in result.text_contents)
-    assert [call.args[0] for call in zhihu_get.call_args_list] == [
+    assert [call.args[0] for call in zhihu_get.await_args_list] == [
         QUESTION.url,
         answer_url,
     ]
@@ -285,5 +287,5 @@ async def test_pin_uses_json_endpoint_and_extracts_image(
     assert result.author and result.author.name == "Alice"
     assert result.timestamp == TIMESTAMP
     assert len(result.img_contents) == 1
-    assert downloader.download_img.call_args.args == (PHOTO_URL,)
-    assert zhihu_get.call_args.args[0].split("?")[0] == endpoint
+    assert download_calls(downloader, ".jpg")[-1].args == (PHOTO_URL,)
+    assert zhihu_get.await_args.args[0].split("?")[0] == endpoint

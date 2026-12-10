@@ -33,6 +33,12 @@ url = "BV1584y167sD"
 expected_part = 1
 webui = false
 
+[bilibili.removed_audio_prefix]
+desc = "旧 bm 前缀不再匹配音频提取。"
+url = "bmBV1ispv6pEfJ"
+reject = true
+webui = false
+
 [bilibili.bare_av_with_part]
 desc = "从裸 AV 号后的空格分隔参数提取第 3 P。"
 url = "av605821754 3"
@@ -189,7 +195,6 @@ url = "https://www.pixiv.net/novel/show.php?id=29789175"
 desc = "公开插画"
 url = "https://www.pixiv.net/artworks/100000000"
 
-# Source: insolitude610/astrbot_plugin_qzone_reader, commit 5fd202e.
 [qzone.public_share]
 desc = "识别公开动态分享页并提取作者、正文和图片。"
 url = "https://mobile.qzone.qq.com/l?g=100&g_f=2000000034&res_uin=3150645611&appid=311&cellid=6b09cbbb7d94cf6a3e260700&source_g=84"
@@ -207,7 +212,6 @@ webui = false
 desc = "短视频（H.264）"
 url = "https://www.tiktok.com/@pokemonlife22/video/7059698374567611694"
 
-# Source: yt-dlp/yt-dlp#15469.
 [tiktok.photo_short_link]
 desc = "短链跳到照片集后使用图文接口。"
 url = "https://vt.tiktok.com/ZS5BPSg49/"
@@ -277,16 +281,6 @@ url = "https://www.xiaoheihe.cn/app/bbs/link/187550351"
 desc = "带播放列表参数的视频链接。"
 url = "https://www.youtube.com/watch?v=wH65b_4kTHA&list=RDwH65b_4kTHA&start_radio=1"
 
-[youtube.audio]
-desc = "识别带 ym 前缀的音频解析链接。"
-url = "ymhttps://youtu.be/EKkzbbLYPuI"
-webui = false
-
-[youtube.audio_http]
-desc = "识别以 HTTP 开头的 ym 音频解析链接。"
-url = "ymhttp://youtu.be/EKkzbbLYPuI"
-webui = false
-
 [zhihu.article]
 desc = "解析带分享参数的专栏，覆盖长文按图文顺序转发和 API 兜底。"
 url = "https://zhuanlan.zhihu.com/p/2042634867461051063?utm_source=share"
@@ -302,3 +296,150 @@ url = "https://www.zhihu.com/question/22164041/answer/148128347"
 [zhihu.pin]
 desc = "从想法 API 提取正文和图片。"
 url = "https://www.zhihu.com/pin/2064649194275714554"
+
+[fanqie.book]
+desc = "番茄小说公开作品详情。"
+url = "https://fanqienovel.com/page/7638459797838236696"
+
+[github.repository]
+desc = "GitHub 公开仓库主页。"
+url = "https://github.com/AstrBotDevs/AstrBot"
+
+[github.issue]
+desc = "Issue 地址不应命中仓库主页解析。"
+url = "https://github.com/AstrBotDevs/AstrBot/issues/1"
+reject = true
+webui = false
+
+[tieba.thread]
+desc = "植物大战僵尸吧公开帖子《轨道读本提要 V3.0》。"
+url = "https://tieba.baidu.com/p/5288403187"
+
+[wechat_article.public_article]
+desc = "微信公众号技术文章，讲解 DeepSeek-R1 使用的 GRPO 强化学习算法。"
+url = "https://mp.weixin.qq.com/s/rG9cRYqHIwTc7-bR2qCIEg"
+
+[bilibili.bangumi_episode]
+desc = "B 站番剧分集介绍。"
+url = "https://www.bilibili.com/bangumi/play/ep812"
+webui = false
+
+[douyin.live_room]
+desc = "抖音直播间信息。"
+url = "https://live.douyin.com/98765"
+webui = false
+
+[qqchannel.phira_post]
+desc = "Phira 频道公开帖子，包含视频。"
+url = "https://pd.qq.com/g/r48eajexth/post/B_0498d869e7f90d001441152208621974300X60"
+live = true
+media = "video"
+
+[steam.store]
+desc = "《喵喵争霸》Steam 商店页，包含截图和预告片。"
+url = "https://store.steampowered.com/app/3998900/"
+
+[v2ex.topic]
+desc = "V2EX 公开主题。"
+url = "https://www.v2ex.com/t/1246997"
+
+[hupu.thread]
+desc = "虎扑 LPL 公开赛后主帖。"
+url = "https://bbs.hupu.com/644506852.html"
+
+[hupu.mobile]
+desc = "虎扑 NBA 公开主帖的移动端链接。"
+url = "https://m.hupu.com/bbs/37927471.html"
+
+[cnblogs.article]
+desc = "博客园 TreeSet 源码分析文章。"
+url = "https://www.cnblogs.com/skywang12345/p/3311268.html"
+
+[toutiao.article]
+desc = "今日头条公开文章。"
+url = "https://m.toutiao.com/article/6863086363596554759/"
+
+[toutiao.short]
+desc = "今日头条文章分享短链。"
+url = "https://m.toutiao.com/is/JuyAptG"
+
+[toutiao.video]
+desc = "今日头条公开游戏视频。"
+url = "https://m.toutiao.com/video/7711527149354385955/"
+live = true
+media = "video"
+
+[douban.movie]
+desc = "《肖申克的救赎》豆瓣电影条目。"
+url = "https://movie.douban.com/subject/1292052/"
+live = true
+media = "img"
+
+[douban.book]
+desc = "《小王子》豆瓣图书条目。"
+url = "https://book.douban.com/subject/1084336/"
+
+[csdn.article]
+desc = "CSDN 账号管理规范公开博客文章。"
+url = "https://blog.csdn.net/blogdevteam/article/details/126135357"
+live = true
+
+[gitee.repository]
+desc = "OpenHarmony 文档公开仓库。"
+url = "https://gitee.com/openharmony/docs"
+
+[gitee.issue]
+desc = "OpenHarmony 文档公开 Issue。"
+url = "https://gitee.com/openharmony/docs/issues/ICK440"
+live = true
+
+[gitlab.project]
+desc = "GitLab 的公共项目。"
+url = "https://gitlab.com/gitlab-org/gitlab"
+
+[gitlab.issue]
+desc = "GitLab 公开 Issue，访问后会跳转到 Work Item。"
+url = "https://gitlab.com/gitlab-org/gitlab/-/issues/1"
+live = true
+
+[gitlab.work_item]
+desc = "GitLab 公开 Issue 的新版 Work Item 链接。"
+url = "https://gitlab.com/gitlab-org/gitlab/-/work_items/1"
+webui = false
+
+[gitlab.merge_request]
+desc = "合并请求不能误判为仓库。"
+url = "https://gitlab.com/gitlab-org/gitlab/-/merge_requests/1"
+reject = true
+webui = false
+[miyoushe.image_post]
+desc = "米游社公开图文帖"
+url = "https://www.miyoushe.com/ys/article/80158562"
+live = true
+media = "img"
+
+[miyoushe.video_post]
+desc = "米游社公开视频帖"
+url = "https://www.miyoushe.com/ys/article/79766380"
+live = true
+media = "video"
+
+[miyoushe.forum]
+desc = "米游社论坛列表"
+url = "https://www.miyoushe.com/ys/forums/26"
+reject = true
+
+[weishi.short_link]
+desc = "微视视频分享短链"
+url = "https://video.weishi.qq.com/5D41bben"
+live = true
+media = "video"
+
+[weishi.share_page]
+desc = "微视视频分享页"
+url = "https://isee.weishi.qq.com/ws/app-pages/share/index.html?wxplay=1&id=7BHJE5R6Z1VZLexao"
+
+[weishi.other_host]
+desc = "非腾讯微视分享链接"
+url = "https://video.weishi.qq.com.example.org/5D41bben"
+reject = true

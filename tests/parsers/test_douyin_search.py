@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
@@ -14,6 +13,7 @@ from data.plugins.astrbot_plugin_parser.core.parsers.douyin.abogus import (
 from data.plugins.astrbot_plugin_parser.core.parsers.douyin.search import (
     DouyinSearchClient,
 )
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import download_calls
 
 
 def test_sm3_known_test_vector():
@@ -38,7 +38,9 @@ def test_abogus_produces_valid_signature():
 
 
 @pytest.mark.asyncio
-async def test_search_videos_normalizes_results(response, http_session, tmp_path):
+async def test_search_videos_normalizes_results(
+    response, http_session, make_parser_config
+):
     payload = {
         "status_code": 0,
         "log_pb": {"impr_id": "20261208000001"},
@@ -62,12 +64,12 @@ async def test_search_videos_normalizes_results(response, http_session, tmp_path
     http_session.get.return_value = response(payload)
     from data.plugins.astrbot_plugin_parser.core.utils.cookie import CookieJar
 
+    config = make_parser_config(
+        "douyin", cookies="sessionid=test; s_v_web_id=verify_abc; msToken=cookie_ms"
+    )
     cookiejar = CookieJar(
-        SimpleNamespace(cookie_dir=tmp_path),
-        SimpleNamespace(
-            name="douyin",
-            cookies="sessionid=test; s_v_web_id=verify_abc; msToken=cookie_ms",
-        ),
+        config,
+        config.parser.douyin,
         domain="douyin.com",
     )
     client = DouyinSearchClient(lambda: http_session, cookiejar, retry_times=1)
@@ -106,13 +108,14 @@ async def test_search_videos_normalizes_results(response, http_session, tmp_path
 
 @pytest.mark.asyncio
 async def test_search_clamps_page_size_to_max_page_size(
-    response, http_session, tmp_path
+    response, http_session, make_parser_config
 ):
     from data.plugins.astrbot_plugin_parser.core.utils.cookie import CookieJar
 
+    config = make_parser_config("douyin", cookies="sessionid=test; msToken=cookie_ms")
     cookiejar = CookieJar(
-        SimpleNamespace(cookie_dir=tmp_path),
-        SimpleNamespace(name="douyin", cookies="sessionid=test; msToken=cookie_ms"),
+        config,
+        config.parser.douyin,
         domain="douyin.com",
     )
     http_session.get.side_effect = None
@@ -128,12 +131,15 @@ async def test_search_clamps_page_size_to_max_page_size(
 
 
 @pytest.mark.asyncio
-async def test_search_reuses_impr_id_as_search_id(response, http_session, tmp_path):
+async def test_search_reuses_impr_id_as_search_id(
+    response, http_session, make_parser_config
+):
     from data.plugins.astrbot_plugin_parser.core.utils.cookie import CookieJar
 
+    config = make_parser_config("douyin", cookies="sessionid=test; msToken=cookie_ms")
     cookiejar = CookieJar(
-        SimpleNamespace(cookie_dir=tmp_path),
-        SimpleNamespace(name="douyin", cookies="sessionid=test; msToken=cookie_ms"),
+        config,
+        config.parser.douyin,
         domain="douyin.com",
     )
     http_session.get.side_effect = [
@@ -153,13 +159,14 @@ async def test_search_reuses_impr_id_as_search_id(response, http_session, tmp_pa
 
 @pytest.mark.asyncio
 async def test_search_reports_douyin_verification_check(
-    response, http_session, tmp_path
+    response, http_session, make_parser_config
 ):
     from data.plugins.astrbot_plugin_parser.core.utils.cookie import CookieJar
 
+    config = make_parser_config("douyin", cookies="sessionid=test; msToken=cookie_ms")
     cookiejar = CookieJar(
-        SimpleNamespace(cookie_dir=tmp_path),
-        SimpleNamespace(name="douyin", cookies="sessionid=test; msToken=cookie_ms"),
+        config,
+        config.parser.douyin,
         domain="douyin.com",
     )
     http_session.get.side_effect = None
@@ -187,24 +194,33 @@ async def test_parser_search_uses_requested_count(make_parser, monkeypatch):
     search_videos.assert_awaited_once_with("example", page=2, count=5)
 
 
-def test_search_thumbnail_uses_douyin_parser_headers(make_parser):
+@pytest.mark.parametrize(
+    ("thumbnail_url", "cookie"),
+    [
+        ("https://www.douyin.com/cover.jpg", "sessionid=test"),
+        ("https://p.example/cover.jpg", None),
+    ],
+)
+def test_search_thumbnail_uses_douyin_parser_headers(
+    make_parser, thumbnail_url, cookie
+):
     parser = make_parser(DouyinParser, cookies="sessionid=test")
     result = SearchResult(
         platform="douyin",
         item_id="1234567890123456",
         title="Example",
         url="https://www.douyin.com/video/1234567890123456",
-        thumbnail="https://p.example/cover.jpg",
+        thumbnail=thumbnail_url,
     )
 
     media = parser.search_thumbnail(result)
 
     assert media is not None
-    parser.downloader.download_img.assert_called_once()
-    args, kwargs = parser.downloader.download_img.call_args
+    assert len(download_calls(parser.downloader, ".jpg")) == 1
+    args, kwargs = download_calls(parser.downloader, ".jpg")[-1]
     assert args == (result.thumbnail,)
     assert kwargs["headers"]["Referer"] == "https://www.douyin.com/"
-    assert kwargs["headers"]["Cookie"] == "sessionid=test"
+    assert kwargs["headers"].get("Cookie") == cookie
 
 
 def test_cover_prefers_non_p3_node():
@@ -234,9 +250,7 @@ def test_cover_keeps_p3_when_it_is_the_only_node():
         "aweme_info": {
             "aweme_id": "1234567890123456",
             "desc": "Example",
-            "video": {
-                "cover": {"url_list": ["//p3-pc-sign.douyinpic.com/cover.jpeg"]}
-            },
+            "video": {"cover": {"url_list": ["//p3-pc-sign.douyinpic.com/cover.jpeg"]}},
         }
     }
 

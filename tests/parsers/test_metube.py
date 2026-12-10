@@ -31,7 +31,7 @@ async def test_youtube_link_respects_duration_limit(
     load = AsyncMock(return_value=destination)
     download = Mock(return_value=MediaSource(load))
     monkeypatch.setattr(parser, "_extract_video_meta", metadata)
-    monkeypatch.setattr(parser.metube, "download_video", download)
+    monkeypatch.setattr(parser.metube, "download", download)
     url = CASES["metube"]["video"].url
 
     result = await parser.parse(*parser.search_url(url))

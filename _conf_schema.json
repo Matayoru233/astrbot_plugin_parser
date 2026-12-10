@@ -205,7 +205,7 @@
         "hint": "添加并配置需要使用的解析器, 注意请勿添加相同解析器",
         "templates": {
             "bilibili": {
-                "name": "B站解析器",
+                "name": "B站",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -219,7 +219,7 @@
                     },
                     "cookies": {
                         "description": "Cookies",
-                        "hint": "选填",
+                        "hint": "手填 Cookie 请求头内容，或扫码后自动保存。清空可退出本地登录。",
                         "type": "text",
                         "default": ""
                     },
@@ -279,7 +279,7 @@
                 }
             },
             "douyin": {
-                "name": "抖音解析器",
+                "name": "抖音",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -300,7 +300,7 @@
                 }
             },
             "kuaishou": {
-                "name": "快手解析器",
+                "name": "快手",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -321,7 +321,7 @@
                 }
             },
             "xiaohongshu": {
-                "name": "小红书解析器",
+                "name": "小红书",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -355,7 +355,7 @@
                 }
             },
             "xiaoheihe": {
-                "name": "小黑盒解析器",
+                "name": "小黑盒",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -369,7 +369,7 @@
                     },
                     "cookies": {
                         "description": "Cookies",
-                        "hint": "选填",
+                        "hint": "手填包含 pkey 和 heybox_id 的 Cookie，或扫码后自动保存。",
                         "type": "text",
                         "default": ""
                     },
@@ -405,7 +405,7 @@
                 }
             },
             "weibo": {
-                "name": "微博解析器",
+                "name": "微博",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -426,7 +426,7 @@
                 }
             },
             "zhihu": {
-                "name": "知乎解析器",
+                "name": "知乎",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -452,8 +452,308 @@
                     }
                 }
             },
+            "tieba": {
+                "name": "贴吧",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "可手填百度贴吧 Cookie 或扫码保存。",
+                        "type": "text",
+                        "default": ""
+                    }
+                }
+            },
+            "wechat_article": {
+                "name": "微信公众号",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "show_cover": {
+                        "description": "发送文章封面",
+                        "hint": "发送微信公众号文章的封面图。正文里的配图按原文顺序发送。",
+                        "type": "bool",
+                        "default": true
+                    }
+                }
+            },
+            "qzone": {
+                "name": "QQ空间",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "手动 Cookies",
+                        "hint": "选填。优先从 AstrBot 已连接的 OneBot 获取 QQ 空间 Cookie。自动获取失败或登录态失效时使用此处的 Cookie，需包含 uin 或 p_uin、p_skey。",
+                        "type": "text",
+                        "default": ""
+                    },
+                    "send_blue_links": {
+                        "description": "发送额外内容",
+                        "hint": "打开后，额外发送动态中的外部链接标题和链接",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "shipinhao": {
+                "name": "微信视频号",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "腾讯元宝 Cookie",
+                        "hint": "解析视频号视频必填：登录 yuanbao.tencent.com 后复制其 Cookie 粘贴于此（借元宝登录态换取视频直链）",
+                        "type": "text",
+                        "default": ""
+                    }
+                }
+            },
+            "qqchannel": {
+                "name": "腾讯频道",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "fanqie": {
+                "name": "番茄小说",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "github": {
+                "name": "GitHub",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "steam": {
+                "name": "Steam",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "v2ex": {
+                "name": "V2EX",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "hupu": {
+                "name": "虎扑",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "cnblogs": {
+                "name": "博客园",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "toutiao": {
+                "name": "今日头条",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "miyoushe": {
+                "name": "米游社",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "weishi": {
+                "name": "微视",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "douban": {
+                "name": "豆瓣",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "csdn": {
+                "name": "CSDN",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "gitee": {
+                "name": "Gitee",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
+            "gitlab": {
+                "name": "GitLab",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
             "acfun": {
-                "name": "A站解析器",
+                "name": "Acfun",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -474,7 +774,7 @@
                 }
             },
             "allcpp": {
-                "name": "CPP解析器",
+                "name": "CPP",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -507,7 +807,7 @@
                 }
             },
             "pixiv": {
-                "name": "Pixiv 解析器",
+                "name": "Pixiv",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -534,7 +834,7 @@
                 }
             },
             "nga": {
-                "name": "NGA解析器",
+                "name": "NGA",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -549,61 +849,13 @@
                     "cookies": {
                         "description": "Cookies",
                         "hint": "选填",
-                        "type": "text",
-                        "default": ""
-                    }
-                }
-            },
-            "qzone": {
-                "name": "QQ空间解析器",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "cookies": {
-                        "description": "手动 Cookies",
-                        "hint": "选填。优先从 AstrBot 已连接的 OneBot 获取 QQ 空间 Cookie。自动获取失败或登录态失效时使用此处的 Cookie，需包含 uin 或 p_uin、p_skey。",
-                        "type": "text",
-                        "default": ""
-                    },
-                    "send_blue_links": {
-                        "description": "发送额外内容",
-                        "hint": "打开后，额外发送动态中的外部链接标题和链接",
-                        "type": "bool",
-                        "default": false
-                    }
-                }
-            },
-            "shipinhao": {
-                "name": "微信视频号解析器",
-                "items": {
-                    "enable": {
-                        "description": "启用",
-                        "type": "bool",
-                        "default": true
-                    },
-                    "use_proxy": {
-                        "description": "使用代理",
-                        "type": "bool",
-                        "default": false
-                    },
-                    "cookies": {
-                        "description": "腾讯元宝 Cookie",
-                        "hint": "解析视频号视频必填：登录 yuanbao.tencent.com 后复制其 Cookie 粘贴于此（借元宝登录态换取视频直链）",
                         "type": "text",
                         "default": ""
                     }
                 }
             },
             "tiktok": {
-                "name": "Tiktok 解析器",
+                "name": "Tiktok",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -617,7 +869,7 @@
                     },
                     "cookies": {
                         "description": "Cookies",
-                        "hint": "选填",
+                        "hint": "选填，可粘贴 Cookie 请求头或 Netscape Cookie 文件的内容。",
                         "type": "text",
                         "default": ""
                     },
@@ -637,7 +889,7 @@
                 }
             },
             "instagram": {
-                "name": "Instagram 解析器",
+                "name": "Instagram",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -651,14 +903,14 @@
                     },
                     "cookies": {
                         "description": "Cookies",
-                        "hint": "必填",
+                        "hint": "可粘贴 Cookie 请求头或 Netscape Cookie 文件的内容。",
                         "type": "text",
                         "default": ""
                     }
                 }
             },
             "x": {
-                "name": "X 解析器",
+                "name": "X",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -679,7 +931,7 @@
                 }
             },
             "youtube": {
-                "name": "YouTube 解析器",
+                "name": "YouTube",
                 "items": {
                     "enable": {
                         "description": "启用",
@@ -693,14 +945,14 @@
                     },
                     "cookies": {
                         "description": "Cookies",
-                        "hint": "选填。公开内容可以尝试免登录解析，遇到登录验证时可填写有效的 Cookie。",
+                        "hint": "公开内容可尝试免登录。需要登录时可粘贴 Netscape Cookie 文件的内容。",
                         "type": "text",
                         "default": ""
                     }
                 }
             },
             "metube": {
-                "name": "Metube 解析器",
+                "name": "Metube",
                 "items": {
                     "enable": {
                         "description": "启用",
