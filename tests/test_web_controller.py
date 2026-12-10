@@ -44,6 +44,7 @@ from data.plugins.astrbot_plugin_parser.core.web_controller import (
     ParseJob,
     WebController,
 )
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
 
 
 def bind_request(payload: object = None, *, query: str = "", username: str = "owner"):
@@ -369,42 +370,32 @@ async def test_search_validation_and_serialization(
 
 
 @pytest.mark.asyncio
-async def test_samples_filters_hidden_rejected_and_disabled_entries(
-    controller: WebController, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+async def test_samples_returns_every_case_for_enabled_platforms(
+    controller: WebController, monkeypatch: pytest.MonkeyPatch, plugin_dir: Path
 ):
-    sample_file = tmp_path / "cases.toml"
-    sample_file.write_text(
-        '[bilibili.visible]\nurl = "https://example.invalid/show"\ndesc = "Visible"\n'
-        "[bilibili.hidden]\nwebui = false\n"
-        "[bilibili.rejected]\nreject = true\n"
-        '[disabled.visible]\nurl = "https://example.invalid/disabled"\ndesc = "Disabled"\n',
-        encoding="utf-8",
-    )
-    controller.config.sample_file = sample_file
+    controller.config.sample_file = plugin_dir / "tests" / "parsers" / "cases.toml"
     monkeypatch.setattr(
         controller.service,
         "enabled_platforms",
-        lambda: [Platform("bilibili", "Bilibili")],
+        lambda: [Platform("bilibili", "Bilibili"), Platform("douyin", "Douyin")],
     )
 
     response = await controller.samples()
 
     assert response.status_code == 200
-    assert json.loads(bytes(response.body)) == [
-        {
-            "name": "bilibili",
-            "display_name": "Bilibili",
-            "samples": [
-                {
-                    "name": "visible",
-                    "desc": "Visible",
-                    "text": "https://example.invalid/show",
-                }
-            ],
-        }
-    ]
+    groups = json.loads(bytes(response.body))
+    assert [group["name"] for group in groups] == ["bilibili", "douyin"]
+    for group in groups:
+        assert group["samples"] == [
+            {"name": name, "desc": case.desc, "text": case.url, "reject": case.reject}
+            for name, case in CASES[group["name"]].items()
+        ]
 
-    sample_file.write_text("[invalid", encoding="utf-8")
+
+@pytest.mark.asyncio
+async def test_samples_handles_invalid_toml(controller: WebController, tmp_path: Path):
+    controller.config.sample_file = tmp_path / "cases.toml"
+    controller.config.sample_file.write_text("[invalid", encoding="utf-8")
     invalid = await controller.samples()
     assert invalid.status_code == 500
     assert json.loads(bytes(invalid.body))["message"] == "requestFailed"

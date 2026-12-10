@@ -17,7 +17,6 @@ class Case:
     expected_part: int | None = None
     live: bool = False
     media: str | None = None
-    webui: bool = True
 
 
 with Path(__file__).with_suffix(".toml").open("rb") as file:

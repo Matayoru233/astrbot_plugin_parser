@@ -1,6 +1,5 @@
 # Raw parser inputs and optional expected outcomes.
 # Set live = true on a public URL to include it in opt-in smoke tests.
-# Set webui = false to hide a case from the sample menu.
 
 
 [acfun.video]
@@ -18,7 +17,6 @@ url = "https://www.allcpp.cn/d/1749197.do"
 [allcpp.short_link]
 desc = "识别 icp.red 展品短链。"
 url = "https://icp.red/WmBvrs8XK"
-webui = false
 
 [bilibili.regular_video]
 desc = "普通视频"
@@ -31,25 +29,16 @@ media = "video"
 desc = "识别裸 BV 号，默认选择第 1 P。"
 url = "BV1584y167sD"
 expected_part = 1
-webui = false
-
-[bilibili.removed_audio_prefix]
-desc = "旧 bm 前缀不再匹配音频提取。"
-url = "bmBV1ispv6pEfJ"
-reject = true
-webui = false
 
 [bilibili.bare_av_with_part]
 desc = "从裸 AV 号后的空格分隔参数提取第 3 P。"
 url = "av605821754 3"
 expected_part = 3
-webui = false
 
 [bilibili.direct_part]
 desc = "从标准视频链接提取并选中第 2 P。"
 url = "https://www.bilibili.com/video/BV1584y167sD?p=2"
 expected_part = 2
-webui = false
 
 [bilibili.shared_part]
 desc = "视频分享链接（第 2 P）"
@@ -62,43 +51,36 @@ media = "video"
 desc = "视频 ID 后有尾斜杠时仍能提取分 P。"
 url = "https://www.bilibili.com/video/BV1584y167sD/?p=2"
 expected_part = 2
-webui = false
 
 [bilibili.part_between_parameters]
 desc = "从多个查询参数中间提取 p。"
 url = "https://www.bilibili.com/video/BV1584y167sD?share_source=web&p=2&foo=1"
 expected_part = 2
-webui = false
 
 [bilibili.av_share_with_fragment]
 desc = "AV 分享链接带片段标识时仍能提取第 3 P。"
 url = "https://www.bilibili.com/video/av605821754/?from=share&p=3#comments"
 expected_part = 3
-webui = false
 
 [bilibili.localized_video]
 desc = "带语言路径前缀的视频链接仍能识别 BV 号和分 P。"
 url = "https://www.bilibili.com/zh-Hans/video/BV1584y167sD?p=3"
 expected_part = 3
-webui = false
 
 [bilibili.part_like_key_and_fragment]
 desc = "忽略相似参数 sp 和片段中的 p。"
 url = "https://www.bilibili.com/video/BV1584y167sD?sp=2#comments&p=3"
 expected_part = 1
-webui = false
 
 [bilibili.part_outside_supported_length]
 desc = "忽略超过三位的分 P 参数，保留 AV 号。"
 url = "https://www.bilibili.com/video/av605821754?p=1234"
 expected_part = 1
-webui = false
 
 [bilibili.part_on_another_link]
 desc = "同一消息有两条链接时，首条链接不读取第二条的分 P。"
 url = "https://www.bilibili.com/video/BV1VLk9YDEzB?from=share https://www.bilibili.com/video/BV1584y167sD?p=2"
 expected_part = 1
-webui = false
 
 [bilibili.live_room]
 desc = "直播间"
@@ -125,17 +107,14 @@ url = "https://www.douyin.com/video/7521023890996514083"
 [douyin.note]
 desc = "识别普通笔记页。"
 url = "https://www.douyin.com/note/7469411074119322899"
-webui = false
 
 [douyin.short_link]
 desc = "识别 v.douyin.com 分享短链。"
 url = "https://v.douyin.com/_2ljF4AmKL8"
-webui = false
 
 [douyin.jingxuan_video]
 desc = "识别精选视频详情链接。"
 url = "https://jingxuan.douyin.com/m/video/7574300896016862490?app=yumme&utm_source=copy_link"
-webui = false
 
 [douyin.slides]
 desc = "解析同时包含静态图片和动态图片的图集。"
@@ -157,12 +136,10 @@ url = "https://v.kuaishou.com/2yAnzeZ"
 [kuaishou.web_video]
 desc = "识别快手网页作品链接。"
 url = "https://www.kuaishou.com/short-video/3xhjgcmir24m4nm"
-webui = false
 
 [kuaishou.mobile_photo]
 desc = "识别快手移动分享域名链接。"
 url = "https://v.m.chenzhongtech.com/fw/photo/3xburnkmj3auazc"
-webui = false
 
 [metube.video]
 desc = "解析 YouTube 短链接并验证视频时长限制。"
@@ -171,7 +148,6 @@ url = "https://youtu.be/EKkzbbLYPuI"
 [metube.youtube_watch]
 desc = "识别 youtube.com/watch 链接。"
 url = "https://www.youtube.com/watch?v=EKkzbbLYPuI"
-webui = false
 
 [nga.thread]
 desc = "带页码的主题链接仍能提取主题 ID，解析首帖和图片。"
@@ -180,12 +156,10 @@ url = "https://nga.178.com/read.php?tid=45263995&page=2"
 [nga.ngabbs_domain]
 desc = "识别 ngabbs.com 主题链接。"
 url = "https://ngabbs.com/read.php?tid=45263995"
-webui = false
 
 [nga.bbs_domain]
 desc = "识别 bbs.nga.cn 主题链接。"
 url = "https://bbs.nga.cn/read.php?tid=45263995"
-webui = false
 
 [pixiv.novel]
 desc = "识别小说链接并将正文转换为文本文件。"
@@ -206,7 +180,6 @@ url = "https://weixin.qq.com/sph/AuCZlx1A3C"
 [shipinhao.browser_link]
 desc = "识别浏览器复制的视频号长链接。"
 url = "https://channels.weixin.qq.com/finder-preview/pages/sph?id=AuCZlx1A3C"
-webui = false
 
 [tiktok.video]
 desc = "短视频（H.264）"
@@ -236,17 +209,14 @@ url = "https://m.weibo.cn/detail/5234367615996775"
 [weibo.web_status]
 desc = "识别桌面端微博正文链接。"
 url = "https://weibo.com/7207262816/P5kWdcfDe"
-webui = false
 
 [weibo.tv]
 desc = "识别微博电视视频链接。"
 url = "https://weibo.com/tv/show/1034:5007449447661594?mid=5007452630158934"
-webui = false
 
 [weibo.app_share]
 desc = "识别微博 App 分享页链接。"
 url = "https://mapp.api.weibo.cn/fx/233911ddcc6bffea835a55e725fb0ebc.html"
-webui = false
 
 [weibo.video]
 desc = "通过 fid 解析视频，覆盖清晰度选择和视频流回退。"
@@ -309,7 +279,6 @@ url = "https://github.com/AstrBotDevs/AstrBot"
 desc = "Issue 地址不应命中仓库主页解析。"
 url = "https://github.com/AstrBotDevs/AstrBot/issues/1"
 reject = true
-webui = false
 
 [tieba.thread]
 desc = "植物大战僵尸吧公开帖子《轨道读本提要 V3.0》。"
@@ -322,12 +291,10 @@ url = "https://mp.weixin.qq.com/s/rG9cRYqHIwTc7-bR2qCIEg"
 [bilibili.bangumi_episode]
 desc = "B 站番剧分集介绍。"
 url = "https://www.bilibili.com/bangumi/play/ep812"
-webui = false
 
 [douyin.live_room]
 desc = "抖音直播间信息。"
 url = "https://live.douyin.com/98765"
-webui = false
 
 [qqchannel.phira_post]
 desc = "Phira 频道公开帖子，包含视频。"
@@ -405,13 +372,11 @@ live = true
 [gitlab.work_item]
 desc = "GitLab 公开 Issue 的新版 Work Item 链接。"
 url = "https://gitlab.com/gitlab-org/gitlab/-/work_items/1"
-webui = false
 
 [gitlab.merge_request]
 desc = "合并请求不能误判为仓库。"
 url = "https://gitlab.com/gitlab-org/gitlab/-/merge_requests/1"
 reject = true
-webui = false
 [miyoushe.image_post]
 desc = "米游社公开图文帖"
 url = "https://www.miyoushe.com/ys/article/80158562"

@@ -348,7 +348,7 @@ python -m pytest -q data/plugins/astrbot_plugin_parser/tests --cov=data.plugins.
 
 可公开访问的链接可加 `live = true`，让同一条记录参与在线冒烟。指定 `media = "video"` 等媒体类型可验证解析结果包含对应内容。默认测试使用离线样本、模拟响应和本地 HTTP 服务。在线冒烟需要可访问上游平台的网络，可按平台或场景筛选。 [在线冒烟测试](tests/smoke/test_live.py)
 
-WebUI 输入框右侧的测试链接下拉菜单从 `cases.toml` 读取当前平台的正例，直接显示每条样本的 `desc`。给边界用例设置 `webui = false` 可将其从菜单隐藏，仍可运行自动测试。选中样本后，会用这个平台的当前配置在线解析。 [链接样本](tests/parsers/cases.toml)
+WebUI 输入框旁的「测试链接」菜单列出 `cases.toml` 中当前平台的全部样例。带 `reject = true` 的样例标记为「预期拒绝」。点击样例会用当前平台的配置在线解析。 [链接样本](tests/parsers/cases.toml)
 
 ```bash
 python -m pytest -q data/plugins/astrbot_plugin_parser/tests/smoke/test_live.py --live-parser -k bilibili

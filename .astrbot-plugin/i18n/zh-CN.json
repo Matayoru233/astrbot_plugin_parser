@@ -10,6 +10,7 @@
       "sourceLabel": "链接、分享文案或搜索关键词",
       "placeholder": "粘贴链接或输入关键词",
       "testLinks": "测试链接",
+      "sampleExpectedRejection": "预期拒绝",
       "scrollLeft": "向左滚动平台",
       "scrollRight": "向右滚动平台",
       "result": "解析结果",

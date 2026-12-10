@@ -258,7 +258,7 @@ class WebController:
         return json_response({"id": key})
 
     async def samples(self):
-        """Return examples selected for display for enabled parsers."""
+        """Return all test cases for each enabled platform."""
         try:
             cases = tomllib.loads(
                 await asyncio.to_thread(
@@ -271,11 +271,14 @@ class WebController:
 
         groups = []
         for platform in self.service.enabled_platforms():
-            entries = cases.get(platform.name, {})
             samples = [
-                {"name": name, "desc": case["desc"], "text": case["url"]}
-                for name, case in entries.items()
-                if not case.get("reject", False) and case.get("webui", True)
+                {
+                    "name": name,
+                    "desc": case["desc"],
+                    "text": case["url"],
+                    "reject": case.get("reject", False),
+                }
+                for name, case in cases.get(platform.name, {}).items()
             ]
             if samples:
                 groups.append({**asdict(platform), "samples": samples})

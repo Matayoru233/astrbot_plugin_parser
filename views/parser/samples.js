@@ -34,7 +34,7 @@ export function setupSamples(run, onPlatformChange = () => {}) {
     if (dropdown.hidden) return;
 
     list.replaceChildren();
-    if (!samplesByPlatform) {
+    if (samplesByPlatform === null) {
       list.append(makeElement("li", "status sample-status", t("requestFailed")));
       return;
     }
@@ -47,6 +47,9 @@ export function setupSamples(run, onPlatformChange = () => {}) {
         makeElement("span", "sample-description", sample.desc),
         makeElement("span", "sample-link", sample.text),
       );
+      if (sample.reject) {
+        option.append(makeElement("span", "sample-link", t("sampleExpectedRejection")));
+      }
       option.addEventListener("click", () => {
         toggleDropdown(false);
         input.focus();

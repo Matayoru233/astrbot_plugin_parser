@@ -10,6 +10,7 @@
       "sourceLabel": "Link, share text, or search keyword",
       "placeholder": "Paste a link or enter a keyword",
       "testLinks": "Test links",
+      "sampleExpectedRejection": "Expected rejection",
       "scrollLeft": "Scroll platforms left",
       "scrollRight": "Scroll platforms right",
       "result": "Result",

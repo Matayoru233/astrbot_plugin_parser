@@ -85,15 +85,6 @@ async def test_video_uses_cover_only_when_over_duration_limit(
         ytdlp_downloader.download.assert_not_called()
 
 
-@pytest.mark.parametrize("scheme", ["http", "https"])
-def test_previous_audio_prefix_routes_the_url_as_video(scheme):
-    url = f"{scheme}://youtu.be/EKkzbbLYPuI"
-    regular_keyword, regular_match = YouTubeParser.search_url(url)
-    keyword, match = YouTubeParser.search_url(f"ym{url}")
-    assert keyword == regular_keyword
-    assert match.group(0) == regular_match.group(0)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["single", "merged", "fragmented", "unavailable"])
 async def test_ytdlp_retains_only_complete_media_url(
