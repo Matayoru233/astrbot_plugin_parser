@@ -277,13 +277,18 @@ async def test_forward_overrides_and_threshold_across_groups(
         ],
     )
 
-    assert await sender.send_parse_result(event, result)
+    assert await sender.send_parse_result(cast(AstrMessageEvent, event), result)
 
     sent = []
     for call in event.send.await_args_list:
         [segment] = call.args[0]
         if isinstance(segment, Nodes):
-            sent.append([node.content[0].text for node in segment.nodes])
+            texts = []
+            for node in segment.nodes:
+                component = node.content[0]
+                assert isinstance(component, Plain)
+                texts.append(component.text)
+            sent.append(texts)
         else:
             assert isinstance(segment, Plain)
             sent.append(segment.text)
@@ -329,7 +334,7 @@ async def test_card_and_video_at_forward_threshold_use_nodes(
         contents=[VideoContent(MediaSource.from_path(video_path))],
     )
 
-    assert await sender.send_parse_result(event, result)
+    assert await sender.send_parse_result(cast(AstrMessageEvent, event), result)
 
     event.send.assert_awaited_once()
     [nodes] = event.send.call_args.args[0]
@@ -362,8 +367,9 @@ async def test_search_candidate_send_returns_recallable_onebot_message_id(
     sender = sender_module.MessageSender(config, ParserService(config))
     event = AioEvent()
 
-    message_id = await sender.send_search_candidates(event, b"image-bytes")
-    await sender.recall_search_candidates(event, message_id)
+    message_event = cast(AstrMessageEvent, event)
+    message_id = await sender.send_search_candidates(message_event, b"image-bytes")
+    await sender.recall_search_candidates(message_event, message_id)
 
     action = event.bot.api.call_action.await_args.args[0]
     payload = event.bot.api.call_action.await_args.kwargs
@@ -386,7 +392,7 @@ async def test_search_candidate_recall_can_be_disabled(make_parser_config, monke
     sender = sender_module.MessageSender(config, ParserService(config))
     event = AioEvent()
 
-    await sender.recall_search_candidates(event, "42")
+    await sender.recall_search_candidates(cast(AstrMessageEvent, event), "42")
 
     event.bot.delete_msg.assert_not_awaited()
 
@@ -460,8 +466,9 @@ async def test_search_candidate_send_and_recall_support_qq_official_group(
     event = QQEvent()
     event.bot.platform = Platform()
 
-    message_id = await sender.send_search_candidates(event, b"image-bytes")
-    await sender.recall_search_candidates(event, message_id)
+    message_event = cast(AstrMessageEvent, event)
+    message_id = await sender.send_search_candidates(message_event, b"image-bytes")
+    await sender.recall_search_candidates(message_event, message_id)
 
     event.bot.platform.send_by_session.assert_awaited_once()
     route = event.bot.api._http.request.await_args.args[0]

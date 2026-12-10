@@ -56,5 +56,166 @@
     "use_proxy": false,
     "cookies": "",
     "card_text_limit": 2000
+  },
+  {
+    "__template_key": "qzone",
+    "enable": false,
+    "use_proxy": false,
+    "cookies": "",
+    "send_blue_links": false
+  },
+  {
+    "__template_key": "shipinhao",
+    "enable": false,
+    "use_proxy": false,
+    "cookies": ""
+  },
+  {
+    "__template_key": "wechat_article",
+    "enable": true,
+    "use_proxy": false,
+    "show_cover": true
+  },
+  {
+    "__template_key": "qqchannel",
+    "enable": false,
+    "use_proxy": false
+  },
+  {
+    "__template_key": "tieba",
+    "enable": false,
+    "use_proxy": false,
+    "cookies": ""
+  },
+  {
+    "__template_key": "fanqie",
+    "enable": false,
+    "use_proxy": false
+  },
+  {
+    "__template_key": "v2ex",
+    "enable": false,
+    "use_proxy": false
+  },
+  {
+    "__template_key": "hupu",
+    "enable": false,
+    "use_proxy": false
+  },
+  {
+    "__template_key": "cnblogs",
+    "enable": false,
+    "use_proxy": false
+  },
+  {
+    "__template_key": "toutiao",
+    "enable": false,
+    "use_proxy": false
+  },
+  {
+    "__template_key": "miyoushe",
+    "enable": false,
+    "use_proxy": false
+  },
+  {
+    "__template_key": "weishi",
+    "enable": false,
+    "use_proxy": false
+  },
+  {
+    "__template_key": "douban",
+    "enable": false,
+    "use_proxy": false
+  },
+  {
+    "__template_key": "acfun",
+    "enable": false,
+    "use_proxy": false,
+    "cookies": ""
+  },
+  {
+    "__template_key": "allcpp",
+    "enable": false,
+    "use_proxy": false,
+    "cookies": "",
+    "show_work_content": false,
+    "text_max_length": 100
+  },
+  {
+    "__template_key": "pixiv",
+    "enable": false,
+    "use_proxy": true,
+    "cookies": "",
+    "max_page": 0
+  },
+  {
+    "__template_key": "nga",
+    "enable": false,
+    "use_proxy": false,
+    "cookies": ""
+  },
+  {
+    "__template_key": "steam",
+    "enable": false,
+    "use_proxy": true
+  },
+  {
+    "__template_key": "csdn",
+    "enable": false,
+    "use_proxy": false
+  },
+  {
+    "__template_key": "github",
+    "enable": true,
+    "use_proxy": true
+  },
+  {
+    "__template_key": "gitee",
+    "enable": false,
+    "use_proxy": false
+  },
+  {
+    "__template_key": "gitlab",
+    "enable": false,
+    "use_proxy": false
+  },
+  {
+    "__template_key": "tiktok",
+    "enable": false,
+    "use_proxy": true,
+    "cookies": "",
+    "video_codec_list": [
+      "AVC",
+      "HEV"
+    ]
+  },
+  {
+    "__template_key": "instagram",
+    "enable": false,
+    "use_proxy": true,
+    "cookies": ""
+  },
+  {
+    "__template_key": "x",
+    "enable": false,
+    "use_proxy": true,
+    "cookies": ""
+  },
+  {
+    "__template_key": "youtube",
+    "enable": false,
+    "use_proxy": true,
+    "cookies": ""
+  },
+  {
+    "__template_key": "metube",
+    "enable": false,
+    "use_proxy": false,
+    "metube_url": "http://127.0.0.1:8081",
+    "video_quality": "720",
+    "video_codec": "h264",
+    "video_format": "mp4",
+    "wait_timeout": 600,
+    "delete_after_fetch": true
   }
 ]

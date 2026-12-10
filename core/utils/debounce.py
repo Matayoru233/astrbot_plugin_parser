@@ -1,6 +1,8 @@
 """Track duplicates within each chat session."""
 
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 
 from ..config import PluginConfig
 
@@ -9,48 +11,49 @@ class Debouncer:
     """Track recently seen links and resources per session."""
 
     def __init__(self, config: PluginConfig):
-        self.cfg = config
-        self.interval = self.cfg.rules.debounce_interval
+        self.interval = config.rules.debounce_interval
         self._cache: dict[str, dict[str, float]] = {}  # {session: {key: ts}}
+        self._active: set[tuple[str, str]] = set()
 
-    def _hit(self, session: str, key: str) -> bool:
+    @contextmanager
+    def claim(self, session: str, key: str) -> Generator[bool, None, None]:
+        """Reserve a link or resource for the duration of the operation.
+
+        Args:
+            session: Unified message origin that identifies the chat session.
+            key: Namespaced link or resource identifier.
+
+        Yields:
+            Whether the key is available for processing.
+        """
         if self.interval <= 0:
-            return False
+            yield True
+            return
 
-        now = time.time()
-        bucket = self._cache.setdefault(session, {})
+        claim = (session, key)
+        bucket = self._cache.get(session, {})
+        expire = time.monotonic() - self.interval
+        for cached_key, timestamp in list(bucket.items()):
+            if timestamp < expire:
+                del bucket[cached_key]
 
-        expire = now - self.interval
-        for k, ts in list(bucket.items()):
-            if ts < expire:
-                bucket.pop(k, None)
+        if claim in self._active or key in bucket:
+            yield False
+            return
 
-        if key in bucket:
-            return True
+        self._active.add(claim)
+        try:
+            yield True
+        finally:
+            self._active.remove(claim)
 
-        bucket[key] = now
-        return False
-
-    def hit_link(self, session: str, link: str) -> bool:
-        """Check and record a link for deduplication.
-
-        Args:
-            session: Unified message origin that identifies the chat session.
-            link: Matched link text to check for duplicates.
-
-        Returns:
-            True if the link was already recorded within the debounce interval.
-        """
-        return self._hit(session, f"link:{link}")
-
-    def hit_resource(self, session: str, resource_id: str) -> bool:
-        """Check and record a parsed resource for deduplication.
+    def record(self, session: str, *keys: str) -> None:
+        """Start the deduplication window for successfully processed keys.
 
         Args:
             session: Unified message origin that identifies the chat session.
-            resource_id: Identifier of the parsed resource to check for duplicates.
-
-        Returns:
-            True if the resource was already recorded within the debounce interval.
+            keys: Namespaced identifiers to record with the same timestamp.
         """
-        return self._hit(session, f"res:{resource_id}")
+        if self.interval > 0:
+            now = time.monotonic()
+            self._cache.setdefault(session, {}).update(dict.fromkeys(keys, now))

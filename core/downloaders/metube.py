@@ -5,20 +5,20 @@ import time
 from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import quote
-from uuid import uuid4
 from weakref import WeakValueDictionary
 
-import aiofiles
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientError, ClientTimeout
 
 from astrbot.api import logger
 
 from ..config import PluginConfig
-from ..exception import DownloadException, SizeLimitException, ZeroSizeException
-from .common import defer_media, generate_file_name
+from ..exception import DownloadException, SizeLimitException
+from .aiohttp import AiohttpDownloader
+from .base import BaseDownloader
+from .common import defer_media
 
 
-class MetubeDownloader:
+class MetubeDownloader(BaseDownloader):
     """Submit video jobs to MeTube and fetch their completed files.
 
     Args:
@@ -42,24 +42,17 @@ class MetubeDownloader:
         self.base_url = base_url.rstrip("/")
         self.wait_timeout = wait_timeout
         self.delete_after_fetch = delete_after_fetch
-        self._client: ClientSession | None = None
+        self._http = AiohttpDownloader(
+            config, headers={}, timeout=ClientTimeout(total=None)
+        )
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
-    @property
-    def client(self) -> ClientSession:
-        """Return the HTTP session, creating it on first access."""
-        if self._client is None or self._client.closed:
-            self._client = ClientSession(timeout=ClientTimeout(total=None))
-        return self._client
-
     async def close(self) -> None:
-        """Close the MeTube session if it was opened."""
-        if self._client is not None:
-            await self._client.close()
-            self._client = None
+        """Close the session used for MeTube jobs and media retrieval."""
+        await self._http.close()
 
     @defer_media()
-    async def download_video(
+    async def download(
         self,
         url: str,
         *,
@@ -125,8 +118,11 @@ class MetubeDownloader:
                     if not filename:
                         raise DownloadException("Metube 未返回下载文件名")
                     file_url = f"{self.base_url}/download/{quote(str(filename))}"
-                    path = await self._fetch_file(
-                        file_url, file_name or generate_file_name(file_url, ".mp4")
+                    path = await self._http.download(
+                        file_url,
+                        file_name=file_name,
+                        default_suffix=".mp4",
+                        retries=0,
                     )
             except SizeLimitException:
                 if finished and (download_id := finished.get("url")):
@@ -135,6 +131,7 @@ class MetubeDownloader:
             except (
                 ClientError,
                 DownloadException,
+                OSError,
                 TimeoutError,
                 asyncio.CancelledError,
             ) as exc:
@@ -146,6 +143,8 @@ class MetubeDownloader:
                     ) from exc
                 if isinstance(exc, ClientError):
                     raise DownloadException(f"Metube 服务异常: {exc}") from exc
+                if isinstance(exc, OSError):
+                    raise DownloadException(f"写入缓存文件失败: {exc}") from exc
                 raise
             finally:
                 if not add_task.done():
@@ -159,7 +158,7 @@ class MetubeDownloader:
     async def _request_json(
         self, method: str, path: str, **kwargs: Any
     ) -> dict[str, Any]:
-        async with self.client.request(
+        async with self._http.client.request(
             method, f"{self.base_url}{path}", **kwargs
         ) as response:
             if response.status >= 400:
@@ -283,40 +282,3 @@ class MetubeDownloader:
                 )
         except (ClientError, TimeoutError) as exc:
             logger.warning(f"[metube] Failed to delete {download_id}: {exc}")
-
-    async def _fetch_file(self, file_url: str, file_name: str) -> Path:
-        path = self.cfg.temp_dir / file_name
-        if path.is_file():
-            return path
-        partial_path = path.with_name(f".{uuid4().hex}.part")
-        size = 0
-        try:
-            async with self.client.get(file_url) as response:
-                if response.status >= 400:
-                    raise DownloadException(
-                        f"取回失败: HTTP {response.status} {response.reason}"
-                    )
-                if (
-                    response.content_length
-                    and response.content_length > self.cfg.max_size
-                ):
-                    raise SizeLimitException
-                async with aiofiles.open(partial_path, "wb") as file:
-                    async for chunk in response.content.iter_chunked(1024 * 1024):
-                        size += len(chunk)
-                        if size > self.cfg.max_size:
-                            raise SizeLimitException
-                        await file.write(chunk)
-            if size == 0:
-                raise ZeroSizeException
-            partial_path.replace(path)
-        except ClientError as exc:
-            raise DownloadException(f"从 Metube 取回视频失败: {exc}") from exc
-        except OSError as exc:
-            raise DownloadException(f"写入缓存文件失败: {exc}") from exc
-        finally:
-            try:
-                await asyncio.to_thread(partial_path.unlink, missing_ok=True)
-            except OSError as exc:
-                logger.warning(f"Failed to remove {partial_path}: {exc}")
-        return path

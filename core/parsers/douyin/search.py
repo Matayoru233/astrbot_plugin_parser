@@ -116,7 +116,7 @@ class DouyinSearchClient:
         Returns:
             Normalized Douyin video search results.
         """
-        cookie = self.cookiejar.cookies_str.strip()
+        cookie = self.cookiejar.get_cookie_header_for_url(self.SEARCH_API)
         if not cookie:
             logger.warning("Douyin search requires a configured Douyin cookie")
             return []
@@ -124,7 +124,9 @@ class DouyinSearchClient:
         cookie_map = self._parse_cookie_map(cookie)
         uifid = cookie_map.get("UIFID") or cookie_map.get("uifid") or ""
         ms_token = await self._resolve_ms_token(cookie_map)
-        request_cookie = self._ensure_cookie_value(cookie, cookie_map, "msToken", ms_token)
+        request_cookie = self._ensure_cookie_value(
+            cookie, cookie_map, "msToken", ms_token
+        )
 
         headers = {
             "User-Agent": self.USER_AGENT,
@@ -207,7 +209,9 @@ class DouyinSearchClient:
                             "Douyin search was blocked by a verification check"
                         )
                     rows = data.get("data") or []
-                    impr_id = str((data.get("log_pb") or {}).get("impr_id") or "").strip()
+                    impr_id = str(
+                        (data.get("log_pb") or {}).get("impr_id") or ""
+                    ).strip()
                     if impr_id:
                         self._remember_search_id(keyword, impr_id)
                     return [
@@ -282,13 +286,11 @@ class DouyinSearchClient:
             ) as response:
                 if resp_headers := getattr(response, "headers", None):
                     getall = getattr(resp_headers, "getall", None)
-                    raw_headers = (
-                        getall("Set-Cookie", [])
-                        if callable(getall)
-                        else [resp_headers["Set-Cookie"]]
-                        if isinstance(resp_headers, dict) and "Set-Cookie" in resp_headers
-                        else []
-                    )
+                    raw_headers = getall("Set-Cookie", []) if callable(getall) else []
+                    if isinstance(resp_headers, dict) and "Set-Cookie" in resp_headers:
+                        raw_headers = [resp_headers["Set-Cookie"]]
+                    if not isinstance(raw_headers, list):
+                        raw_headers = []
                     for header in raw_headers:
                         if not isinstance(header, str):
                             continue
@@ -302,7 +304,9 @@ class DouyinSearchClient:
                     if isinstance(raw_value, str) and raw_value.strip():
                         return raw_value.strip()
         except Exception as exc:
-            logger.debug("Douyin msToken fetch failed, falling back to local token: %s", exc)
+            logger.debug(
+                "Douyin msToken fetch failed, falling back to local token: %s", exc
+            )
         return ""
 
     @classmethod
@@ -395,7 +399,6 @@ class DouyinSearchClient:
             duration=duration,
             play_count=play_count,
         )
-
 
     @staticmethod
     def _safe_int(value: Any) -> int:

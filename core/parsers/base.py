@@ -1,7 +1,7 @@
 """Parser base class definition"""
 
 from abc import ABC
-from collections.abc import AsyncGenerator, Callable, Coroutine
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack
 from re import Match, Pattern, compile
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, Unpack, cast
@@ -18,12 +18,13 @@ from ..models import (
     Platform,
     SearchResult,
 )
+from ..models.login import LoginCredential
 from ..utils.redirect import resolve_redirect
 
 T = TypeVar("T", bound="BaseParser")
 HandlerFunc = Callable[[T, Match[str]], Coroutine[Any, Any, ParseResult]]
 KeyPatterns = list[tuple[str, Pattern[str]]]
-LoginFlow = Callable[[], AsyncGenerator[LoginEvent, None]]
+LoginFlow = Callable[[], AsyncGenerator[LoginEvent | LoginCredential, None]]
 
 _KEY_PATTERNS = "_key_patterns"
 
@@ -56,6 +57,9 @@ class BaseParser:
 
     login_flow: LoginFlow | None = None
     """可选的登录事件流"""
+
+    check_login: Callable[[str], Awaitable[bool | None]] | None = None
+    """Optionally verify cookie text. None indicates an inconclusive check."""
 
     if TYPE_CHECKING:
         _key_patterns: ClassVar[KeyPatterns]

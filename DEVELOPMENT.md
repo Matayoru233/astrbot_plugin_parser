@@ -19,9 +19,14 @@ astrbot_plugin_parser/
 │   ├── renderer.py                 # 预览卡片渲染
 │   ├── models/                     # 共享的数据模型
 │   │   ├── __init__.py             # 导出公共模型
-│   │   ├── content.py              # 内容组件和媒体来源
+│   │   ├── content.py              # 解析内容组件
+│   │   ├── login.py                # 平台登录状态、事件和凭据
+│   │   ├── media.py                # 媒体来源和加载结果
 │   │   ├── result.py               # 解析结果、平台、作者和发送分组
 │   │   └── search.py               # 可选平台搜索结果
+│   ├── login/
+│   │   ├── base.py                 # HTTP 扫码登录基类和协议类型
+│   │   └── qr.py                   # 通用二维码轮询和事件转换
 │   ├── parsers/
 │   │   ├── __init__.py             # 导入并导出所有平台解析器
 │   │   ├── base.py                 # BaseParser、链接匹配和公共解析能力
@@ -34,12 +39,15 @@ astrbot_plugin_parser/
 ├── resources/                      # 字体、图片和平台图标
 ├── tests/
 │   ├── conftest.py                 # 插件级测试 fixtures
-│   └── parsers/
-│       ├── conftest.py             # 解析器测试 fixtures
-│       ├── cases.toml              # 解析器样本输入
-│       └── test_<platform>.py      # 平台回归测试
+│   ├── parsers/                     # 平台回归测试、共享 fixtures 和 cases.toml
+│   ├── downloaders/                 # 媒体下载和清理
+│   ├── renderer/                    # 预览卡片和搜索结果图片
+│   ├── utils/                       # 共享工具
+│   ├── smoke/                       # 手动启用的在线冒烟测试
+│   ├── test_main_*.py               # main.py 的消息与命令入口
+│   └── test_<module>.py             # core 顶层模块，例如 test_web_controller.py
 ├── _conf_schema.json               # AstrBot 配置项定义
-├── default_template.json           # 首次初始化使用的平台配置
+├── default_template.json           # 首次初始化的平台配置和启用名单
 ├── metadata.yaml                   # 插件元数据和入口声明
 ├── requirements.txt                # 插件额外依赖
 ├── README.md                       # 面向使用者的说明
@@ -49,7 +57,7 @@ astrbot_plugin_parser/
 
 新增平台时，解析实现从 `core/parsers/` 开始。导入新解析器后，`ParserService` 会发现其 `BaseParser` 子类，并按配置实例化已启用的平台。平台的配置定义分别位于 `_conf_schema.json` 和 `default_template.json`，配置读取类型位于 `core/config.py`。解析结果与消息发送格式优先复用 `core/models/` 中的模型，媒体下载优先复用 `core/downloaders/`。
 
-如果新增或修改 WebUI 能力，入口分别在 `core/web_controller.py`、`views/parser/` 和 `main.py`。回归测试放在 `tests/parsers/`，链接输入样本统一维护在 `tests/parsers/cases.toml`。
+如果新增或修改 WebUI 能力，入口分别在 `core/web_controller.py`、`views/parser/` 和 `main.py`。WebUI 接口回归测试放在 `tests/test_web_controller.py`，平台解析回归测试放在 `tests/parsers/`，链接输入样本统一维护在 `tests/parsers/cases.toml`。
 
 ## 可选搜索能力
 
@@ -65,12 +73,12 @@ astrbot_plugin_parser/
 
 在 `core/parsers/` 新建模块并继承 `BaseParser`。声明 `platform`，再用 `@handle(keyword, pattern)` 注册链接类型。构造函数接收 `config`，并按需初始化平台客户端或下载器。
 
-逻辑较少的平台可以使用单个 `.py` 文件。请求、响应模型和内容处理较复杂时，可以建立同名包，并以 `__init__.py` 作为解析器入口。
+单文件平台可直接使用 `core/parsers/<平台>.py`。平台需要多个模块时，将它们放进 `core/parsers/<平台>/`。解析器实现在 `parser.py`，登录逻辑在 `login.py`，`__init__.py` 只负责导出解析器和公开类型。
 
 参考实现：
 
 - 单文件解析器：[基类](core/parsers/base.py) · [NGA](core/parsers/nga.py)
-- 多模块解析器：[知乎](core/parsers/zhihu/__init__.py) · [B 站](core/parsers/bilibili/__init__.py) · [抖音](core/parsers/douyin/__init__.py)
+- 多模块解析器：[知乎](core/parsers/zhihu/parser.py) · [B 站](core/parsers/bilibili/parser.py) · [抖音](core/parsers/douyin/parser.py)
 
 ### 2. 注册解析器
 
@@ -86,9 +94,14 @@ astrbot_plugin_parser/
 
 参考 [配置声明](core/config.py) 和 [配置 Schema](_conf_schema.json)。
 
-### 4. 加入默认配置
+### 4. 加入初始配置
 
-若新平台应出现在首次安装的解析器列表中，在 `default_template.json` 添加对应条目。该文件只在现有配置中的解析器列表为空时加载。已有配置可在 AstrBot 插件设置的「解析器」列表中手动添加平台，启用后重新加载插件。 [初始配置](default_template.json)
+解析器列表为空时，插件用 `default_template.json` 初始化平台配置。已有配置可在 AstrBot 插件设置的「解析器」列表中手动添加或启用平台，保存后重新加载插件。该文件由标准 JSON 解析器读取，维护说明写在本节。 [初始配置](default_template.json)
+
+- 每个条目都显式填写布尔值 `enable`。新增平台一律填 `"enable": false`，用户可按需启用。
+- 默认启用名单限于国内普通用户日常分享链接的主流平台。当前名单为 B 站、抖音、快手、小红书、微博、知乎和微信公众号。
+- 主要面向特定圈子或专业用途的平台，以及常用链接依赖代理、额外登录态或独立服务的平台，默认填 `"enable": false`。
+- 调整启用名单时，在 PR 中说明平台的日常使用场景，以及新用户能否用公开链接直接解析，再同步更新 README 的配置说明。
 
 ### 5. 添加测试并更新说明
 
@@ -167,9 +180,9 @@ class SampleParser(BaseParser):
         if not data.video_url:
             raise ParseException("Sample 视频地址为空")
 
-        source = self.downloader.download_video(data.video_url)
+        source = self.downloader.download(data.video_url, default_suffix=".mp4")
         cover = (
-            self.downloader.download_img(data.cover_url)
+            self.downloader.download(data.cover_url, default_suffix=".jpg")
             if data.cover_url
             else None
         )
@@ -187,11 +200,37 @@ class SampleParser(BaseParser):
 
 - 优先复用 `self.session`。它会使用配置中的请求超时和平台代理。 [BaseParser](core/parsers/base.py)
 
-- 需要独立客户端时，通过 `self._resources.push_async_callback(client.close)` 注册关闭回调。服务退出时由 `close_session()` 清理资源。 [自有客户端示例](core/parsers/xiaoheihe/__init__.py)
+- 需要独立客户端时，通过 `self._resources.push_async_callback(client.close)` 注册关闭回调。服务退出时由 `close_session()` 清理资源。 [自有客户端示例](core/parsers/xiaoheihe/parser.py)
 
-- 配置了手动 Cookie 的平台可复用 `CookieJar`。只向目标域名传递凭证，日志和测试数据使用占位值。 [CookieJar](core/utils/cookie.py)
+- 配置了手动 Cookie 的平台可复用 `CookieJar`。平台负责选择需要认证的请求和处理平台特有的跨域规则。 [CookieJar 接口](#cookiejar-接口)
 
 - 初始化下载器时传入固定的 `headers` 和 `proxy`。下载器会复制默认请求头，单次调用可传入一整组请求头替换默认值。代理省略或为空时直连。 [HTTP 下载器](core/downloaders/aiohttp.py) · [yt-dlp 下载器](core/downloaders/ytdlp.py)
+
+### CookieJar 接口
+
+`CookieJar(config, parser_cfg, domain)` 从平台配置读取 Cookie 请求头或 Netscape 文件内容。手填请求头里的 Cookie 作用于 `domain` 及其子域，路径为 `/`，仅用于 HTTPS。Netscape 记录按各自的域名、路径、HTTPS 标记和过期时间匹配。
+
+| 接口 | 用法 |
+| --- | --- |
+| `get_cookie_header_for_url(url)` | 按实际请求 URL 生成 Cookie 请求头的值。没有匹配项时返回空字符串。 |
+| `get_cookie_header(path="/", secure=True, domain=None)` | 已知请求路径、HTTPS 和主机名时使用。省略主机名时使用默认域名。结果按 Cookie 路径长度降序排列并保留同名项。 |
+| `get(path="/", secure=True, domain=None)` | 以字典返回匹配项。存在同名 Cookie 时，优先保留路径最长的项。 |
+| `cookie_file` | 按需生成或复用 Netscape 文件，可传给 yt-dlp 的 `cookiefile` 或 gallery-dl 的 `--cookies`。配置为空或没有未过期的 Cookie 时返回 `None`。 |
+| `update_from_response(set_cookie_headers)` | 把可信平台响应的多个 `Set-Cookie` 值合并到当前内存。缺少 `Domain` 时使用默认域名及其子域，缺少 `Path` 时使用 `/`。修改平台配置会重置这些记录。 |
+| `cookies` | 查看当前 Cookie 记录。列表及其中的 `Cookie` 对象按只读使用。可用 `Cookie.is_expired()` 检查过期时间，或用 `Cookie.match(domain, path, secure)` 检查请求匹配情况。 |
+| `cookies_str` | 获取所有域名和路径下未过期的 Cookie 文本。构造 HTTP 请求时使用按 URL 匹配的接口。 |
+
+在解析器方法里，发送请求前按目标地址取 Cookie。日志和测试只使用占位值。
+
+```python
+jar = CookieJar(self.cfg, self.mycfg, domain="media.example")
+url = "https://media.example/watch/123"
+headers = self.headers.copy()
+if cookie := jar.get_cookie_header_for_url(url):
+    headers["Cookie"] = cookie
+async with self.session.get(url, headers=headers) as response:
+    return await response.text()
+```
 
 ### 构造解析结果
 
@@ -205,27 +244,66 @@ class SampleParser(BaseParser):
 
 ### 媒体来源与下载
 
-- 已有文件使用 `MediaSource.from_path(path)`。自定义下载或转码可用 `MediaSource(download_media)` 包装异步函数。已知媒体直链时可使用 `MediaSource.from_url(media_url, load)`。 [媒体来源](core/models/content.py)
+- 已有文件使用 `MediaSource.from_path(path)`。自定义下载或转码可用 `MediaSource(download_media)` 包装异步函数。已知媒体直链时可使用 `MediaSource.from_url(media_url, load)`。 [媒体来源](core/models/media.py)
 
 - `MediaSource.url` 记录已知直链，未知时为空字符串。作品页地址填入 `ParseResult.url`。只读的 `MediaSource.path` 不会触发下载，`await content.get_path()` 可取得本地文件。批量加载通过 `content.origin` 标识共享来源。
 
 - 图片、音频、视频和普通文件的下载方法均返回按需加载的 `MediaSource`。普通直链使用 `AiohttpDownloader`。需要提取网页媒体信息、下载 HLS 或用 yt-dlp 转封装时，使用 `YtDlpDownloader`。 [HTTP 下载器](core/downloaders/aiohttp.py) · [yt-dlp 下载器](core/downloaders/ytdlp.py)
 
+- 下载器直接继承 `BaseDownloader`，实现 `download()`，并按需实现 `close()`。直链优先使用显式 `file_name`，自动命名时依次采用可识别的 URL 后缀、文件头、响应 `Content-Type` 和 `default_suffix`。直链缓存、重试和备用地址切换由 `download_http()` 统一处理。 [下载器接口](core/downloaders/base.py) · [直链下载](core/downloaders/common.py) · [文件工具](core/utils/media_files.py)
+
 - 媒体直链需要浏览器指纹时，可使用 `CurlCffiDownloader`，并通过 `impersonate` 选择浏览器，默认值为 `"chrome"`。通过 MeTube 服务下载时，使用 `MetubeDownloader` 提交任务并取回文件。独立下载器都要注册 `close` 回调。 [curl_cffi 下载器](core/downloaders/curl_cffi.py) · [MeTube 下载器](core/downloaders/metube.py)
 
-- 媒体组件的 `size` 记录解析阶段已知的文件大小，未知时为 `0`。下载完成后，可从 `MediaUpdate.size_bytes` 读取本地文件的实际大小。 [内容模型](core/models/content.py) · [加载结果](core/models/result.py)
+- 媒体组件的 `size` 记录解析阶段已知的文件大小，未知时为 `0`。下载完成后，可从 `MediaUpdate.size_bytes` 读取本地文件的实际大小。 [内容模型](core/models/content.py) · [加载结果](core/models/media.py)
 
 - WebUI、命令层和卡片渲染共用 `ParserService.load_media(result)`。该接口控制并发、校验成品文件大小，并产出携带媒体来源、本地路径和文件大小或异常的 `MediaUpdate`。可用 `sources` 只加载选中的附件。提前结束消费时用 `contextlib.aclosing()` 关闭生成器并释放下载任务。 [媒体加载接口](core/service.py)
 
 ### 内容顺序与发送
 
-- 常规结果只填 `contents`。需要指定内容次序时，提供有序的 `send_groups`，发送器会按顺序合并内容。 [知乎内容顺序示例](core/parsers/zhihu/__init__.py)
+- 常规结果只填 `contents`。需要指定内容次序时，提供有序的 `send_groups`，发送器会按顺序合并内容。 [知乎内容顺序示例](core/parsers/zhihu/parser.py)
 
 - 发送组可通过 `render_card` 和 `forward` 显式覆盖信息卡渲染和合并转发。字段为 `None` 时使用发送配置中的信息卡开关和 aiocqhttp 合并转发阈值。会话开关、命令文案、渲染和实际发送由调用层处理。 [发送实现](core/sender.py)
 
 ## 可选登录
 
-需要交互登录时，在解析器初始化时将 `self.login_flow` 绑定到登录对象的异步生成器方法。生成器产出 `LoginEvent`，二维码就绪时使用 `LoginStatus.QR_READY` 并附上 PNG 字节，随后报告扫码和终态。登录实现负责保存凭证，并在生成器提前关闭时清理状态。调用方通过 `ParserService.find_login_platforms(query)` 找到启用的平台，再通过 `ParserService.login(platform.name)` 消费事件。 [B 站登录实现](core/parsers/bilibili/login.py) · [登录服务](core/service.py)
+平台的登录实现放在 `core/parsers/<平台>/login.py`。接入 HTTP 扫码登录时，继承 `QRLoginProvider`，实现 `create_qr_challenge()`、`poll_qr_status()` 和 `get_current_user()`。在 `parser.py` 中用平台登录类构造 `QRLogin`，将 `run()` 绑定到 `self.login_flow`，需要查询登录状态时将 `check()` 绑定到 `self.check_login`。 [登录基类](core/login/base.py) · [通用扫码流程](core/login/qr.py) · [抖音登录实现](core/parsers/douyin/login.py)
+
+B 站和小黑盒等使用自定义登录流程的平台可直接绑定回调。登录生成器用 `LoginEvent` 报告二维码和扫码状态，确认登录后产出 `LoginCredential`，由 `ParserService` 写回插件配置。可选的 `self.check_login` 接收当前 Cookie，返回 `True` 表示验证成功，`False` 表示凭据无效，`None` 表示暂时无法确认。 [B 站登录实现](core/parsers/bilibili/login.py) · [登录服务](core/service.py)
+
+解析时用 `PluginConfig.get_cookies(platform)` 读取配置。平台刷新凭据时，通过 `PluginConfig.set_cookies(platform, cookies, expected=previous)` 保存，确保刷新期间扫码换号后仍使用新账号。下载器所需的 Netscape 文件可由 `CookieJar.cookie_file` 从当前配置生成。 [配置接口](core/config.py) · [CookieJar](core/utils/cookie.py)
+
+## 插件 API
+
+在 AstrBot 4.30.4 或更新版本中启用「万能解析」后，插件会自动注册 `media-parser` 服务。
+
+以下示例在调用插件的异步方法内执行。
+
+```python
+from astrbot.api.star import ServiceUnavailableError
+
+try:
+    parser = await self.context.service.require(
+        plugin_id="饰乐/astrbot_plugin_parser",
+        service_id="media-parser",
+        timeout=0,
+    )
+    batch = await parser.search("AstrBot", limit=3)
+    if batch["results"]:
+        post = await parser.parse(batch["results"][0]["url"], download_media=True)
+        yield event.plain_result(post["title"] or post["text"])
+except ServiceUnavailableError:
+    yield event.plain_result("万能解析服务当前不可用")
+```
+
+| 方法 | 用途 |
+| --- | --- |
+| `list_platforms()` | 列出已启用的平台及 `supports_search`。 |
+| `search(query, *, platform=None, page=1, limit=10)` | 指定平台搜索，或按配置顺序返回第一批有结果的候选。结果附带命中的平台和尝试顺序。 |
+| `parse(url, *, platform=None, download_media=False)` | 返回帖子元数据、有序正文和媒体、转发内容。传入 `download_media=True` 可同时加载媒体、封面和头像。 |
+
+媒体条目的 `media` 和可选的 `cover` 都含 `url`、`path`、`size_bytes` 和 `error`。下载成功时返回本机临时路径，调用方应及时使用。下载失败的条目标记为 `limit` 或 `unavailable`，其余条目仍可使用。调用方可用自己的消息事件发送结果。
+
+插件重载后请重新获取服务句柄。参数无效、平台不可用或链接不受支持时会抛出 `ValueError`，平台报告解析失败时会抛出 `RuntimeError`。接口和返回类型见 [服务契约](contract/media-parser/__init__.pyi)。
 
 ## 测试
 
@@ -252,7 +330,7 @@ async def test_sample_video(make_parser, http, response, downloader):
     assert result.title == "Sample video"
     (video,) = result.video_contents
     assert video.duration == 12
-    downloader.download_video.assert_called_once_with(video_url)
+    downloader.download.assert_called_once_with(video_url, default_suffix=".mp4")
 ```
 
 ```bash
@@ -260,13 +338,19 @@ python -m pytest -q data/plugins/astrbot_plugin_parser/tests/parsers/test_sample
 python -m pytest -q data/plugins/astrbot_plugin_parser/tests
 ```
 
-解析样本统一维护在 `tests/parsers/cases.toml`，使用 `[平台.场景]` 命名。`url` 填用户会提交的原始输入，可以是链接、分享文案或作品号，`desc` 用一句话说明测试目的。新增记录会自动纳入离线匹配测试，设置 `reject = true` 可验证指定平台会拒绝该输入。B 站分集用例可用 `expected_part` 指定应选中的分集。换链时保留 `desc` 描述的场景特征。 [链接样本](tests/parsers/cases.toml) · [离线匹配测试](tests/parsers/test_cases.py)
-
-可公开访问的链接可加 `live = true`，让同一条记录参与在线冒烟。指定 `media = "video"` 等媒体类型可验证解析结果包含对应内容。默认测试使用离线样本和模拟响应。在线冒烟需要可访问上游平台的网络，可按平台或场景筛选。 [在线冒烟测试](tests/parsers/test_live.py)
-
-WebUI 输入框右侧的测试链接下拉菜单从 `cases.toml` 读取当前平台的正例，直接显示每条样本的 `desc`。给边界用例设置 `webui = false` 可将其从菜单隐藏，仍可运行自动测试。选中样本后，会用这个平台的当前配置在线解析。 [链接样本](tests/parsers/cases.toml)
+从 AstrBot 根目录运行以下命令查看插件的语句覆盖率和未覆盖行。覆盖率命令使用 AstrBot 开发依赖中的 `pytest-cov`。
 
 ```bash
-python -m pytest -q data/plugins/astrbot_plugin_parser/tests/parsers/test_live.py --live-parser -k bilibili
-python -m pytest -q "data/plugins/astrbot_plugin_parser/tests/parsers/test_live.py::test_live_parser[bilibili.shared_part]" --live-parser
+python -m pytest -q data/plugins/astrbot_plugin_parser/tests --cov=data.plugins.astrbot_plugin_parser --cov-report=term-missing
+```
+
+解析样本统一维护在 `tests/parsers/cases.toml`，使用 `[平台.场景]` 命名。`url` 填用户会提交的原始输入，可以是链接、分享文案或作品号，`desc` 用一句话说明测试目的。新增记录会自动纳入离线匹配测试，设置 `reject = true` 可验证指定平台会拒绝该输入。B 站分集用例可用 `expected_part` 指定应选中的分集。换链时保留 `desc` 描述的场景特征。 [链接样本](tests/parsers/cases.toml) · [离线匹配测试](tests/parsers/test_cases.py)
+
+可公开访问的链接可加 `live = true`，让同一条记录参与在线冒烟。指定 `media = "video"` 等媒体类型可验证解析结果包含对应内容。默认测试使用离线样本、模拟响应和本地 HTTP 服务。在线冒烟需要可访问上游平台的网络，可按平台或场景筛选。 [在线冒烟测试](tests/smoke/test_live.py)
+
+WebUI 输入框旁的「测试链接」菜单列出 `cases.toml` 中当前平台的全部样例。带 `reject = true` 的样例标记为「预期拒绝」。点击样例会用当前平台的配置在线解析。 [链接样本](tests/parsers/cases.toml)
+
+```bash
+python -m pytest -q data/plugins/astrbot_plugin_parser/tests/smoke/test_live.py --live-parser -k bilibili
+python -m pytest -q "data/plugins/astrbot_plugin_parser/tests/smoke/test_live.py::test_live_parser[bilibili.shared_part]" --live-parser
 ```

@@ -1,13 +1,13 @@
 """Test Pixiv illustrations, novels, and the manga page limit."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from data.plugins.astrbot_plugin_parser.core.models import FileContent, ImageContent
 from data.plugins.astrbot_plugin_parser.core.parsers import PixivParser
-from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
 
 @pytest.mark.asyncio
@@ -81,7 +81,7 @@ async def test_illustration_returns_original_image(
     (image,) = result.send_groups[0].contents
     assert isinstance(image, ImageContent)
     assert image.dimensions == (640, 480)
-    assert [request.args[0] for request in downloader.download_img.call_args_list] == [
+    assert [request.args[0] for request in download_calls(downloader, ".jpg")] == [
         cover,
         original,
     ]
@@ -121,7 +121,7 @@ async def test_manga_honors_page_limit(max_page, make_parser, monkeypatch, downl
 
     result = await parser.parse(*parser.search_url("pixivid 123"))
 
-    downloader.download_img.assert_called_once_with(cover)
+    assert download_calls(downloader, ".jpg") == [call(cover, default_suffix=".jpg")]
     assert result.title == "Sample manga"
     (attachment,) = result.send_groups[0].contents
     if max_page == 1:
@@ -153,4 +153,4 @@ async def test_restricted_illustration_skips_media(
     assert not result.contents
     assert result.extra_info and "R18" in result.extra_info
     get_pages.assert_not_awaited()
-    downloader.download_img.assert_not_called()
+    assert not download_calls(downloader, ".jpg")

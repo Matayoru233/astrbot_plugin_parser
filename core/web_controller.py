@@ -31,6 +31,7 @@ from .exception import (
     LoginRequiredError,
     ParseException,
     UnsupportedLinkError,
+    VerificationRequiredError,
 )
 from .models import (
     AudioContent,
@@ -44,6 +45,7 @@ from .models import (
     TextContent,
     VideoContent,
 )
+from .parsers import BaseParser
 from .service import ParserService
 
 _MEDIA_TYPES = {
@@ -128,15 +130,15 @@ class WebController:
         self.config = config
         self.service = service
         self.jobs: dict[str, ParseJob] = {}
-        self.logins: set[str] = set()
         routes = (
-            ("/platforms", self.platforms, ["GET"], "List enabled parsers"),
+            ("/platforms", self.platforms, ["GET"], "List parsers"),
             ("/samples", self.samples, ["GET"], "List parser test samples"),
             ("/search", self.search, ["POST"], "Search parser videos"),
             ("/parse", self.parse, ["POST"], "Start link parsing"),
             ("/result", self.result, ["GET"], "Read a parse result"),
             ("/media/download", self.download, ["GET"], "Download parsed media"),
             ("/login", self.login, ["GET"], "Stream platform login status"),
+            ("/login/check", self.check_login, ["POST"], "Check platform credentials"),
         )
         for route, handler, methods, description in routes:
             context.register_web_api(
@@ -153,6 +155,22 @@ class WebController:
         self.jobs.clear()
 
     async def platforms(self):
+        """List active parsers or the full catalog when requested by the login view.
+
+        Returns:
+            Platform metadata and login capabilities for the requested scope.
+        """
+        platforms = self.service.enabled_platforms()
+        enabled_names = {platform.name for platform in platforms}
+        include_disabled = request.query.get("include_disabled") == "1"
+        if include_disabled:
+            catalog = {
+                parser.platform.name: parser.platform
+                for parser in BaseParser.get_all_subclass()
+            }
+            order = dict.fromkeys((*self.config.parser.platforms(), *catalog))
+            platforms = [catalog[name] for name in order if name in catalog]
+
         login_names = {
             platform.name for platform in self.service.find_login_platforms()
         }
@@ -164,9 +182,18 @@ class WebController:
                 {
                     **asdict(platform),
                     "can_login": platform.name in login_names,
+                    "credential_status": self.service.credential_status(platform.name)
+                    if platform.name in enabled_names
+                    else None,
+                    "can_check_login": self.service.can_check_login(platform.name),
                     "supports_search": platform.name in search_names,
+                    **(
+                        {"enabled": platform.name in enabled_names}
+                        if include_disabled
+                        else {}
+                    ),
                 }
-                for platform in self.service.enabled_platforms()
+                for platform in platforms
             ]
         )
 
@@ -231,7 +258,7 @@ class WebController:
         return json_response({"id": key})
 
     async def samples(self):
-        """Return examples selected for display for enabled parsers."""
+        """Return all test cases for each enabled platform."""
         try:
             cases = tomllib.loads(
                 await asyncio.to_thread(
@@ -244,11 +271,14 @@ class WebController:
 
         groups = []
         for platform in self.service.enabled_platforms():
-            entries = cases.get(platform.name, {})
             samples = [
-                {"name": name, "desc": case["desc"], "text": case["url"]}
-                for name, case in entries.items()
-                if not case.get("reject", False) and case.get("webui", True)
+                {
+                    "name": name,
+                    "desc": case["desc"],
+                    "text": case["url"],
+                    "reject": case.get("reject", False),
+                }
+                for name, case in cases.get(platform.name, {}).items()
             ]
             if samples:
                 groups.append({**asdict(platform), "samples": samples})
@@ -379,6 +409,8 @@ class WebController:
             job.error = "timeout"
         except LoginRequiredError:
             job.error = "loginRequired"
+        except VerificationRequiredError:
+            job.error = "verificationRequired"
         except ContentUnavailableError:
             job.error = "contentUnavailable"
         except ParseException:
@@ -430,16 +462,20 @@ class WebController:
             item.status = "failed"
             item.error = "mediaUnavailable"
 
+    async def check_login(self):
+        """Verify the current platform credentials and return their status."""
+        payload = await request.json(default={})
+        platform = payload.get("platform") if isinstance(payload, dict) else None
+        if not isinstance(platform, str) or not self.service.can_check_login(platform):
+            return error_response("loginUnavailable", status_code=404)
+        return json_response({"status": await self.service.check_login(platform)})
+
     async def login(self):
         platform = request.query.get("platform", "")
         if platform not in {item.name for item in self.service.find_login_platforms()}:
             return error_response("loginUnavailable", status_code=404)
 
         async def events() -> AsyncGenerator[str, None]:
-            if platform in self.logins:
-                yield 'data: {"status":"busy"}\n\n'
-                return
-            self.logins.add(platform)
             try:
                 async with aclosing(self.service.login(platform)) as updates:
                     async for update in updates:
@@ -451,7 +487,5 @@ class WebController:
                         yield f"data: {json.dumps(data)}\n\n"
             except Exception:
                 yield 'data: {"status":"failed"}\n\n'
-            finally:
-                self.logins.discard(platform)
 
         return stream_response(events())

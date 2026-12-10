@@ -11,7 +11,7 @@ from data.plugins.astrbot_plugin_parser.core.parsers.qzone import QZoneParser
 from data.plugins.astrbot_plugin_parser.core.parsers.qzone.share_page import (
     extract_post,
 )
-from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
 SHARE_URL = CASES["qzone"]["public_share"].url
 
@@ -114,7 +114,7 @@ async def test_public_post_extracts_text_and_photo(
     assert result.timestamp == 1700000000
     assert len(result.img_contents) == 1
     assert result.send_groups[0].contents == result.img_contents
-    assert downloader.download_img.call_args.args == (
+    assert download_calls(downloader, ".jpg")[-1].args == (
         (original if has_onebot else photo),
     )
     if has_onebot:

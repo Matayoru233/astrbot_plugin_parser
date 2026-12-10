@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from data.plugins.astrbot_plugin_parser.core.parsers.nga import NGAParser
-from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
 
 @pytest.mark.asyncio
@@ -33,6 +33,6 @@ async def test_thread_extracts_author_and_expands_relative_images(
     assert result.author and result.author.name == "Alice"
     assert result.text == "Thread body"
     assert len(result.img_contents) == 1
-    assert downloader.download_img.call_args.args == (
+    assert download_calls(downloader, ".jpg")[-1].args == (
         "https://img.nga.cn/attachments/2026/photo.jpg",
     )

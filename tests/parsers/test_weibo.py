@@ -10,6 +10,7 @@ from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
     CASES,
     Case,
     case_params,
+    download_calls,
 )
 
 
@@ -62,7 +63,7 @@ async def test_status_retains_original_post_and_full_size_image(
     assert result.repost and result.repost.text == "Original post"
     assert result.repost.url == "https://weibo.com/8/xyz456"
     assert len(result.repost.img_contents) == 1
-    assert downloader.download_img.call_args.args == (photo,)
+    assert download_calls(downloader, ".jpg")[-1].args == (photo,)
 
 
 @pytest.mark.asyncio
@@ -110,10 +111,10 @@ async def test_fid_video_selects_stream_and_cover(
     assert http.post.call_args.args == (
         f"https://h5.video.weibo.com/api/component?page=/show/{fid}",
     )
-    assert downloader.download_video.call_args.args == (
+    assert download_calls(downloader, ".mp4")[-1].args == (
         high_quality if use_quality_list else fallback,
     )
-    assert downloader.download_img.call_args.args == (cover,)
+    assert download_calls(downloader, ".jpg")[-1].args == (cover,)
 
 
 @pytest.mark.asyncio
@@ -162,7 +163,7 @@ async def test_article_preserves_order_of_text_and_images(
         "Second paragraph",
     ]
     assert http.get.call_args.kwargs["params"] == {"id": article_id}
-    assert [call.args[0] for call in downloader.download_img.call_args_list] == [
+    assert [call.args[0] for call in download_calls(downloader, ".jpg")] == [
         first,
         second,
     ]

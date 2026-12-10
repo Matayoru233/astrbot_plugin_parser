@@ -1,134 +1,184 @@
-"""Expose a stable API for plugins that integrate with the media parser."""
+"""Adapt the internal parser to AstrBot's cross-plugin service contract."""
 
-from typing import Any
+from contextlib import aclosing
 
-from astrbot.api.event import AstrMessageEvent
-
-from .models import ParseResult
-from .sender import MessageSender
+from ..service_protocol import (
+    AuthorInfo,
+    ContentItem,
+    MediaAsset,
+    MediaKind,
+    MediaParser,
+    ParseResponse,
+    PlatformCapability,
+    SearchResponse,
+)
+from .exception import DownloadLimitException, ParseException
+from .models import (
+    AudioContent,
+    DynamicContent,
+    FileContent,
+    GraphicsContent,
+    ImageContent,
+    MediaSource,
+    ParseResult,
+    TextContent,
+    VideoContent,
+)
 from .service import ParserService
 
+_MEDIA_KINDS: dict[type[MediaSource], MediaKind] = {
+    AudioContent: "audio",
+    DynamicContent: "dynamic",
+    FileContent: "file",
+    GraphicsContent: "graphics",
+    ImageContent: "image",
+    VideoContent: "video",
+}
 
-class ParserApi:
-    """Expose versioned media search and parsing operations."""
 
-    version = 1
+class MediaParserImpl(MediaParser):
+    """Expose parser capabilities through serializable service responses."""
 
-    def __init__(self, service: ParserService, sender: MessageSender):
-        self.service = service
-        self.sender = sender
+    def __init__(self, service: ParserService) -> None:
+        self._service = service
 
-    def searchable_platforms(self) -> list[dict[str, str]]:
-        """Return enabled platforms that support media search.
-
-        Returns:
-            Platform identifiers and display names.
-        """
+    async def list_platforms(self) -> list[PlatformCapability]:
+        searchable = {
+            platform.name for platform in self._service.searchable_platforms()
+        }
         return [
-            {"name": platform.name, "display_name": platform.display_name}
-            for platform in self.service.searchable_platforms()
+            {
+                "name": platform.name,
+                "display_name": platform.display_name,
+                "supports_search": platform.name in searchable,
+            }
+            for platform in self._service.enabled_platforms()
         ]
 
     async def search(
         self,
         query: str,
         *,
-        platform: str = "",
+        platform: str | None = None,
         page: int = 1,
         limit: int = 10,
-    ) -> list[dict[str, Any]]:
-        """Search media and return serializable candidate payloads.
-
-        Args:
-            query: Search phrase.
-            platform: Exclusive platform identifier, or empty to use configured
-                platform-order fallback.
-            page: One-based result page.
-            limit: Maximum results requested from the selected platform.
-
-        Returns:
-            Search results containing platform identifiers and media metadata.
-
-        Raises:
-            ValueError: If the requested platform is unavailable.
-        """
-        batch = await self.search_detailed(
-            query, platform=platform, page=page, limit=limit
-        )
-        return batch["results"]
-
-    async def search_detailed(
-        self,
-        query: str,
-        *,
-        platform: str = "",
-        page: int = 1,
-        limit: int = 10,
-    ) -> dict[str, Any]:
-        """Search media and return candidates with platform fallback metadata.
-
-        Args:
-            query: Search phrase.
-            platform: Exclusive platform identifier, or empty to use configured
-                platform-order fallback.
-            page: One-based result page.
-            limit: Maximum results requested from the selected platform.
-
-        Returns:
-            Matching platform, attempted platforms, and serializable candidates.
-        """
-        batch = await self.service.search_batch(
-            query,
-            platform_name=platform,
-            page=page,
-            count=limit,
+    ) -> SearchResponse:
+        query = query.strip()
+        if not query or page < 1 or limit < 1:
+            raise ValueError("A search requires a query and positive page and limit.")
+        batch = await self._service.search_batch(
+            query, platform_name=platform or "", page=page, count=limit
         )
         return {
-            "platform": batch.platform,
+            "platform": batch.platform or None,
             "attempted_platforms": batch.attempted_platforms,
             "results": [result.to_dict() for result in batch.results],
         }
 
-    async def parse(self, url: str, *, platform: str = "") -> ParseResult:
-        """Parse a media URL into the parser's normalized result model.
-
-        Args:
-            url: Media URL or parser-supported identifier.
-            platform: Optional exclusive parser identifier.
-
-        Returns:
-            Parsed metadata and media sources.
-        """
-        return await self.service.parse_url(url, platform_name=platform or None)
-
-    async def send_result(self, event: AstrMessageEvent, result: ParseResult) -> bool:
-        """Send a parsed result to the event's conversation.
-
-        Args:
-            event: Message event receiving the parsed media.
-            result: Result returned by :meth:`parse`.
-
-        Returns:
-            Whether the sender delivered the result.
-        """
-        return await self.sender.send_parse_result(event, result)
-
-    async def parse_and_send(
+    async def parse(
         self,
-        event: AstrMessageEvent,
         url: str,
         *,
-        platform: str = "",
-    ) -> bool:
-        """Parse a media URL and send the result to the event's conversation.
+        platform: str | None = None,
+        download_media: bool = False,
+    ) -> ParseResponse:
+        url = url.strip()
+        if not url:
+            raise ValueError("A URL or supported identifier is required.")
+        try:
+            result = await self._service.parse_url(url, platform_name=platform)
+        except ParseException as exc:
+            raise RuntimeError(str(exc)) from exc
+
+        assets: dict[MediaSource, MediaAsset] = {}
+        response = self._serialize(result, assets)
+        if download_media and assets:
+            async with aclosing(
+                self._service.load_media(result, sources=assets)
+            ) as updates:
+                async for update in updates:
+                    asset = assets[update.source]
+                    asset["url"] = update.source.url or None
+                    if update.path is not None:
+                        asset["path"] = str(update.path)
+                        asset["size_bytes"] = update.size_bytes
+                    else:
+                        asset["error"] = (
+                            "limit"
+                            if isinstance(update.error, DownloadLimitException)
+                            else "unavailable"
+                        )
+        return response
+
+    def _serialize(
+        self, result: ParseResult, assets: dict[MediaSource, MediaAsset]
+    ) -> ParseResponse:
+        """Serialize post contents in order and collect the exposed media sources.
 
         Args:
-            event: Message event receiving the parsed media.
-            url: Media URL or parser-supported identifier.
-            platform: Optional exclusive parser identifier.
+            result: The parsed post to serialize.
+            assets: Payloads keyed by original source so one download can update
+                every reference to the same media.
 
         Returns:
-            Whether the sender delivered the result.
+            The post payload, including any repost.
         """
-        result = await self.parse(url, platform=platform)
-        return await self.send_result(event, result)
+
+        def media_asset(source: MediaSource) -> MediaAsset:
+            origin = source.origin
+            if origin not in assets:
+                assets[origin] = {
+                    "url": origin.url or None,
+                    "path": None,
+                    "size_bytes": None,
+                    "error": None,
+                }
+            return assets[origin]
+
+        author: AuthorInfo | None = None
+        if result.author is not None:
+            avatar = result.author.avatar
+            author = {
+                "name": result.author.name,
+                "description": result.author.description,
+                "avatar": media_asset(avatar) if avatar is not None else None,
+            }
+
+        contents: list[ContentItem] = []
+        for content in result.contents:
+            if isinstance(content, TextContent):
+                contents.append({"kind": "text", "text": content.text})
+                continue
+            if not isinstance(content, MediaSource):
+                continue
+
+            item: ContentItem = {
+                "kind": _MEDIA_KINDS.get(type(content), "file"),
+                "media": media_asset(content),
+            }
+            if isinstance(content, FileContent):
+                item["name"] = content.name
+            if isinstance(content, GraphicsContent):
+                item["text"] = content.text
+            if isinstance(content, (AudioContent, VideoContent)):
+                if content.cover is not None:
+                    item["cover"] = media_asset(content.cover)
+            if isinstance(content, DynamicContent) and content.preview is not None:
+                item["cover"] = media_asset(content.preview)
+            contents.append(item)
+
+        return {
+            "platform": {
+                "name": result.platform.name,
+                "display_name": result.platform.display_name,
+            },
+            "url": result.url,
+            "title": result.title,
+            "text": result.text,
+            "timestamp": result.timestamp,
+            "author": author,
+            "contents": contents,
+            "repost": self._serialize(result.repost, assets)
+            if result.repost is not None
+            else None,
+        }

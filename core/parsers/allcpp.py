@@ -93,13 +93,21 @@ class AllcppParser(BaseParser):
         if public_image_urls:
             image_headers = self._image_headers(page_url)
             image_contents.extend(
-                ImageContent(self.downloader.download_img(url, headers=image_headers))
+                ImageContent(
+                    self.downloader.download(
+                        url, default_suffix=".jpg", headers=image_headers
+                    )
+                )
                 for url in public_image_urls
             )
         if protected_image_urls:
             image_headers = self._image_headers(page_url, use_auth=True)
             image_contents.extend(
-                ImageContent(self.downloader.download_img(url, headers=image_headers))
+                ImageContent(
+                    self.downloader.download(
+                        url, default_suffix=".jpg", headers=image_headers
+                    )
+                )
                 for url in protected_image_urls
             )
 
@@ -130,7 +138,9 @@ class AllcppParser(BaseParser):
         author = (
             Author(
                 info["author_name"],
-                avatar=self.downloader.download_img(avatar_url, headers=image_headers)
+                avatar=self.downloader.download(
+                    avatar_url, default_suffix=".jpg", headers=image_headers
+                )
                 if (avatar_url := info["author_avatar"])
                 else None,
             )
@@ -140,7 +150,11 @@ class AllcppParser(BaseParser):
 
         image_urls = self._collect_images(None, info["pics"])
         image_contents = [
-            ImageContent(self.downloader.download_img(url, headers=image_headers))
+            ImageContent(
+                self.downloader.download(
+                    url, default_suffix=".jpg", headers=image_headers
+                )
+            )
             for url in image_urls
         ]
 

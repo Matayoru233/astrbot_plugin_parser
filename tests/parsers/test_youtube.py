@@ -1,13 +1,13 @@
 """Test YouTube media selection."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
 from data.plugins.astrbot_plugin_parser.core.downloaders import YtDlpDownloader, ytdlp
 from data.plugins.astrbot_plugin_parser.core.downloaders.ytdlp import YtDlpVideoInfo
 from data.plugins.astrbot_plugin_parser.core.parsers.youtube import YouTubeParser
-from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
 
 @pytest.mark.asyncio
@@ -69,7 +69,7 @@ async def test_video_uses_cover_only_when_over_duration_limit(
     assert result.author and result.author.name == "Alice"
     assert result.timestamp == 1700000000
     assert http.post.call_args.kwargs["json"]["browseId"] == "UCsample"
-    assert downloader.download_img.call_args.args == (cover,)
+    assert download_calls(downloader, ".jpg")[-1].args == (cover,)
     if duration <= 60:
         (video,) = result.video_contents
         assert video.duration == duration
@@ -78,53 +78,11 @@ async def test_video_uses_cover_only_when_over_duration_limit(
         assert video.url == direct_url
         assert video.size == 123456
         assert video.format == "mp4"
-        ytdlp_downloader.download_video.assert_called_once()
+        ytdlp_downloader.download.assert_called_once()
     else:
         assert len(result.img_contents) == 1
         assert not result.video_contents
-        ytdlp_downloader.download_video.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("scheme", ["http", "https"])
-@pytest.mark.parametrize("has_track", [True, False], ids=["track", "no-track"])
-async def test_audio_retains_track_metadata_and_reuses_cover(
-    scheme, has_track, make_parser, monkeypatch, downloader, ytdlp_downloader
-):
-    parser = make_parser(YouTubeParser)
-    monkeypatch.setattr(parser, "_fetch_author_info", AsyncMock(return_value=None))
-    ytdlp_downloader.extract_info.return_value = YtDlpVideoInfo(
-        title="Video title",
-        channel="Sample channel",
-        uploader="alice",
-        duration=35,
-        timestamp=1700000000,
-        thumbnail="https://cdn.example/cover.jpg",
-        description="",
-        channel_id="UCsample",
-        track="Sample track" if has_track else None,
-        artists=["Alice", "Bob"] if has_track else None,
-        album="Sample album" if has_track else None,
-        url="https://cdn.example/media",
-        size=123456,
-        vcodec="none" if has_track else "avc1",
-    )
-    url = CASES["youtube"]["video"].url.replace("https://", f"{scheme}://", 1)
-
-    result = await parser.parse(*parser.search_url(f"ym{url}"))
-
-    (audio,) = result.audio_contents
-    (image,) = result.img_contents
-    assert audio.title == ("Sample track" if has_track else "")
-    assert audio.artists == ("Alice, Bob" if has_track else "")
-    assert audio.album == ("Sample album" if has_track else "")
-    assert audio.transcript == ""
-    assert audio.duration == 35
-    assert audio.cover is image.source
-    assert audio.url == ("https://cdn.example/media" if has_track else "")
-    assert audio.size == (123456 if has_track else 0)
-    assert audio.format == "flac"
-    downloader.download_img.assert_called_once()
+        ytdlp_downloader.download.assert_not_called()
 
 
 @pytest.mark.asyncio

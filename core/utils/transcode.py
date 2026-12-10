@@ -3,8 +3,64 @@
 import asyncio
 from contextlib import suppress
 from pathlib import Path
+from uuid import uuid4
 
 from astrbot.api import logger
+
+
+async def merge_av(*, v_path: Path, a_path: Path, output_path: Path) -> None:
+    """Merge local video and audio streams with FFmpeg.
+
+    Args:
+        v_path: Local file containing the video stream.
+        a_path: Local file containing the audio stream.
+        output_path: Destination for the merged file.
+
+    Raises:
+        RuntimeError: FFmpeg is unavailable or fails to merge the streams.
+    """
+    partial_path = output_path.with_name(f".{uuid4().hex}.part{output_path.suffix}")
+    logger.info(f"Merging {v_path.name} and {a_path.name} to {output_path.name}")
+
+    try:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(v_path),
+                "-i",
+                str(a_path),
+                "-c",
+                "copy",
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                str(partial_path),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("ffmpeg 未安装或无法找到可执行文件") from exc
+        try:
+            _, stderr = await process.communicate()
+        except asyncio.CancelledError:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.communicate()
+            raise
+        if process.returncode != 0:
+            raise RuntimeError(
+                f"ffmpeg 执行失败: {stderr.decode(errors='replace').strip()}"
+            )
+        partial_path.replace(output_path)
+    finally:
+        partial_path.unlink(missing_ok=True)
+
+    size_mb = output_path.stat().st_size / 1024 / 1024
+    logger.info(f"Merged {output_path.name}, size: {size_mb:.2f} MB")
 
 
 async def write_mp4_with_aac_lc(

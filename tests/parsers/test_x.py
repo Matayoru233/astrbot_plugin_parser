@@ -8,6 +8,7 @@ from data.plugins.astrbot_plugin_parser.core.parsers.x import XParser
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
     Case,
     case_params,
+    download_calls,
 )
 
 
@@ -38,6 +39,6 @@ async def test_status_extracts_video_and_cover(
     assert (result.platform.name, result.platform.display_name) == ("x", "X")
     assert result.title == "Example status"
     assert len(result.video_contents) == 1
-    assert downloader.download_img.call_args.args == (cover,)
-    assert downloader.download_video.call_args.args == (video,)
+    assert download_calls(downloader, ".jpg")[-1].args == (cover,)
+    assert download_calls(downloader, ".mp4")[-1].args == (video,)
     assert http.post.call_args.kwargs["data"]["q"] == url

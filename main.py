@@ -21,13 +21,16 @@ from astrbot.core.utils.session_waiter import SessionController, session_waiter
 
 from .core.config import PluginConfig
 from .core.models import LoginStatus
-from .core.public_api import ParserApi
-from .core.search_renderer import SearchCandidateRenderer
+from .core.renderer import SearchCandidateRenderer
 from .core.sender import MessageSender
 from .core.service import ParserService
 from .core.utils.arbiter import ArbiterContext, EmojiLikeArbiter
 from .core.utils.selection import SearchSelectionFilter
-from .core.utils.share import extract_json_url, extract_qq_card_url
+from .core.utils.share import (
+    extract_json_url,
+    extract_qq_card_url,
+    extract_qqchannel_card,
+)
 from .core.web_controller import WebController
 
 
@@ -37,7 +40,6 @@ class ParserPlugin(Star):
         self.cfg = PluginConfig(config, context=context)
         self.service = ParserService(self.cfg)
         self.sender = MessageSender(self.cfg, self.service)
-        self.parser_api = ParserApi(self.service, self.sender)
         self.search_renderer = SearchCandidateRenderer(self.cfg)
         self.arbiter = EmojiLikeArbiter()
         self.web_controller = WebController(context, self.cfg, self.service)
@@ -45,6 +47,12 @@ class ParserPlugin(Star):
     async def initialize(self) -> None:
         """Start the parser service when AstrBot loads the plugin."""
         await self.service.initialize()
+        registry = getattr(self.context, "service", None)
+        if registry is not None:
+            from .core.public_api import MediaParserImpl
+            from .service_protocol import MediaParser
+
+            registry.provide((MediaParser, MediaParserImpl(self.service)))
 
     async def terminate(self) -> None:
         """Stop the parser service when AstrBot unloads the plugin."""
@@ -311,6 +319,11 @@ class ParserPlugin(Star):
             LoginStatus.EXPIRED: "二维码过期，请重新生成",
             LoginStatus.TIMEOUT: "二维码登录超时，请重新生成",
             LoginStatus.FAILED: "登录失败，请重新发起登录",
+            LoginStatus.CREDENTIALS_REJECTED: "已确认扫码，但平台未接受这次登录的凭证",
+            LoginStatus.VERIFICATION_REQUIRED: "平台要求额外验证，请在官方应用或网页完成验证后重新登录",
+            LoginStatus.BROWSER_COOKIE_REQUIRED: "平台要求官网浏览器签发的标识。请在插件设置中补充 Cookie 后重试，小红书需要 a1，知乎需要 x-du-bid",
+            LoginStatus.SAVE_FAILED: "平台已确认登录，但保存凭据失败",
+            LoginStatus.BUSY: "此平台已有登录流程",
         }
         async with aclosing(self.service.login(matches[0].name)) as updates:
             async for update in updates:
@@ -359,22 +372,37 @@ class ParserPlugin(Star):
         raw_data = None
         if is_qq_official:
             raw_data = getattr(event.message_obj.raw_message, "raw_data", None)
+        channel_card = None
         for seg in chain:
-            if isinstance(seg, Json) and (url := extract_json_url(seg.data)):
-                text = url
-                break
+            if isinstance(seg, Json):
+                channel_card = extract_qqchannel_card(seg.data)
+                if (
+                    url := channel_card.url
+                    if channel_card
+                    else extract_json_url(seg.data)
+                ):
+                    text = url
+                    break
         else:
             if is_qq_official:
-                text = extract_qq_card_url(text, raw_data) or text
+                channel_card = extract_qqchannel_card(raw_data)
+                text = (
+                    channel_card.url
+                    if channel_card
+                    else extract_qq_card_url(text, raw_data) or text
+                )
 
         reply_seg = next((seg for seg in chain if isinstance(seg, Reply)), None)
         if rules.enable_reply_parse and reply_seg:
             reply_texts = []
+            reply_card = None
             for seg in reply_seg.chain or []:
                 if isinstance(seg, Plain):
                     reply_texts.append(seg.text)
                 elif isinstance(seg, Json):
-                    reply_texts.append(extract_json_url(seg.data))
+                    card = extract_qqchannel_card(seg.data)
+                    reply_card = reply_card or card
+                    reply_texts.append(card.url if card else extract_json_url(seg.data))
             reply_text = "".join(value for value in reply_texts if value)
             if is_qq_official:
                 quoted_data = None
@@ -385,20 +413,28 @@ class ParserPlugin(Star):
                     elements = raw_data.get("msg_elements")
                     if isinstance(elements, list) and elements:
                         quoted_data = elements[0]
-                reply_text = extract_qq_card_url(reply_text, quoted_data) or reply_text
+                reply_card = reply_card or extract_qqchannel_card(quoted_data)
+                reply_text = (
+                    reply_card.url
+                    if reply_card
+                    else extract_qq_card_url(reply_text, quoted_data) or reply_text
+                )
             if reply_text:
                 text = reply_text
+                channel_card = reply_card
 
         before_parse = (
             partial(self._compete, event)
             if isinstance(event, AiocqhttpMessageEvent) and not event.is_private_chat()
             else None
         )
-        result = await self.service.parse_message(
-            text, session_id, before_parse=before_parse
+        await self.service.parse_message(
+            text,
+            session_id,
+            before_parse=before_parse,
+            channel_card=channel_card,
+            send_result=partial(self.sender.send_parse_result, event),
         )
-        if result is not None:
-            await self.sender.send_parse_result(event, result)
 
     @filter.llm_tool(name="search_media")
     async def llm_search_media(

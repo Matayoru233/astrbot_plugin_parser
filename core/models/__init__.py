@@ -7,15 +7,13 @@ from .content import (
     FileContent,
     GraphicsContent,
     ImageContent,
-    MediaSource,
     TextContent,
     VideoContent,
 )
+from .login import LoginEvent, LoginStatus
+from .media import MediaSource, MediaUpdate
 from .result import (
     Author,
-    LoginEvent,
-    LoginStatus,
-    MediaUpdate,
     ParseResult,
     ParseResultKwargs,
     Platform,

@@ -110,7 +110,9 @@ class AcfunParser(BaseParser):
     def search_thumbnail(self, result: SearchResult) -> ImageContent | None:
         if not result.thumbnail:
             return None
-        return ImageContent(self.downloader.download_img(result.thumbnail))
+        return ImageContent(
+            self.downloader.download(result.thumbnail, default_suffix=".jpg")
+        )
 
     @handle(
         "acfun.cn/communityCircle/moment",
@@ -176,12 +178,12 @@ class AcfunParser(BaseParser):
         if isinstance(user, dict) and user.get("name"):
             author = Author(
                 user["name"],
-                avatar=self.downloader.download_img(avatar_url)
+                avatar=self.downloader.download(avatar_url, default_suffix=".jpg")
                 if (avatar_url := user.get("headUrl"))
                 else None,
             )
         contents: list[Content] = [
-            ImageContent(self.downloader.download_img(url))
+            ImageContent(self.downloader.download(url, default_suffix=".jpg"))
             for url in dict.fromkeys(image_urls)
         ]
         return self.result(
@@ -240,7 +242,9 @@ class AcfunParser(BaseParser):
         author = (
             Author(
                 author_name,
-                avatar=self.downloader.download_img(avatar_url) if avatar_url else None,
+                avatar=self.downloader.download(avatar_url, default_suffix=".jpg")
+                if avatar_url
+                else None,
             )
             if author_name
             else None
@@ -251,7 +255,9 @@ class AcfunParser(BaseParser):
                 video_name=f"acfun_{acid}_remuxed.mp4",
                 legacy_cache_name=f"acfun_{acid}.mp4",
             ),
-            cover=self.downloader.download_img(cover_url) if cover_url else None,
+            cover=self.downloader.download(cover_url, default_suffix=".jpg")
+            if cover_url
+            else None,
             title=title,
             dimensions=dimensions,
         )

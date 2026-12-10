@@ -20,6 +20,7 @@ from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
     CASES,
     Case,
     case_params,
+    download_calls,
 )
 
 EXPLORE = CASES["xiaohongshu"]["explore"]
@@ -53,7 +54,7 @@ async def test_note_uses_selected_stream_in_webui_and_chat(
     cover = "https://cdn.example/cover.jpg"
     video_path = tmp_path / f"{expected}.mp4"
     video_path.write_bytes(b"video")
-    downloader.download_video.return_value = MediaSource.from_path(video_path)
+    downloader.download.return_value = MediaSource.from_path(video_path)
     note_id = urlsplit(EXPLORE.url).path.rstrip("/").rsplit("/", 1)[-1]
     streams = {
         codec: [
@@ -97,16 +98,16 @@ async def test_note_uses_selected_stream_in_webui_and_chat(
     assert result.title == "Sample note"
     assert result.text == "Note body"
     assert result.author and result.author.name == "Alice"
-    assert downloader.download_img.call_args.args == (cover,)
+    assert download_calls(downloader, ".jpg")[-1].args == (cover,)
     if kind == "video":
         (video,) = result.video_contents
         assert video.dimensions == (1280, 720)
         assert video.size == 123456
         assert not result.img_contents
         assert await video.get_path() == video_path
-        downloader.download_video.assert_called_once_with(
-            f"https://cdn.example/{expected}.mp4"
-        )
+        assert download_calls(downloader, ".mp4") == [
+            call(f"https://cdn.example/{expected}.mp4", default_suffix=".mp4")
+        ]
 
         parser.cfg._plugin_name = "astrbot_plugin_parser"
         parser.cfg.result_ttl = 60
@@ -123,7 +124,7 @@ async def test_note_uses_selected_stream_in_webui_and_chat(
     else:
         (image,) = result.img_contents
         assert image.dimensions == (800, 600)
-        downloader.download_video.assert_not_called()
+        assert not download_calls(downloader, ".mp4")
 
 
 @pytest.mark.asyncio
@@ -163,10 +164,10 @@ async def test_short_link_redirects_to_discovery_when_explore_has_no_note(
     assert result.author and result.author.name == "Alice"
     assert result.timestamp == 1700000000
     assert len(result.img_contents) == 1
-    assert downloader.download_img.call_args.args == (image,)
+    assert download_calls(downloader, ".jpg")[-1].args == (image,)
     assert http.get.call_args_list == [
         call(short_url, headers=parser.ios_headers, allow_redirects=False, proxy=None),
-        call(EXPLORE.url, headers=parser.headers),
+        call(EXPLORE.url, headers=parser.headers, allow_redirects=True),
         call(DISCOVERY_URL, headers=parser.ios_headers, allow_redirects=True),
     ]
 
@@ -188,5 +189,5 @@ async def test_note_raises_parse_error_when_both_pages_lack_content(
         EXPLORE.url,
         DISCOVERY_URL,
     ]
-    downloader.download_img.assert_not_called()
-    downloader.download_video.assert_not_called()
+    assert not download_calls(downloader, ".jpg")
+    assert not download_calls(downloader, ".mp4")

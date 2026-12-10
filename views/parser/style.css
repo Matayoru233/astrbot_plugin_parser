@@ -227,6 +227,7 @@ button:disabled { opacity: .55; cursor: default; }
   line-height: 1.4;
   display: -webkit-box;
   -webkit-line-clamp: 2;
+  line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   min-height: calc(1.4em * 2);
@@ -318,11 +319,187 @@ dialog {
 dialog::backdrop { background: rgb(0 0 0 / .55); }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .dialog-heading h2 { font-size: 18px; }
-.platform-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 43px; padding: 4px 0; border-bottom: 1px solid var(--border); }
-.platform-row span { overflow-wrap: anywhere; }
-.platform-note { margin: 10px 0; }
-.login-body { display: grid; justify-items: center; gap: 12px; margin: 14px 0 4px; }
-.login-body img { display: block; max-width: 100%; object-fit: contain; background: #fff; }
+.platforms-dialog, .scan-dialog {
+  --login-canvas: color-mix(in srgb, var(--surface), var(--border) 27%);
+  --login-tone: color-mix(in srgb, var(--surface), var(--accent) 12%);
+  --login-success: #247139;
+  --login-unverified: #365db2;
+  --login-warning: #925719;
+  --login-unknown: #745098;
+  padding: 0;
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+:root[data-theme="dark"] :is(.platforms-dialog, .scan-dialog) {
+  --login-success: #94d78a;
+  --login-unverified: #9dbbff;
+  --login-warning: #f1be81;
+  --login-unknown: #d3b0f1;
+}
+.platforms-dialog {
+  width: min(calc(100% - 32px), 1048px);
+  max-width: none;
+  background: var(--login-canvas);
+  overflow: hidden;
+}
+.platforms-dialog[open] { display: flex; flex-direction: column; }
+.platforms-dialog .dialog-heading, .scan-dialog .dialog-heading {
+  padding: 12px 18px 12px 24px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.platforms-dialog .dialog-heading { flex: none; }
+.platforms-dialog h2, .scan-dialog h2 { font-size: 20px; font-weight: 700; line-height: 1.3; }
+.login-platforms {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 14px 18px 18px;
+}
+.login-platforms::-webkit-scrollbar { display: none; }
+.login-platforms:focus-visible { outline-offset: -3px; }
+.platform-login-note { padding: 12px 2px; }
+.login-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 154px), 1fr));
+  gap: 10px;
+}
+.login-card {
+  min-width: 0;
+  block-size: 100px;
+  display: grid;
+  grid-template-rows: 42px 36px;
+  gap: 6px;
+  padding: 7px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius-control) + 3px);
+}
+.login-card:focus-within { border-color: color-mix(in srgb, var(--border), var(--accent) 48%); }
+.login-card-identity, .scan-heading { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.login-card-name {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.login-brand {
+  flex: none;
+  display: grid;
+  inline-size: 46px;
+  aspect-ratio: 1;
+}
+.login-card .login-brand { inline-size: 42px; }
+.login-brand-initials {
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--accent);
+  background: var(--login-tone);
+  font-size: 14px;
+  font-weight: 700;
+}
+.login-brand img {
+  display: block;
+  place-self: center;
+  width: calc(100% - 10px);
+  height: auto;
+  max-height: calc(100% - 10px);
+  object-fit: contain;
+  border-radius: 4px;
+}
+.login-card .login-brand img { width: 100%; max-height: 100%; }
+:root[data-theme="dark"] .login-brand:is([data-platform="x"], [data-platform="github"]) img { filter: invert(1); }
+:root[data-theme="dark"] .login-brand[data-platform="qqchannel"] img { content: url("./logos/qqchannel-dark.png"); }
+.login-card-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+.login-credential {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.login-credential::before {
+  content: "";
+  flex: 0 0 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.login-credential-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.login-credential[data-state="enabled"] { color: var(--accent); }
+.login-credential[data-state="valid"] { color: var(--login-success); }
+.login-credential[data-state="unverified"] { color: var(--login-unverified); }
+.login-credential[data-state="missing"] { color: var(--login-warning); }
+.login-credential[data-state="invalid"] { color: var(--error); }
+.login-credential[data-state="unavailable"] { color: var(--login-unknown); }
+.login-card-actions { display: flex; grid-column: 2; align-items: center; gap: 4px; }
+.login-card-actions .icon-button {
+  position: relative;
+  width: 36px;
+  min-height: 36px;
+  color: var(--muted);
+  background: transparent;
+}
+.login-card-actions .icon-button:not(:disabled):is(:hover, :focus-visible) {
+  color: var(--accent);
+  background: var(--hover-tint);
+}
+.login-card-actions .icon-button:focus-visible:not(:hover)::after {
+  position: absolute;
+  z-index: 1;
+  inset-inline-end: 0;
+  bottom: calc(100% + 5px);
+  width: max-content;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  content: attr(aria-label);
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+.login-primary { background: var(--login-tone); color: var(--accent); }
+.login-primary:hover { background: var(--active-tint); border-color: var(--accent); }
+.scan-dialog { width: min(calc(100% - 32px), 422px); }
+.scan-dialog .dialog-heading { padding-inline-start: 18px; }
+.scan-heading h2 { overflow-wrap: anywhere; }
+.login-body { display: grid; justify-items: center; gap: 14px; padding: 20px 18px 24px; text-align: center; }
+.login-stage {
+  display: grid;
+  place-items: center;
+  width: min(100%, 252px);
+  aspect-ratio: 1;
+  padding: 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: #fff;
+}
+#qr { display: block; width: 100%; height: auto; object-fit: contain; }
+.login-stage:has(.login-placeholder:not([hidden])) { background: var(--login-canvas); }
+.login-placeholder { color: var(--muted); }
+.login-placeholder svg { display: block; width: 48px; height: 48px; }
+.login-status { color: var(--muted); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.login-status[data-state="scanned"] { color: var(--accent); }
+.login-status[data-state="success"] { color: var(--login-success); font-weight: 700; }
+.login-status:is([data-state="failed"], [data-state="save_failed"], [data-state="credentials_rejected"]) { color: var(--error); }
 .image-dialog { width: fit-content; min-width: 96px; min-height: 64px; max-width: calc(100% - 24px); padding: 10px; }
 .image-dialog img { display: block; max-width: min(100%, 1100px); max-height: min(85vh, calc(100vh - 100px)); object-fit: contain; margin-inline: auto; }
 .image-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-bottom: 6px; }
@@ -332,6 +509,13 @@ dialog::backdrop { background: rgb(0 0 0 / .55); }
   .sample-dropdown { width: min(520px, calc(100vw - 28px)); }
   .result-heading h2 { font-size: 20px; }
   .video-controls { flex-direction: column-reverse; align-items: flex-end; gap: 2px; }
+  .platforms-dialog { width: calc(100% - 24px); }
+  .platforms-dialog .dialog-heading { padding-inline: 16px 10px; }
+  .login-platforms { padding: 12px 12px 14px; }
+  .login-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 140px), 1fr)); gap: 8px; }
+  .login-card { padding-inline: 8px; }
+  .login-card-identity { gap: 6px; }
+  .login-card-name { font-size: 14px; }
 }
 
 @media (max-width: 380px) {

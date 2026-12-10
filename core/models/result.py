@@ -1,9 +1,8 @@
-"""Define parser results and related data models."""
+"""Define parse results and their supporting models."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import StrEnum
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -14,20 +13,10 @@ from .content import (
     FileContent,
     GraphicsContent,
     ImageContent,
-    MediaSource,
     TextContent,
     VideoContent,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class MediaUpdate:
-    """Report the outcome of loading a source from a parse result."""
-
-    source: MediaSource
-    path: Path | None = None
-    error: Exception | None = None
-    size_bytes: int | None = None
+from .media import MediaSource
 
 
 @dataclass(slots=True)
@@ -38,25 +27,6 @@ class Platform:
     """ 平台名称 """
     display_name: str
     """ 平台显示名称 """
-
-
-class LoginStatus(StrEnum):
-    """Status reported by a platform login flow."""
-
-    QR_READY = "qr_ready"
-    SCANNED = "scanned"
-    SUCCESS = "success"
-    EXPIRED = "expired"
-    TIMEOUT = "timeout"
-    FAILED = "failed"
-
-
-@dataclass(frozen=True, slots=True)
-class LoginEvent:
-    """Login status and the PNG image for a QR-ready event."""
-
-    status: LoginStatus
-    qr_code: bytes | None = None
 
 
 @dataclass(repr=False, slots=True)

@@ -5,9 +5,9 @@ from typing import ClassVar
 from ..config import PluginConfig
 from ..constants import COMMON_HEADER
 from ..downloaders import AiohttpDownloader, YtDlpDownloader
-from ..downloaders.common import generate_file_name
 from ..models import Author, ImageContent, Platform, VideoContent
 from ..utils.cookie import CookieJar
+from ..utils.media_files import generate_file_name
 from ..utils.redirect import resolve_redirect
 from .base import BaseParser, handle
 
@@ -61,7 +61,9 @@ class TikTokParser(BaseParser):
                 timestamp = data.get("create_time", 0)
                 if images := data.get("images"):
                     contents: list = [
-                        ImageContent(self.downloader.download_img(url=img_url))
+                        ImageContent(
+                            self.downloader.download(url=img_url, default_suffix=".jpg")
+                        )
                         for img_url in images
                     ]
                     return self.result(
@@ -107,11 +109,13 @@ class TikTokParser(BaseParser):
             )
 
             # 下载封面和视频
-            cover = self.downloader.download_img(url=video_info.thumbnail)
+            cover = self.downloader.download(
+                url=video_info.thumbnail, default_suffix=".jpg"
+            )
             cache_key = f"{url}#{self.video_format}"
-            video = self.ytdlp.download_video(
+            video = self.ytdlp.download(
                 url,
-                video_name=f"tiktok-{generate_file_name(cache_key, '.mp4')}",
+                file_name=f"tiktok-{generate_file_name(cache_key, '.mp4')}",
                 cookiefile=self.cookiejar.cookie_file,
                 format=self.video_format,
             )

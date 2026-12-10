@@ -1,13 +1,22 @@
-"""Test Xiaoheihe post layout."""
+"""Test Xiaoheihe post layout and QR login."""
 
 import json
+from http.cookies import SimpleCookie
+from unittest.mock import AsyncMock, MagicMock, Mock
 from urllib.parse import urlsplit
 
 import pytest
 
-from data.plugins.astrbot_plugin_parser.core.models import ImageContent, TextContent
+from data.plugins.astrbot_plugin_parser.core.exception import VerificationRequiredError
+from data.plugins.astrbot_plugin_parser.core.models import (
+    ImageContent,
+    LoginStatus,
+    TextContent,
+)
 from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe import XiaoheiheParser
-from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe import login as qr_login
+from data.plugins.astrbot_plugin_parser.core.service import ParserService
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
 
 @pytest.mark.asyncio
@@ -57,7 +66,7 @@ async def test_post_preserves_inline_image_order(
     assert isinstance(image, ImageContent)
     assert isinstance(after, TextContent) and after.text == "After"
     assert result.send_groups[0].contents == result.contents
-    assert downloader.download_img.call_args.args == (photo,)
+    assert download_calls(downloader, ".jpg")[-1].args == (photo,)
     post_id = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
     assert http.get.call_args.args == ("https://api.xiaoheihe.cn/bbs/app/link/tree",)
     request = http.get.call_args.kwargs
@@ -65,3 +74,110 @@ async def test_post_preserves_inline_image_order(
     assert request["params"]["device_id"] == "test-device"
     assert request["cookies"] == {"x_xhh_tokenid": "Btest-device"}
     http.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["success", "expired", "missing-cookie", "rejected"])
+async def test_qr_login_updates_parser_cookies(
+    make_parser, http, response, monkeypatch, mode
+):
+    manual_cookie = "pkey=manual; heybox_id=200; x_xhh_tokenid=Bmanual-device"
+    parser = make_parser(XiaoheiheParser, cookies=manual_cookie)
+    assert parser._cookie_headers == {"cookie": manual_cookie}
+    assert await parser._build_request_context(manual_cookie) == {
+        "heybox_id": "200",
+        "device_id": "manual-device",
+        "x_xhh_tokenid": "Bmanual-device",
+    }
+    assert parser.login_flow is not None
+    service = ParserService(parser.cfg)
+    service._login_flows["xiaoheihe"] = (parser.platform, parser.login_flow)
+
+    session = MagicMock()
+    session.__aenter__.return_value = session
+    session.cookie_jar.filter_cookies.return_value = SimpleCookie(
+        "pkey=scan-cookie; x_xhh_tokenid=Bscan-device; user_pkey=scan-cookie"
+    )
+    result: dict[str, object] = {"error": "expired" if mode == "expired" else "ok"}
+    if mode in {"success", "rejected"}:
+        result["user"] = {"heyboxid": 12345}
+        result["cookies"] = {"user_heybox_id": "12345"}
+    session.get.side_effect = [
+        response({"result": {"qr_url": "https://api.xiaoheihe.cn/?qr=test&app=web"}}),
+        response({"result": {"error": "wait"}}),
+        response({"result": {"error": "ready"}}),
+        response({"result": {"error": "ready"}}),
+        response({"result": result}),
+    ]
+    verification = MagicMock()
+    verification.__aenter__.return_value = verification
+    verification.get.return_value = response(
+        {"bbs_basic_permission": 1} if mode == "success" else {"status": "failed"}
+    )
+    monkeypatch.setattr(
+        qr_login, "ClientSession", Mock(side_effect=[session, verification])
+    )
+    monkeypatch.setattr(qr_login.asyncio, "sleep", AsyncMock())
+
+    updates = [update async for update in service.login("xiaoheihe")]
+
+    terminal_status = {
+        "success": LoginStatus.SUCCESS,
+        "expired": LoginStatus.EXPIRED,
+        "missing-cookie": LoginStatus.CREDENTIALS_REJECTED,
+        "rejected": LoginStatus.CREDENTIALS_REJECTED,
+    }
+    assert [update.status for update in updates] == [
+        LoginStatus.QR_READY,
+        LoginStatus.SCANNED,
+        terminal_status[mode],
+    ]
+    qr_code = updates[0].qr_code
+    assert qr_code is not None
+    assert qr_code.startswith(b"\x89PNG\r\n\x1a\n")
+    calls = session.get.call_args_list
+    assert calls[0].args[0].endswith(qr_login.QR_PATH)
+    for call in calls[1:]:
+        assert call.args[0].endswith(qr_login.POLL_PATH)
+        assert call.kwargs["params"]["qr"] == "test"
+        assert (
+            call.kwargs["params"]["device_id"] == calls[0].kwargs["params"]["device_id"]
+        )
+    if mode in {"success", "rejected"}:
+        check = verification.get.call_args
+        assert check.args[0].endswith(qr_login.PERMISSIONS_PATH)
+        assert check.kwargs["params"]["heybox_id"] == "12345"
+        assert check.kwargs["cookies"]["user_pkey"].value == "scan-cookie"
+        assert check.kwargs["cookies"]["user_heybox_id"].value == "12345"
+    else:
+        verification.get.assert_not_called()
+    if mode != "success":
+        parser.cfg.save_config.assert_not_called()
+        assert parser._cookie_headers == {"cookie": manual_cookie}
+        return
+
+    parser.cfg.save_config.assert_called_once()
+    reloaded = make_parser(XiaoheiheParser, cookies=parser.cfg.get_cookies("xiaoheihe"))
+    http.get.side_effect = [
+        response({"status": "ok", "result": {"link": {"title": "Post"}}}),
+        response({"status": "ok", "result": {"link": {"title": "Post"}}}),
+        response({"status": "show_captcha"}),
+    ]
+    url = CASES["xiaoheihe"]["post"].url
+    await parser.parse(*parser.search_url(url))
+    request = http.get.call_args.kwargs
+    assert request["params"]["heybox_id"] == "12345"
+    assert request["params"]["device_id"] == "scan-device"
+    assert request["headers"]["cookie"] == parser.cfg.get_cookies("xiaoheihe")
+
+    await reloaded.parse(*reloaded.search_url(url))
+    request = http.get.call_args.kwargs
+    assert request["params"]["heybox_id"] == "12345"
+    assert request["params"]["device_id"] == "scan-device"
+    cookies = SimpleCookie(request["headers"]["cookie"])
+    assert cookies["pkey"].value == "scan-cookie"
+    assert cookies["heybox_id"].value == "12345"
+    assert cookies["user_pkey"].value == "scan-cookie"
+    assert cookies["user_heybox_id"].value == "12345"
+    with pytest.raises(VerificationRequiredError, match="验证码"):
+        await reloaded.parse(*reloaded.search_url(url))

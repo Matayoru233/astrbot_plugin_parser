@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from data.plugins.astrbot_plugin_parser.core.parsers.allcpp import AllcppParser
-from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
 
 @pytest.mark.asyncio
@@ -29,7 +29,7 @@ async def test_exhibit_keeps_public_cover_when_gallery_requires_login(
     assert result.title == "Sample exhibit"
     assert result.url == url
     assert len(result.img_contents) == 1
-    downloader.download_img.assert_called_once()
-    assert downloader.download_img.call_args.args == (cover,)
+    assert len(download_calls(downloader, ".jpg")) == 1
+    assert download_calls(downloader, ".jpg")[-1].args == (cover,)
     exhibit_id = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1].removesuffix(".do")
     assert http.get.call_args.kwargs["params"]["id"] == exhibit_id
