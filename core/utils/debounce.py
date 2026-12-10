@@ -1,7 +1,7 @@
 """Track duplicates within each chat session."""
 
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from ..config import PluginConfig
@@ -16,7 +16,7 @@ class Debouncer:
         self._active: set[tuple[str, str]] = set()
 
     @contextmanager
-    def claim(self, session: str, key: str) -> Iterator[bool]:
+    def claim(self, session: str, key: str) -> Generator[bool, None, None]:
         """Reserve a link or resource for the duration of the operation.
 
         Args:
