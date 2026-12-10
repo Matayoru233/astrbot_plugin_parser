@@ -295,9 +295,9 @@ class ParserPlugin(Star):
         return replacement
 
     @filter.permission_type(filter.PermissionType.ADMIN)
-    @filter.command("解析登录")
+    @filter.command("扫码登录")
     async def login(self, event: AstrMessageEvent, search_term: GreedyStr):
-        """解析登录 <平台搜索词>"""
+        """扫码登录 <平台搜索词>"""
         matches = self.service.find_login_platforms(search_term.strip() or "bili")
         if len(matches) != 1:
             candidates = matches or self.service.find_login_platforms()
