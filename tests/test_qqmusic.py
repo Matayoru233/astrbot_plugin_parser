@@ -256,7 +256,28 @@ class TestSongNoCard(unittest.TestCase):
         self.assertEqual(len(result.send_groups), 1)
         group = result.send_groups[0]
         self.assertFalse(group.render_card)
+        # 只发音频文件：不补发歌名与「专辑 / 音质」文字
+        self.assertFalse(group.send_text)
         self.assertEqual(len(group.contents), 1)
+
+
+    def test_chosen_flac_falls_back_with_notice(self):
+        """选了无损但服务端只给 320 时，要留一句降级说明。"""
+        import asyncio
+
+        obj = self._stub(self.SONG)
+        result = asyncio.run(obj._parse_song("mid1", quality="flac", dry_run=False))
+        self.assertEqual(
+            result.extra.get("send_notice"),
+            "音质「无损 FLAC」不可用，已按可用的最高档「高品质 320k」发送",
+        )
+
+    def test_full_quality_keeps_notice_empty(self):
+        import asyncio
+
+        obj = self._stub(self.SONG)
+        result = asyncio.run(obj._parse_song("mid1", quality="320", dry_run=False))
+        self.assertEqual(result.extra.get("send_notice"), "")
 
     def test_mv_keeps_default_flow(self):
         import asyncio

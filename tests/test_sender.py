@@ -11,11 +11,12 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from astrbot.core.message.components import Image, Nodes, Plain, Video
+from astrbot.core.message.components import File, Image, Nodes, Plain, Video
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from data.plugins.astrbot_plugin_parser.core import sender as sender_module
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.models import (
+    AudioContent,
     GraphicsContent,
     ImageContent,
     MediaSource,
@@ -762,3 +763,65 @@ async def test_bilibili_favlist_descriptions_are_not_repeated(
         seg for call in event.send.call_args_list[1:] for seg in call.args[0]
     ]
     assert [type(item) for item in media_segments] == [Image, Image]
+
+
+@pytest.mark.asyncio
+async def test_music_song_sends_audio_file_only(make_parser_config, tmp_path):
+    """网易云 / QQ 音乐单曲只发音频文件，歌名与专辑信息不再单独补发。
+
+    2026-12-13 用户实测反馈：群里先出现歌名、再出现「专辑 / 音质」两行，
+    最后才是 mp3 文件，而要求是「只发音频文件」。
+    """
+    config = make_parser_config("ncm")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    audio_path = tmp_path / "song.mp3"
+    audio_path.write_bytes(b"audio")
+    audio = AudioContent(
+        MediaSource.from_path(audio_path), title="ハゼ馳せる果てるまで"
+    )
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    result = ParseResult(
+        Platform("ncm", "网易云"),
+        title="ハゼ馳せる果てるまで",
+        text="专辑：潜潜话\n音质：高品质 320k",
+        contents=[audio],
+        send_groups=[
+            SendGroup(contents=[audio], render_card=False, send_text=False)
+        ],
+    )
+
+    assert await sender.send_parse_result(event, result)
+
+    # 只应有一条消息，且只有文件本身
+    event.send.assert_awaited_once()
+    assert [type(seg) for seg in event.send.call_args.args[0]] == [File]
+
+
+@pytest.mark.asyncio
+async def test_send_notice_is_sent_before_media(make_parser_config, tmp_path):
+    """解析器要求提示时（音质降级），先发一句提示，再发音频文件。"""
+    config = make_parser_config("ncm")
+    config.send.render_card = True
+    config.send.forward_threshold = 10
+    sender = sender_module.MessageSender(config, ParserService(config))
+    audio_path = tmp_path / "song.mp3"
+    audio_path.write_bytes(b"audio")
+    audio = AudioContent(MediaSource.from_path(audio_path), title="歌名")
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    result = ParseResult(
+        Platform("ncm", "网易云"),
+        title="歌名",
+        contents=[audio],
+        send_groups=[
+            SendGroup(contents=[audio], render_card=False, send_text=False)
+        ],
+        extra={"send_notice": "音质「无损 FLAC」不可用，已按可用的最高档「标准 128k」发送"},
+    )
+
+    assert await sender.send_parse_result(event, result)
+
+    assert event.send.await_count == 2
+    assert [type(seg) for seg in event.send.call_args_list[0].args[0]] == [Plain]
+    assert [type(seg) for seg in event.send.call_args_list[1].args[0]] == [File]

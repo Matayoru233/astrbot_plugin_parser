@@ -10,6 +10,7 @@ from ..config import PluginConfig
 from ..constants import COMMON_HEADER
 from ..downloaders import AiohttpDownloader
 from ..models import Platform, SendGroup
+from ..quality_prompt import downgrade_note
 from ..utils.cookie import CookieJar
 from .base import BaseParser, ParseException, handle
 
@@ -206,6 +207,7 @@ class QQMusicParser(BaseParser):
         page_url = f"https://y.qq.com/n/ryqq/songDetail/{songmid}"
 
         audio_url, ext, quality_label = self._pick_audio(data, keys)
+        actual_key = self._label_key(quality_label)
         if not audio_url:
             # 会员曲未登录 / Cookie 失效时 vkey 不签发地址，
             # 直接报错会被当成解析坏了，改为返回歌曲信息并说明原因
@@ -235,8 +237,19 @@ class QQMusicParser(BaseParser):
             title=title,
             text=f"专辑：{album_name}\n音质：{quality_label}",
             author=author,
-            # 歌曲不走卡片：卡片的封面/信息对一首歌没有增量，直接发音频更快
-            send_groups=[SendGroup(contents=[audio], render_card=False)],
+            # 歌曲不走卡片、也不补发标题与专辑文字，群里只留音频文件
+            # （歌名已经在文件名上）
+            send_groups=[
+                SendGroup(contents=[audio], render_card=False, send_text=False)
+            ],
+            # 拿不到所选音质时先说一句（如非会员只能 128k）
+            extra={
+                "send_notice": downgrade_note(
+                    self._requested_key(quality),
+                    actual_key,
+                    {key: label for key, (_, _, label) in self._QUALITY_PREFIX.items()},
+                )
+            },
             url=page_url,
         )
 
@@ -311,6 +324,19 @@ class QQMusicParser(BaseParser):
     def _should_ask(self) -> bool:
         """配置项缺省时按开启处理；旧配置里没有 ask_quality 也走询问。"""
         return getattr(self.mycfg, "ask_quality", True) is not False
+
+    def _requested_key(self, quality: str | None) -> str:
+        """这次「想要的音质」——用户选的那档，或配置里的默认档。"""
+        key = (quality or self.mycfg.quality or "320").lower()
+        return key if key in self._QUALITY_PREFIX else "320"
+
+    @classmethod
+    def _label_key(cls, label: str) -> str | None:
+        """展示名反查音质 key；取不到时返回 None。"""
+        return next(
+            (key for key, (_, _, text) in cls._QUALITY_PREFIX.items() if text == label),
+            None,
+        )
 
     def _quality_prompt_result(
         self,

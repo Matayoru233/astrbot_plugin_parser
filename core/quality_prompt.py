@@ -37,6 +37,41 @@ _ALIASES: dict[str, str] = {
 
 _PUNCT_RE = re.compile(r"[\s，。,.!！?？:：、\"'“”‘’()（）]+")
 
+_QUALITY_RANK: dict[str, int] = {
+    "128": 0,
+    "192": 1,
+    "320": 2,
+    "flac": 3,
+    "hires": 4,
+}
+"""音质高低次序，用来判断是否发生了降级。"""
+
+
+def downgrade_note(
+    requested: str | None, actual: str | None, labels: dict[str, str]
+) -> str:
+    """所选音质拿不到时给一句话说明；同档或更高档返回空串。
+
+    Args:
+        requested: 期望的音质 key（用户选的，或配置默认）。
+        actual: 实际拿到的音质 key。
+        labels: key -> 展示名，各平台自己的档位表。
+
+    Returns:
+        例如 ``音质「无损 FLAC」不可用，已按可用的最高档「标准 128k」发送``；
+        不需要提示时为空串。
+    """
+    if not requested or not actual:
+        return ""
+    want = _QUALITY_RANK.get(requested.lower())
+    got = _QUALITY_RANK.get(actual.lower())
+    if want is None or got is None or got >= want:
+        return ""
+    return (
+        f"音质「{labels.get(requested.lower(), requested)}」不可用，"
+        f"已按可用的最高档「{labels.get(actual.lower(), actual)}」发送"
+    )
+
 
 def clean_reply(text: str) -> str:
     return _PUNCT_RE.sub("", text or "").lower()

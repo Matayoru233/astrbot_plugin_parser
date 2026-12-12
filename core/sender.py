@@ -696,11 +696,26 @@ class MessageSender:
             meta.append(item)
         return meta
 
+    async def _send_notice(self, event: AstrMessageEvent, result: ParseResult) -> None:
+        """发送解析器挂在 ``extra["send_notice"]`` 上的一句提示。
+
+        目前只有音乐降级用：所选音质拿不到时先说一句，再发音频文件。
+        提示单独一条、失败不影响后续媒体发送。
+        """
+        notice = (result.extra or {}).get("send_notice")
+        if not isinstance(notice, str) or not notice.strip():
+            return
+        try:
+            await event.send(event.chain_result([Plain(notice.strip())]))
+        except Exception as exc:
+            logger.warning(f"发送解析提示失败: {exc}")
+
     async def send_parse_result(
         self,
         event: AstrMessageEvent,
         result: ParseResult,
     ) -> bool:
+        await self._send_notice(event, result)
         groups = self._resolve_groups(result)
         sent = False
         for index, group in enumerate(groups):
@@ -709,13 +724,18 @@ class MessageSender:
             allow_card = (
                 index == 0 or group.render_card is True or group.card is not None
             )
+            # 分组显式声明「只发媒体」（如网易云/QQ 音乐单曲）时，不再把
+            # result.title/text 补成单独消息：群里只会看到音频文件本身。
+            include_text = (
+                index == 0 and group.card is None and group.send_text is not False
+            )
             sent = (
                 await self._send_group(
                     event,
                     result,
                     group,
                     allow_card=allow_card,
-                    include_result_text=index == 0 and group.card is None,
+                    include_result_text=include_text,
                 )
                 or sent
             )

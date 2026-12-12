@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from data.plugins.astrbot_plugin_parser.core.quality_prompt import (
     QualityChoice,
     QualityPromptManager,
+    downgrade_note,
     match_quality,
 )
 
@@ -126,3 +127,30 @@ class TestManager(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+LABELS = {"128": "标准 128k", "192": "较高 192k", "320": "高品质 320k",
+          "flac": "无损 FLAC", "hires": "母带 Hi-Res"}
+
+
+class TestDowngradeNote(unittest.TestCase):
+    """所选音质拿不到时的一句话说明。"""
+
+    def test_note_when_actual_is_lower(self):
+        self.assertEqual(
+            downgrade_note("flac", "320", LABELS),
+            "音质「无损 FLAC」不可用，已按可用的最高档「高品质 320k」发送",
+        )
+        self.assertEqual(
+            downgrade_note("hires", "128", LABELS),
+            "音质「母带 Hi-Res」不可用，已按可用的最高档「标准 128k」发送",
+        )
+
+    def test_no_note_when_same_or_better(self):
+        self.assertEqual(downgrade_note("320", "320", LABELS), "")
+        self.assertEqual(downgrade_note("128", "320", LABELS), "")
+
+    def test_no_note_when_unknown_or_missing(self):
+        self.assertEqual(downgrade_note("flac", None, LABELS), "")
+        self.assertEqual(downgrade_note(None, "128", LABELS), "")
+        self.assertEqual(downgrade_note("flac", "???", LABELS), "")

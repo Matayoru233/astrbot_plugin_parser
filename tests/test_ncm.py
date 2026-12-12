@@ -1,5 +1,6 @@
 """网易云音质链路的纯逻辑测试（不联网）。"""
 
+import asyncio
 from types import SimpleNamespace
 
 from data.plugins.astrbot_plugin_parser.core.parsers.ncm import NCMParser
@@ -47,3 +48,20 @@ def test_direct_mp3_requires_real_netease_host():
     assert not pattern.search("http://127.0.0.1:8080?music.126.net/a.mp3")
     assert not pattern.search("https://music.126.net.evil.com/a.mp3")
     assert not pattern.search("https://evil.com/?next=music.126.net/a.mp3")
+
+
+def test_direct_mp3_group_sends_file_only():
+    """直链 mp3 同样只发文件，不补发「网易云音乐 / 直链音频」两行说明。"""
+    parser = object.__new__(NCMParser)
+    parser.downloader = SimpleNamespace(
+        download_audio=lambda url, headers=None: url
+    )
+    searched = _direct_mp3_pattern().search("https://music.126.net/abc.mp3")
+    assert searched is not None
+
+    result = asyncio.run(parser._parse_direct_mp3(searched))
+
+    assert len(result.send_groups) == 1
+    group = result.send_groups[0]
+    assert group.render_card is False
+    assert group.send_text is False

@@ -216,6 +216,7 @@ def _finish(result: ParseResult, preview: str, forwarded: list[Content]) -> None
                 contents=kept,
                 forward=group.forward,
                 render_card=group.render_card,
+                send_text=group.send_text,
                 card=group.card,
             )
         )

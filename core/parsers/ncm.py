@@ -14,6 +14,7 @@ from ..constants import COMMON_HEADER
 from ..downloaders import AiohttpDownloader
 from ..exception import ParseException
 from ..models import SendGroup
+from ..quality_prompt import downgrade_note
 from ..utils.cookie import CookieJar
 from .base import BaseParser, Platform, handle
 
@@ -109,7 +110,7 @@ class NCMParser(BaseParser):
         author_avatar = ar_list[0].get("img1v1Url", "") if ar_list else ""
 
         # 2. 取播放地址：按配置音质逐级降级（无损 → 320 → 128）
-        audio_url, quality_label = "", ""
+        audio_url, quality_label, actual_key = "", "", ""
         for key in self._quality_chain(quality):
             br, label = self._QUALITY_BR[key]
             url = (
@@ -123,7 +124,7 @@ class NCMParser(BaseParser):
             play_items = play_json.get("data") or []
             play_info = play_items[0] if play_items else {}
             if play_info.get("url"):
-                audio_url, quality_label = play_info["url"], label
+                audio_url, quality_label, actual_key = play_info["url"], label, key
                 break
 
         # 3. 组装结果
@@ -165,8 +166,19 @@ class NCMParser(BaseParser):
             title=display_title,
             text=f"专辑：{album_name}\n音质：{quality_label}",
             author=author,
-            # 歌曲直接发音频，不渲染卡片；MV / 笔记仍走卡片
-            send_groups=[SendGroup(contents=[audio], render_card=False)],
+            # 歌曲直接发音频：不渲染卡片，也不补发歌名/专辑文字，
+            # 群里只要那个文件（歌名已经写在文件名上）
+            send_groups=[
+                SendGroup(contents=[audio], render_card=False, send_text=False)
+            ],
+            # 拿不到所选音质时先说明一句，别让人以为选择没生效
+            extra={
+                "send_notice": downgrade_note(
+                    self._requested_key(quality),
+                    actual_key,
+                    {key: label for key, (_, label) in self._QUALITY_BR.items()},
+                )
+            },
             timestamp=None,
             url=f"https://music.163.com/#/song?id={song_id}",
         )
@@ -202,6 +214,11 @@ class NCMParser(BaseParser):
                 }
             },
         )
+
+    def _requested_key(self, quality: str | None) -> str:
+        """这次「想要的音质」——用户选的那档，或配置里的默认档。"""
+        key = (quality or self.mycfg.quality or "320").lower()
+        return key if key in self._QUALITY_BR else "320"
 
     def _quality_chain(self, quality: str | None = None) -> list[str]:
         """按配置生成降级顺序：无损拿不到就退 320，再退 128。"""
@@ -517,6 +534,10 @@ class NCMParser(BaseParser):
             title="网易云音乐",
             text="直链音频",
             contents=[audio],
+            # 同样是「只要音频文件」，不额外补发标题与说明
+            send_groups=[
+                SendGroup(contents=[audio], render_card=False, send_text=False)
+            ],
             url=url,
         )
 
@@ -534,6 +555,9 @@ class NCMParser(BaseParser):
             title="网易云音乐（私人直链）",
             text="直链音频",
             contents=[audio],
+            send_groups=[
+                SendGroup(contents=[audio], render_card=False, send_text=False)
+            ],
             url=private_url,
         )
 

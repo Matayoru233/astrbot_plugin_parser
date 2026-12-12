@@ -96,6 +96,12 @@ class SendGroup:
     """Force or skip merged forwarding, or use the configured threshold when None."""
     render_card: bool | None = None
     """Include or skip the preview card, or use the sender default when None."""
+    send_text: bool | None = None
+    """是否在消息里补发 ``result.title`` / ``result.text``。
+
+    None 表示沿用默认（只对首组补发）。单曲这类「只发媒体」的分组显式传 False，
+    避免卡片关掉后歌名、专辑等元信息被当成正文单独发一条。
+    """
     card: "ParseResult | None" = None
     """该组渲染的卡片内容；为空时渲染外层结果。
 
