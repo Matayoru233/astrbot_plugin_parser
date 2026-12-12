@@ -23,7 +23,7 @@ class HupuParser(BaseParser):
     """Read the main post from the public thread page state."""
 
     platform: ClassVar[Platform] = Platform("hupu", "虎扑")
-    THREAD_ID = r"(?P<id>[1-9]\d{0,19})(?:_\d+)?\.html"
+    THREAD_ID = r"(?P<id>[1-9]\d{0,19})(?:_\d+)?(?:\.html)?"
     MEDIA_DOMAINS = ("hupu.com", "hoopchina.com.cn")
 
     def __init__(self, config: PluginConfig):
@@ -34,7 +34,7 @@ class HupuParser(BaseParser):
 
     @handle(
         "hupu.com/",
-        rf"(?<![\w.@/-])https?://(?:bbs\.hupu\.com/|m\.hupu\.com/bbs/){THREAD_ID}"
+        rf"(?<![\w.@/-])https?://(?:bbs\.hupu\.com/|m\.hupu\.com/bbs(?:-share)?/){THREAD_ID}"
         r"(?=$|[\s?#<>\])，。！？])",
     )
     async def _parse_thread(self, searched: Match[str]) -> ParseResult:

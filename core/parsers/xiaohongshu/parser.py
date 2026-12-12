@@ -11,8 +11,10 @@ from ...constants import COMMON_HEADER, IOS_HEADER
 from ...downloaders import AiohttpDownloader
 from ...exception import ContentUnavailableError
 from ...login.qr import QRLogin
-from ...models import Author, ImageContent, VideoContent
+from ...models import Author, Content, ImageContent, VideoContent
 from ...utils.cookie import CookieJar
+from ...utils.live_photo import live_photo
+from ...utils.url import is_trusted_https_url
 from ..base import BaseParser, ParseException, Platform, handle
 from .login import XiaohongshuLoginProvider
 
@@ -23,6 +25,7 @@ class XiaohongshuParser(BaseParser):
     platform: ClassVar[Platform] = Platform(name="xiaohongshu", display_name="小红书")
     BASE_URL: ClassVar[str] = "https://www.xiaohongshu.com"
     VIDEO_CODECS: ClassVar[dict[str, str]] = {"AVC": "h264", "HEV": "h265"}
+    MEDIA_DOMAINS = ("xiaohongshu.com", "xhscdn.com")
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
@@ -73,7 +76,9 @@ class XiaohongshuParser(BaseParser):
     # https://www.xiaohongshu.com/discovery/item/68e8e3fa00000000030342ec?app_platform=android&ignoreEngage=true&app_version=9.6.0&share_from_user_hidden=true&xsec_source=app_share&type=normal&xsec_token=CBW9rwIV2qhcCD-JsQAOSHd2tTW9jXAtzqlgVXp6c52Sw%3D&author_share=1&xhsshare=QQ&shareRedId=ODs3RUk5ND42NzUyOTgwNjY3OTo8S0tK&apptime=1761372823&share_id=3b61945239ac403db86bea84a4f15124&share_channel=qq
     @handle(
         "xiaohongshu.com",
-        r"(explore|discovery/item)/(?P<query>(?P<note_id>[0-9a-zA-Z]+)\?[A-Za-z0-9._%&+=/#@-]+)",
+        r"(?<![\w.@/-])(?:https?://)?(?:www\.)?xiaohongshu\.com/"
+        r"(?:explore|search_result|discovery/item)/"
+        r"(?P<query>(?P<note_id>[0-9a-zA-Z]+)\?[A-Za-z0-9._%&+=/#@-]+)",
     )
     async def _parse_common(self, searched: re.Match[str]):
         query, note_id = searched.group("query", "note_id")
@@ -107,11 +112,6 @@ class XiaohongshuParser(BaseParser):
         if not note_data:
             raise ParseException("can't find note detail in json_obj")
 
-        class Image(Struct):
-            urlDefault: str
-            width: int | None = None
-            height: int | None = None
-
         class User(Struct):
             nickname: str
             avatar: str
@@ -121,7 +121,7 @@ class XiaohongshuParser(BaseParser):
             title: str
             desc: str
             user: User
-            imageList: list[Image] = field(default_factory=list)
+            imageList: list[NoteImage] = field(default_factory=list)
             video: Video | None = None
 
             @property
@@ -131,10 +131,6 @@ class XiaohongshuParser(BaseParser):
             @property
             def avatar_url(self) -> str:
                 return self.user.avatar
-
-            @property
-            def image_urls(self) -> list[str]:
-                return [item.urlDefault for item in self.imageList]
 
         note_detail = convert(note_data, type=NoteDetail)
 
@@ -147,7 +143,9 @@ class XiaohongshuParser(BaseParser):
             and video_format.masterUrl
         ):
             # 使用第一张图片作为封面
-            cover_url = note_detail.image_urls[0] if note_detail.image_urls else None
+            cover_url = (
+                note_detail.imageList[0].still_url if note_detail.imageList else None
+            )
             contents.append(
                 VideoContent(
                     self.downloader.download(
@@ -163,22 +161,8 @@ class XiaohongshuParser(BaseParser):
             )
 
         # 添加图片内容
-        elif note_detail.imageList:
-            contents.extend(
-                [
-                    ImageContent(
-                        self.downloader.download(
-                            image.urlDefault, default_suffix=".jpg"
-                        ),
-                        dimensions=(image.width, image.height)
-                        if image.width
-                        and image.height
-                        and min(image.width, image.height) > 0
-                        else None,
-                    )
-                    for image in note_detail.imageList
-                ]
-            )
+        else:
+            contents.extend(self._build_gallery(note_detail.imageList))
 
         # 构建作者
         author = Author(
@@ -218,12 +202,6 @@ class XiaohongshuParser(BaseParser):
         if not note_data:
             raise ParseException("can't find noteData in noteData.data")
 
-        class Image(Struct):
-            url: str
-            urlSizeLarge: str | None = None
-            width: int | None = None
-            height: int | None = None
-
         class User(Struct):
             nickName: str
             avatar: str
@@ -235,21 +213,21 @@ class XiaohongshuParser(BaseParser):
             user: User
             time: int
             lastUpdateTime: int
-            imageList: list[Image] = []  # 有水印
+            imageList: list[NoteImage] = field(default_factory=list)
             video: Video | None = None
 
             @property
             def image_urls(self) -> list[str]:
-                return [item.url for item in self.imageList]
+                return [item.still_url for item in self.imageList]
 
         class NormalNotePreloadData(Struct):
             title: str
             desc: str
-            imagesList: list[Image] = []  # 无水印, 但只有一只，用于视频封面
+            imagesList: list[NoteImage] = field(default_factory=list)
 
             @property
             def image_urls(self) -> list[str]:
-                return [item.urlSizeLarge or item.url for item in self.imagesList]
+                return [item.urlSizeLarge or item.still_url for item in self.imagesList]
 
         note_data = convert(note_data, type=NoteData)
 
@@ -279,20 +257,8 @@ class XiaohongshuParser(BaseParser):
                     size=max(video_format.size or 0, 0),
                 )
             )
-        elif note_data.imageList:
-            contents.extend(
-                [
-                    ImageContent(
-                        self.downloader.download(image.url, default_suffix=".jpg"),
-                        dimensions=(image.width, image.height)
-                        if image.width
-                        and image.height
-                        and min(image.width, image.height) > 0
-                        else None,
-                    )
-                    for image in note_data.imageList
-                ]
-            )
+        else:
+            contents.extend(self._build_gallery(note_data.imageList))
 
         return self.result(
             title=note_data.title,
@@ -310,6 +276,43 @@ class XiaohongshuParser(BaseParser):
             url=url,
         )
 
+    def _build_gallery(self, images: list["NoteImage"]) -> list[Content]:
+        """Pair live clips with stills and retain the original gallery order."""
+        contents: list[Content] = []
+        for image in images:
+            preview = (
+                ImageContent(
+                    self.downloader.download(image.still_url, default_suffix=".jpg"),
+                    dimensions=image.dimensions,
+                )
+                if image.still_url
+                else None
+            )
+            if image.livePhoto and image.stream:
+                urls = tuple(
+                    dict.fromkeys(
+                        url
+                        for codec in self.video_codecs
+                        for variant in getattr(image.stream, codec) or ()
+                        for source in (variant.masterUrl, *(variant.backupUrls or ()))
+                        if source
+                        and is_trusted_https_url(
+                            url := re.sub(r"^(?:http:)?//", "https://", source),
+                            self.MEDIA_DOMAINS,
+                        )
+                    )
+                )
+                if urls:
+                    contents.append(
+                        live_photo(
+                            self.downloader, urls[0], preview, backup_urls=urls[1:]
+                        )
+                    )
+                    continue
+            if preview is not None:
+                contents.append(preview)
+        return contents
+
     def _extract_initial_state_json(self, html: str) -> dict[str, Any]:
         pattern = r"window\.__INITIAL_STATE__=(.*?)</script>"
         matched = re.search(pattern, html)
@@ -322,6 +325,7 @@ class XiaohongshuParser(BaseParser):
 
 class VideoFormat(Struct):
     masterUrl: str | None = None
+    backupUrls: list[str] | None = None
     width: int | None = None
     height: int | None = None
     size: int | None = None
@@ -338,6 +342,33 @@ class Stream(Struct):
     h265: list[VideoFormat] | None = None
     av1: list[VideoFormat] | None = None
     h266: list[VideoFormat] | None = None
+
+
+class NoteImage(Struct):
+    urlDefault: str | None = None
+    url: str | None = None
+    urlSizeLarge: str | None = None
+    fileId: str | None = None
+    width: int | None = None
+    height: int | None = None
+    livePhoto: bool | None = None
+    stream: Stream | None = None
+
+    @property
+    def still_url(self) -> str:
+        """Return the still provided by the page or derived from its file ID."""
+        if url := self.urlDefault or self.url or self.urlSizeLarge:
+            return url
+        if self.fileId and re.fullmatch(r"[A-Za-z0-9_/-]+", self.fileId):
+            return f"https://ci.xiaohongshu.com/{self.fileId}?imageView2/2/w/2160/format/jpg"
+        return ""
+
+    @property
+    def dimensions(self) -> tuple[int, int] | None:
+        """Return the still dimensions when both are available."""
+        if self.width and self.height and min(self.width, self.height) > 0:
+            return self.width, self.height
+        return None
 
 
 class Media(Struct):

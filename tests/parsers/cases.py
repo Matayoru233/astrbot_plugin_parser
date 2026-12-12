@@ -13,7 +13,6 @@ from data.plugins.astrbot_plugin_parser.core.parsers import BaseParser
 class Case:
     url: str
     desc: str
-    reject: bool = False
     expected_part: int | None = None
     live: bool = False
     media: str | None = None

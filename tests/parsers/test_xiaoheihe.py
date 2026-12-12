@@ -3,12 +3,16 @@
 import json
 from http.cookies import SimpleCookie
 from unittest.mock import AsyncMock, MagicMock, Mock
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from data.plugins.astrbot_plugin_parser.core.exception import VerificationRequiredError
+from data.plugins.astrbot_plugin_parser.core.exception import (
+    ContentUnavailableError,
+    VerificationRequiredError,
+)
 from data.plugins.astrbot_plugin_parser.core.models import (
+    DynamicContent,
     ImageContent,
     LoginStatus,
     TextContent,
@@ -20,8 +24,10 @@ from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, downlo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("live", [False, True], ids=["still", "live-photo"])
+@pytest.mark.parametrize("route", ["post", "post_share"])
 async def test_post_preserves_inline_image_order(
-    make_parser, http, response, downloader
+    make_parser, http, response, downloader, live, route
 ):
     parser = make_parser(
         XiaoheiheParser,
@@ -29,7 +35,12 @@ async def test_post_preserves_inline_image_order(
         show_body_text=True,
         mixed_layout=True,
     )
-    photo = "https://imgheybox.max-c.com/bbs/photo.jpg"
+    photo = (
+        "https://imgheybox1.max-c.com/live/photo.webp"
+        if live
+        else "https://imgheybox.max-c.com/bbs/photo.jpg"
+    )
+    clip = "https://imgheybox.max-c.com/live/photo/video.mov"
     http.get.side_effect = [
         response(
             {
@@ -44,6 +55,7 @@ async def test_post_preserves_inline_image_order(
                                 {
                                     "type": "img",
                                     "url": f"{photo}?imageMogr2/thumbnail/850x",
+                                    "live_url": clip if live else "",
                                 },
                                 {"text": "<p>After</p>"},
                             ]
@@ -53,27 +65,47 @@ async def test_post_preserves_inline_image_order(
             },
         )
     ]
-    case = CASES["xiaoheihe"]["post"]
-    url = case.url
+    url = CASES["xiaoheihe"][route].url
+    parts = urlsplit(url)
+    post_id = parse_qs(parts.query).get("link_id", [parts.path.rsplit("/", 1)[-1]])[0]
 
     result = await parser.parse(*parser.search_url(url))
 
-    assert result.url == url
+    assert result.url == f"https://www.xiaoheihe.cn/app/bbs/link/{post_id}"
     assert result.title == "Sample post"
     assert result.author and result.author.name == "Alice"
     before, image, after = result.contents
     assert isinstance(before, TextContent) and before.text == "Before"
-    assert isinstance(image, ImageContent)
+    if live:
+        assert isinstance(image, DynamicContent)
+        assert image.url == clip
+        assert isinstance(image.preview, ImageContent)
+    else:
+        assert isinstance(image, ImageContent)
     assert isinstance(after, TextContent) and after.text == "After"
     assert result.send_groups[0].contents == result.contents
     assert download_calls(downloader, ".jpg")[-1].args == (photo,)
-    post_id = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
     assert http.get.call_args.args == ("https://api.xiaoheihe.cn/bbs/app/link/tree",)
     request = http.get.call_args.kwargs
     assert request["params"]["link_id"] == post_id
     assert request["params"]["device_id"] == "test-device"
     assert request["cookies"] == {"x_xhh_tokenid": "Btest-device"}
     http.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_private_post_reports_unavailable_with_account_cookies(
+    make_parser, http, response
+):
+    parser = make_parser(
+        XiaoheiheParser, cookies="pkey=account; heybox_id=200; x_xhh_tokenid=Bdevice"
+    )
+    http.get.side_effect = [
+        response({"status": "failed", "msg": "作者已设置为私密内容，不可查看"})
+    ]
+
+    with pytest.raises(ContentUnavailableError, match="私密内容"):
+        await parser.parse(*parser.search_url(CASES["xiaoheihe"]["post"].url))
 
 
 @pytest.mark.asyncio

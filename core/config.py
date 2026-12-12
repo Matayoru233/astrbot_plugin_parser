@@ -171,6 +171,8 @@ class ParserConfig(ConfigNodeContainer):
     csdn: ParserItem
     gitee: ParserItem
     gitlab: ParserItem
+    linuxdo: ParserItem
+    taptap: ParserItem
 
     def __init__(self, nodes: list[dict[str, Any]]):
         super().__init__(nodes, item_cls=ParserItem)

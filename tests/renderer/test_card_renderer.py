@@ -7,6 +7,7 @@ from PIL import Image
 
 from data.plugins.astrbot_plugin_parser.core.models import (
     Author,
+    DynamicContent,
     GraphicsContent,
     ImageContent,
     MediaSource,
@@ -18,7 +19,7 @@ from data.plugins.astrbot_plugin_parser.core.service import ParserService
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("layout", ["cover", "grid", "graphics"])
+@pytest.mark.parametrize("layout", ["cover", "grid", "graphics", "live-photo", "mixed"])
 async def test_render_card_draws_local_media_and_nested_repost(
     make_parser_config, plugin_dir: Path, tmp_path: Path, layout: str
 ):
@@ -43,10 +44,15 @@ async def test_render_card_draws_local_media_and_nested_repost(
         extra={"info": "Sample metadata"},
         repost=ParseResult(platform, title="Original post", text="Original body"),
     )
-    if layout == "cover":
+    if layout in {"cover", "mixed"}:
         result.contents.append(
             VideoContent(MediaSource.from_path(tmp_path / "unloaded.mp4"), cover=source)
         )
+        if layout == "mixed":
+            photo_path = tmp_path / "green.png"
+            with Image.new("RGB", (180, 100), (25, 165, 67)) as photo:
+                photo.save(photo_path)
+            result.contents.insert(0, ImageContent(MediaSource.from_path(photo_path)))
     elif layout == "grid":
         result.contents.extend(
             [
@@ -54,6 +60,13 @@ async def test_render_card_draws_local_media_and_nested_repost(
                 ImageContent(source),
                 ImageContent(source),
             ]
+        )
+    elif layout == "live-photo":
+        result.contents.append(
+            DynamicContent(
+                MediaSource.from_path(tmp_path / "unloaded.mp4"),
+                preview=ImageContent(source),
+            )
         )
     else:
         result.contents.append(GraphicsContent(source, text="Caption", alt="Photo"))
@@ -68,3 +81,11 @@ async def test_render_card_draws_local_media_and_nested_repost(
         colors = image.getcolors(maxcolors=image.width * image.height)
         assert colors is not None
         assert any(color == media_color for _, color in colors)
+        if layout == "mixed":
+            pixels = image.load()
+            assert pixels is not None
+            rows = (
+                [pixels[x, y] for x in range(image.width)] for y in range(image.height)
+            )
+            row = next(row for row in rows if media_color in row)
+            assert row.index((25, 165, 67)) < row.index(media_color)

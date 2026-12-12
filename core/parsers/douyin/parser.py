@@ -1,16 +1,16 @@
 import re
 from dataclasses import dataclass
-from random import choice
+from math import isfinite
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlparse
 
 import msgspec
-from aiohttp import ClientError
+from aiohttp import ClientError, ClientTimeout
 
 from astrbot.api import logger
 
 from ...config import PluginConfig
-from ...constants import ANDROID_HEADER, IOS_HEADER
+from ...constants import ANDROID_HEADER, COMMON_HEADER, IOS_HEADER
 from ...downloaders import AiohttpDownloader
 from ...exception import ContentUnavailableError
 from ...login.qr import QRLogin
@@ -24,16 +24,17 @@ from ...models import (
     VideoContent,
 )
 from ...utils.cookie import CookieJar
+from ...utils.live_photo import combine_live_photos, live_photo
 from ...utils.url import is_trusted_https_url
-from ...utils.webpage import fetch_public_page
+from ...utils.webpage import fetch_public_page, read_page_body
 from ..base import BaseParser, ParseException, Platform, handle
 from .live import find_live_room
 from .login import DouyinLoginProvider
 from .search import DouyinSearchClient
+from .video import RouterData, VideoData, WorkDetail
 
 if TYPE_CHECKING:
     from ...models import ParseResult
-    from .video import Image
 
 
 @dataclass(slots=True)
@@ -48,6 +49,7 @@ class DouyinParser(BaseParser):
 
     platform: ClassVar[Platform] = Platform(name="douyin", display_name="抖音")
     SHARE_BASE_URL: ClassVar[str] = "https://www.iesdouyin.com"
+    WORK_DETAIL_URL: ClassVar[str] = "https://www.douyin.com/aweme/v1/web/aweme/detail/"
     PLAY_RATIOS: ClassVar[tuple[str, ...]] = ("1080p", "720p", "540p", "360p")
     TTWID_REGISTER_URL: ClassVar[str] = (
         "https://ttwid.bytedance.com/ttwid/union/register/"
@@ -264,7 +266,7 @@ class DouyinParser(BaseParser):
         logger.debug(f"[抖音] 使用 canonical share 页解析: {share_url}")
 
         try:
-            return await self.parse_video(share_url)
+            return await self.parse_video(share_url, work_id=vid)
         except ParseException as e:
             logger.warning(f"[抖音] canonical share 页解析失败 {share_url}, 错误: {e}")
             raise ParseException("分享已删除或资源直链提取失败, 请稍后再试") from e
@@ -370,7 +372,8 @@ class DouyinParser(BaseParser):
         keyword, searched = self.search_url(redirect_url)
         return await self.parse(keyword, searched)
 
-    async def parse_video(self, url: str):
+    async def parse_video(self, url: str, *, work_id: str | None = None):
+        """Parse a share page and look up clips omitted from its photo gallery."""
         await self.ensure_ttwid()
         share_headers = self._sync_headers_for_url(url)
         async with self.session.get(
@@ -394,8 +397,6 @@ class DouyinParser(BaseParser):
 
         logger.debug("[抖音] 成功提取 window._ROUTER_DATA")
 
-        from .video import RouterData
-
         video_data = msgspec.json.decode(
             matched.group(1).strip(), type=RouterData
         ).video_data
@@ -406,9 +407,10 @@ class DouyinParser(BaseParser):
         send_groups: list[SendGroup] = []
 
         if video_data.images:
-            contents, send_groups = self._build_gallery(
-                video_data.images, self.ios_headers
+            gallery = await self._gallery_with_clips(
+                work_id or video_data.aweme_id, video_data
             )
+            contents, send_groups = self._build_gallery(gallery, self.ios_headers)
 
         # 添加视频内容
         if not contents and video_data.video:
@@ -550,7 +552,8 @@ class DouyinParser(BaseParser):
                 response_text, type=SlidesInfo
             ).aweme_details[0]
         contents, send_groups = self._build_gallery(
-            slides_data.images, self.android_headers
+            await self._gallery_with_clips(video_id, slides_data),
+            self.android_headers,
         )
 
         avatar_url = slides_data.author.avatar_url
@@ -571,13 +574,76 @@ class DouyinParser(BaseParser):
             timestamp=slides_data.create_time,
         )
 
+    async def _gallery_with_clips(
+        self, work_id: str | None, gallery: VideoData
+    ) -> VideoData:
+        """Fill in gallery clips and music omitted by the share response."""
+        if not work_id or not gallery.images:
+            return gallery
+        if any(image.clip_urls for image in gallery.images) and (
+            gallery.music_urls
+            or (
+                gallery.music
+                and (gallery.music.mute_share or gallery.music.is_restricted)
+            )
+        ):
+            return gallery
+
+        headers = self._sync_headers_for_url(
+            self.WORK_DETAIL_URL, base_headers=COMMON_HEADER
+        )
+        headers.update(
+            {"Origin": "https://open.douyin.com", "Referer": "https://open.douyin.com/"}
+        )
+        try:
+            async with self.session.get(
+                self.WORK_DETAIL_URL,
+                params={"aweme_id": work_id, "aid": "6383"},
+                headers=headers,
+                allow_redirects=False,
+                timeout=ClientTimeout(total=5),
+            ) as response:
+                if response.status != 200:
+                    return gallery
+                detail = msgspec.json.decode(
+                    await read_page_body(response), type=WorkDetail
+                ).aweme_detail
+        except (ClientError, TimeoutError, msgspec.DecodeError, ParseException):
+            return gallery
+
+        if not detail or detail.aweme_id != work_id:
+            return gallery
+
+        videos = {
+            entry.uri: entry.video
+            for entry in detail.images or ()
+            if entry.uri and entry.clip_urls
+        }
+        music = gallery.music
+        if not gallery.music_urls and not (
+            music and (music.mute_share or music.is_restricted)
+        ):
+            music = detail.music or music
+        return msgspec.structs.replace(
+            gallery,
+            images=[
+                msgspec.structs.replace(image, video=videos[image.uri])
+                if not image.clip_urls and image.uri in videos
+                else image
+                for image in gallery.images
+            ],
+            music=music,
+            image_album_music_info=gallery.image_album_music_info
+            or detail.image_album_music_info,
+        )
+
     def _build_gallery(
-        self, images: list["Image"], headers: dict[str, str]
+        self, gallery: VideoData, headers: dict[str, str]
     ) -> tuple[list[Content], list[SendGroup]]:
         """Build gallery items in page order and retain their chat attachments.
 
         Args:
-            images: Gallery entries from the page or slides API.
+            gallery: Gallery entries and music from the page or slides API.
             headers: Headers to use for media downloads.
 
         Returns:
@@ -586,33 +652,78 @@ class DouyinParser(BaseParser):
         contents: list[Content] = []
         stills: list[ImageContent] = []
         clips: list[DynamicContent] = []
+        clip_urls: list[tuple[str, ...]] = []
+        images = gallery.images or []
+        audio = None
+        music_offset_ms = 0.0
+        if (music_urls := gallery.music_urls) and any(
+            image.clip_urls for image in images
+        ):
+            audio = self.downloader.download(
+                music_urls[0],
+                default_suffix=".mp3",
+                headers=self._build_media_headers("https://www.douyin.com/"),
+                backup_urls=music_urls[1:],
+            )
+            if (
+                (info := gallery.image_album_music_info)
+                and isfinite(info.begin_time)
+                and info.begin_time > 0
+            ):
+                music_offset_ms = info.begin_time
+        music_start = music_offset_ms / 1000
         for image in images:
             preview = None
             if image.url_list:
                 width, height = image.width, image.height
+                primary, *mirrors = dict.fromkeys(image.url_list)
                 preview = ImageContent(
                     self.downloader.download(
-                        choice(image.url_list), default_suffix=".jpg", headers=headers
+                        primary,
+                        default_suffix=".jpg",
+                        headers=headers,
+                        backup_urls=tuple(mirrors),
                     ),
                     dimensions=(width, height)
                     if width and height and min(width, height) > 0
                     else None,
                     alt=image.alt or "",
                 )
-                stills.append(preview)
-            if image.video and image.video.play_addr.url_list:
-                clip = DynamicContent(
-                    self.downloader.download(
-                        choice(image.video.play_addr.url_list),
-                        default_suffix=".mp4",
-                        headers=headers,
-                    ),
-                    preview=preview,
+            if image.video and (urls := image.clip_urls):
+                clip = live_photo(
+                    self.downloader,
+                    urls[0],
+                    preview,
+                    headers=headers,
+                    backup_urls=urls[1:],
+                    background_audio=audio,
+                    background_start=music_offset_ms / 1000,
                 )
+                music_offset_ms += max(0, image.video.duration)
+                clip_urls.append(urls)
                 clips.append(clip)
                 contents.append(clip)
             elif preview is not None:
+                stills.append(preview)
                 contents.append(preview)
 
         groups = [SendGroup(contents=[*stills, *clips])] if clips else []
+        if audio is not None and len(clips) > 1:
+            groups[0].combined_video = combine_live_photos(
+                [
+                    self.downloader.download(
+                        urls[0],
+                        default_suffix=".mp4",
+                        headers=headers,
+                        backup_urls=urls[1:],
+                    )
+                    for urls in clip_urls
+                ],
+                cache_dir=self.cfg.temp_dir,
+                cover=next(
+                    (clip.preview for clip in clips if clip.preview is not None), None
+                ),
+                background_audio=audio,
+                background_start=music_start,
+            )
         return contents, groups

@@ -1,10 +1,17 @@
 """Test Weibo statuses, reposts, videos, and articles."""
 
+import json
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from data.plugins.astrbot_plugin_parser.core.exception import ContentUnavailableError
+from data.plugins.astrbot_plugin_parser.core.models import (
+    DynamicContent,
+    ImageContent,
+    TextContent,
+    VideoContent,
+)
 from data.plugins.astrbot_plugin_parser.core.parsers.weibo import WeiBoParser
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
     CASES,
@@ -12,6 +19,64 @@ from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
     case_params,
     download_calls,
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["mobile", "desktop", "static-fallback"])
+async def test_status_keeps_stills_and_merges_live_metadata_by_photo_id(
+    make_parser, http, response, body_response, downloader, mode
+):
+    parser = make_parser(WeiBoParser)
+    url = CASES["weibo"]["status"].url
+    bid = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
+    first = "https://wx1.sinaimg.cn/large/first.jpg"
+    second = "https://wx1.sinaimg.cn/large/second.jpg"
+    clip = "https://livephoto.us.sinaimg.cn/clip.mov"
+    photos = [{"pid": "first", "url": first}, {"pid": "second", "url": second}]
+    if mode == "mobile":
+        photos[0]["type"] = "pic"
+        photos[1].update(type="livephoto", videoSrc=clip)
+    responses = [
+        response(
+            {
+                "ok": 1,
+                "data": {
+                    "user": {"id": 7, "screen_name": "Alice", "profile_image_url": ""},
+                    "bid": bid,
+                    "text": "",
+                    "created_at": "Thu Oct 02 14:39:33 +0800 2025",
+                    "pics": photos,
+                },
+            },
+            headers={"Content-Type": "application/json"},
+        )
+    ]
+    if mode != "mobile":
+        responses.append(
+            body_response(
+                json.dumps(
+                    {
+                        "mblogid": bid if mode == "desktop" else "different",
+                        "pic_infos": {"second": {"type": "livephoto", "video": clip}},
+                    }
+                )
+            )
+        )
+    http.get.side_effect = responses
+
+    result = await parser.parse(*parser.search_url(url))
+
+    still, item = result.contents
+    assert isinstance(still, ImageContent)
+    if mode != "static-fallback":
+        assert isinstance(item, DynamicContent) and item.url == clip
+        assert isinstance(item.preview, ImageContent)
+    else:
+        assert isinstance(item, ImageContent)
+    assert [call.args[0] for call in download_calls(downloader, ".jpg")] == [
+        first,
+        second,
+    ]
 
 
 @pytest.mark.asyncio
@@ -64,6 +129,109 @@ async def test_status_retains_original_post_and_full_size_image(
     assert result.repost.url == "https://weibo.com/8/xyz456"
     assert len(result.repost.img_contents) == 1
     assert download_calls(downloader, ".jpg")[-1].args == (photo,)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("desktop", [False, True], ids=["mobile", "desktop"])
+async def test_long_mixed_status_preserves_media_order_without_duplicates(
+    make_parser, http, response, body_response, downloader, desktop
+):
+    parser = make_parser(WeiBoParser)
+    case = CASES["weibo"]["long_mixed_status"]
+    bid = case.url.rsplit("/", 1)[-1]
+    first, second = (
+        f"https://wx1.sinaimg.cn/large/{name}.jpg" for name in ("one", "two")
+    )
+    video = "https://f.video.weibocdn.com/example.mp4"
+    cover = "https://wx1.sinaimg.cn/large/cover.jpg"
+    page = {"media_info": {"stream_url_hd": video}, "url_ori": "http://t.cn/cover"}
+    data = {
+        "id": "5363311569013330",
+        "bid": bid,
+        "user": {"id": 7, "screen_name": "Author", "profile_image_url": ""},
+        "created_at": "Thu Oct 02 14:39:33 +0800 2025",
+        "text": "Summary",
+        "isLongText": True,
+        "page_info": page,
+        "pics": [{"pid": "first", "url": first}, {"pid": "last", "url": second}],
+        "mix_media_ids": ["first", page["url_ori"], "last"],
+    }
+    details = {"ok": -100}
+    if desktop:
+        details = {
+            "mblogid": bid,
+            "mix_media_info": {
+                "items": [
+                    {"type": "pic", "data": {"original": {"url": first}}},
+                    {"type": "video", "data": {**page, "page_pic": cover}},
+                    {"type": "pic", "data": {"original": {"url": second}}},
+                ]
+            },
+        }
+    else:
+        data["pics"].insert(1, {"type": "video", "videoSrc": video, "url": cover})
+    http.get.side_effect = [
+        response({"ok": 1, "data": data}, headers={"Content-Type": "application/json"}),
+        body_response(json.dumps(details)),
+        body_response(
+            json.dumps({"ok": 1, "data": {"longTextContent": "Full<br>text"}})
+        ),
+    ]
+
+    result = await parser.parse(*parser.search_url(case.url))
+
+    assert result.text == "Full\ntext"
+    assert list(map(type, result.contents)) == [
+        ImageContent,
+        VideoContent,
+        ImageContent,
+    ]
+    summary, *sent = result.send_groups[0].contents
+    assert isinstance(summary, TextContent) and result.text in summary.text
+    assert sent == result.contents
+    assert [call.args[0] for call in download_calls(downloader, ".jpg")] == [
+        first,
+        cover,
+        second,
+    ]
+    assert [call.args[0] for call in download_calls(downloader, ".mp4")] == [video]
+    assert http.get.call_args.kwargs["params"] == {"id": data["id"]}
+
+
+@pytest.mark.asyncio
+async def test_repost_keeps_summary_if_long_text_is_unavailable(
+    make_parser, http, response, body_response
+):
+    parser = make_parser(WeiBoParser)
+    url = CASES["weibo"]["status"].url
+    data = {
+        "user": {"id": 7, "screen_name": "Author", "profile_image_url": ""},
+        "created_at": "Thu Oct 02 14:39:33 +0800 2025",
+    }
+    http.get.side_effect = [
+        response(
+            {
+                "ok": 1,
+                "data": {
+                    **data,
+                    "bid": "main",
+                    "text": "Main",
+                    "retweeted_status": {
+                        **data,
+                        "bid": "original",
+                        "text": "Original preview",
+                        "id": 123,
+                        "isLongText": True,
+                    },
+                },
+            },
+            headers={"Content-Type": "application/json"},
+        ),
+        body_response('{"ok":0,"data":null}'),
+    ]
+    result = await parser.parse(*parser.search_url(url))
+    assert result.repost and result.repost.text == "Original preview"
+    assert http.get.call_args.kwargs["params"] == {"id": 123}
 
 
 @pytest.mark.asyncio

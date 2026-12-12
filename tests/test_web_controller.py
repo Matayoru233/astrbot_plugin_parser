@@ -26,6 +26,7 @@ from data.plugins.astrbot_plugin_parser.core.exception import (
 )
 from data.plugins.astrbot_plugin_parser.core.models import (
     Author,
+    DynamicContent,
     ImageContent,
     LoginEvent,
     LoginStatus,
@@ -33,6 +34,7 @@ from data.plugins.astrbot_plugin_parser.core.models import (
     ParseResult,
     Platform,
     SearchResult,
+    SendGroup,
     TextContent,
     VideoContent,
 )
@@ -150,6 +152,81 @@ async def test_parse_publishes_shared_media_for_the_job_owner(
         denied_download = await controller.download()
     assert denied_result.status_code == denied_download.status_code == 404
     assert json.loads(bytes(denied_download.body))["message"] == "expiredResult"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ready", "too-large", "publish-failed"])
+async def test_parse_prefers_combined_live_photo_video(
+    controller: WebController,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    outcome: str,
+):
+    controller.config.max_size = 10
+    cover_path = tmp_path / "cover.jpg"
+    still_path = tmp_path / "still.jpg"
+    combined_path = tmp_path / "combined.mp4"
+    split_paths = [tmp_path / f"clip-{index}.mp4" for index in range(2)]
+    for path in [cover_path, still_path, combined_path, *split_paths]:
+        path.write_bytes(b"media")
+    if outcome == "too-large":
+        combined_path.write_bytes(b"x" * 11)
+
+    async def register_file(path, **kwargs):
+        if outcome == "publish-failed" and Path(path) == combined_path:
+            raise OSError("Cannot publish combined video")
+        return "preview-token"
+
+    cover = ImageContent(MediaSource.from_path(cover_path))
+    still = ImageContent(MediaSource.from_path(still_path))
+    clips = [
+        DynamicContent(MediaSource(AsyncMock(return_value=path)), preview=cover)
+        for path in split_paths
+    ]
+    video = VideoContent(MediaSource.from_path(combined_path), cover=cover)
+    parsed = ParseResult(
+        Platform("test", "Test"),
+        contents=[clips[0], still, clips[1]],
+        send_groups=[SendGroup(contents=clips, combined_video=video)],
+    )
+    monkeypatch.setattr(controller.service, "parse_url", AsyncMock(return_value=parsed))
+    monkeypatch.setattr(
+        web_controller.file_token_service, "register_file", register_file
+    )
+
+    with bind_request({"text": "https://v.douyin.com/example/"}):
+        response = await controller.parse()
+    key = json.loads(bytes(response.body))["id"]
+    task = controller.jobs[key].task
+    assert task is not None
+    await task
+
+    with bind_request(query=f"id={key}"):
+        response = await controller.result()
+    payload = json.loads(bytes(response.body))
+    assert payload["status"] == "done"
+    assert payload["error"] is None
+    media = payload["media"]
+    indexes = payload["result"]["items"]
+    expected = (
+        [combined_path, still_path]
+        if outcome == "ready"
+        else [split_paths[0], still_path, split_paths[1]]
+    )
+    assert [media[index]["name"] for index in indexes] == [
+        path.name for path in expected
+    ]
+    assert len(media) == (3 if outcome == "ready" else 5)
+    cover_index = media[indexes[0]]["cover"]
+    assert media[cover_index]["name"] == cover_path.name
+    for index, path in zip(indexes, expected, strict=True):
+        with bind_request(query=f"id={key}&item={index}"):
+            download = await controller.download()
+        assert isinstance(download, FileResponse)
+        assert download.path == path.resolve()
+    assert [clip.path for clip in clips] == (
+        [None, None] if outcome == "ready" else split_paths
+    )
 
 
 @pytest.mark.asyncio
@@ -387,7 +464,7 @@ async def test_samples_returns_every_case_for_enabled_platforms(
     assert [group["name"] for group in groups] == ["bilibili", "douyin"]
     for group in groups:
         assert group["samples"] == [
-            {"name": name, "desc": case.desc, "text": case.url, "reject": case.reject}
+            {"name": name, "desc": case.desc, "text": case.url}
             for name, case in CASES[group["name"]].items()
         ]
 

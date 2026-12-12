@@ -7,7 +7,11 @@ from urllib.parse import urlsplit
 import pytest
 
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
-from data.plugins.astrbot_plugin_parser.core.models import MediaSource
+from data.plugins.astrbot_plugin_parser.core.models import (
+    DynamicContent,
+    ImageContent,
+    MediaSource,
+)
 from data.plugins.astrbot_plugin_parser.core.parsers.xiaohongshu import (
     XiaohongshuParser,
 )
@@ -25,6 +29,65 @@ from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
 
 EXPLORE = CASES["xiaohongshu"]["explore"]
 DISCOVERY_URL = EXPLORE.url.replace("/explore/", "/discovery/item/")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discovery", [False, True], ids=["explore", "discovery"])
+async def test_live_photo_pairs_clip_and_still_in_gallery(
+    make_parser, http, response, downloader, discovery
+):
+    parser = make_parser(XiaohongshuParser)
+    photo = "https://ci.xiaohongshu.com/sample"
+    clip = "https://sns-video-bd.xhscdn.com/sample.mp4"
+    still_key = "url" if discovery else "urlDefault"
+    note = {
+        "type": "normal",
+        "title": "Live gallery",
+        "desc": "",
+        "user": {"nickName" if discovery else "nickname": "Alice", "avatar": ""},
+        "time": 0,
+        "lastUpdateTime": 0,
+        "imageList": [
+            {
+                still_key: photo,
+                "livePhoto": True,
+                "stream": {
+                    "h264": [
+                        {
+                            "masterUrl": clip.replace("https://", "http://"),
+                            "backupUrls": ["//sns-video-qc.xhscdn.com/mirror.mp4"],
+                        }
+                    ]
+                },
+            },
+            {still_key: f"{photo}-still", "livePhoto": True, "stream": {}},
+        ],
+    }
+    if discovery:
+        state = {"noteData": {"data": {"noteData": note}}}
+    else:
+        note_id = urlsplit(EXPLORE.url).path.rsplit("/", 1)[-1]
+        state = {"note": {"noteDetailMap": {note_id: {"note": note}}}}
+    html = f"<script>window.__INITIAL_STATE__={json.dumps(state)}</script>"
+    http.get.side_effect = (
+        [response(html="<html></html>"), response(html=html)]
+        if discovery
+        else [response(html=html)]
+    )
+    url = DISCOVERY_URL if discovery else EXPLORE.url
+    result = await parser.parse(*parser.search_url(url))
+
+    dynamic, still = result.contents
+    assert isinstance(dynamic, DynamicContent) and dynamic.url == clip
+    assert isinstance(dynamic.preview, ImageContent)
+    assert isinstance(still, ImageContent)
+    assert download_calls(downloader, ".mp4")[-1].kwargs["backup_urls"] == (
+        "https://sns-video-qc.xhscdn.com/mirror.mp4",
+    )
+    assert [call.args[0] for call in download_calls(downloader, ".jpg")] == [
+        photo,
+        f"{photo}-still",
+    ]
 
 
 @pytest.mark.asyncio

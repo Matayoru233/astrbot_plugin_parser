@@ -48,6 +48,8 @@ from .models import (
 from .parsers import BaseParser
 from .service import ParserService
 
+_PARSE_JOB_TIMEOUT = 180
+
 _MEDIA_TYPES = {
     AudioContent: "audio",
     DynamicContent: "video",
@@ -276,7 +278,6 @@ class WebController:
                     "name": name,
                     "desc": case["desc"],
                     "text": case["url"],
-                    "reject": case.get("reject", False),
                 }
                 for name, case in cases.get(platform.name, {}).items()
             ]
@@ -325,11 +326,35 @@ class WebController:
         def add_media(item: WebMedia) -> int:
             index = len(job.media)
             job.media.append(item)
-            if isinstance(item.content, MediaSource):
+            if item.status == "pending" and isinstance(item.content, MediaSource):
                 media_by_source.setdefault(item.content.origin, []).append(item)
             return index
 
-        def serialize(result: ParseResult) -> dict:
+        async def serialize(result: ParseResult) -> dict:
+            replacements: dict[int, WebMedia] = {}
+            for group in result.send_groups:
+                video = group.combined_video
+                if video is None:
+                    continue
+                # Leave part of the job's deadline for loading the individual clips.
+                timeout = min(
+                    self.config.network.download_timeout, _PARSE_JOB_TIMEOUT / 2
+                )
+                async with aclosing(
+                    self.service.load_media(result, sources=(video,), timeout=timeout)
+                ) as updates:
+                    combined = await anext(updates)
+                if combined.path is None:
+                    continue
+                item = WebMedia("video", video)
+                await self._publish_media(item, combined.path, combined.size_bytes)
+                if item.preview_url:
+                    replacements.update(
+                        (id(clip), item)
+                        for clip in group.contents
+                        if isinstance(clip, DynamicContent)
+                    )
+
             author = None
             if result.author:
                 author = {
@@ -342,7 +367,18 @@ class WebController:
                 }
 
             indexes = []
+            added: set[int] = set()
             for content in result.contents:
+                if (replacement := replacements.get(id(content))) is not None:
+                    if id(replacement) not in added:
+                        video = replacement.content
+                        if isinstance(video, VideoContent) and video.cover is not None:
+                            replacement.cover = add_media(
+                                WebMedia("image", video.cover)
+                            )
+                        indexes.append(add_media(replacement))
+                        added.add(id(replacement))
+                    continue
                 if isinstance(content, TextContent):
                     indexes.append(add_media(WebMedia("text", content, status="ready")))
                     continue
@@ -364,13 +400,13 @@ class WebController:
                 "timestamp": result.timestamp,
                 "url": result.url,
                 "items": indexes,
-                "repost": serialize(result.repost) if result.repost else None,
+                "repost": await serialize(result.repost) if result.repost else None,
             }
 
         try:
-            async with asyncio.timeout(180):
+            async with asyncio.timeout(_PARSE_JOB_TIMEOUT):
                 result = await self.service.parse_url(text, platform_name=platform)
-                job.result = serialize(result)
+                job.result = await serialize(result)
                 if media_by_source:
                     job.status = "media"
                     async with aclosing(

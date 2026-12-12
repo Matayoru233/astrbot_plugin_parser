@@ -11,7 +11,10 @@ from data.plugins.astrbot_plugin_parser.core.downloaders import (
     AiohttpDownloader,
     CurlCffiDownloader,
 )
-from data.plugins.astrbot_plugin_parser.core.exception import DownloadException
+from data.plugins.astrbot_plugin_parser.core.exception import (
+    DownloadException,
+    SizeLimitException,
+)
 
 
 @pytest.mark.asyncio
@@ -91,6 +94,60 @@ async def test_stream_rotates_nodes_and_only_caches_complete_response(
             f"{base}/good", file_name="healthy.mp4", backup_urls=(f"{base}/busy",)
         )
         assert requested == ["good"]
+    finally:
+        await downloader.close()
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("head_available", [True, False], ids=["oversize", "fallback"])
+async def test_dash_size_preflight(
+    head_available, tmp_path, make_parser_config, monkeypatch
+):
+    downloaded = []
+
+    async def respond(request):
+        track = request.match_info["track"]
+        if request.method == "GET":
+            downloaded.append(track)
+        if track == "primary" and not head_available:
+            return web.Response(status=405 if request.method == "HEAD" else 404)
+        return web.Response(body=track.encode().ljust(10))
+
+    async def merge(v_path, a_path, output_path):
+        output_path.write_bytes(v_path.read_bytes() + a_path.read_bytes())
+
+    monkeypatch.setattr(
+        "data.plugins.astrbot_plugin_parser.core.downloaders.aiohttp.merge_av", merge
+    )
+    app = web.Application()
+    app.router.add_get("/{track}", respond)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    config = make_parser_config("bilibili")
+    config.max_size = 15
+    config.network.download_retry_times = 0
+    downloader = AiohttpDownloader(config)
+    try:
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        base = f"http://127.0.0.1:{runner.addresses[0][1]}"
+        output = tmp_path / "merged.mp4"
+        source = downloader.download_av_and_merge(
+            f"{base}/primary",
+            f"{base}/audio",
+            output_path=output,
+            video_backups=(f"{base}/mirror",),
+            check_total_size=True,
+        )
+        assert not downloaded
+        if head_available:
+            with pytest.raises(SizeLimitException):
+                await source.get_path()
+            assert not downloaded and not output.exists()
+        else:
+            assert await source.get_path() == output
+            assert output.read_bytes() == b"mirror    audio     "
+            assert sorted(downloaded) == ["audio", "mirror", "primary"]
     finally:
         await downloader.close()
         await runner.cleanup()

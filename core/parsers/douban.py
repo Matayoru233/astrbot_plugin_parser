@@ -1,6 +1,9 @@
-"""Preview public Douban movie and book subjects."""
+"""Preview public Douban subjects and group topics."""
 
-from re import Match
+import json
+from contextlib import suppress
+from datetime import datetime, timedelta, timezone
+from re import Match, fullmatch
 from typing import ClassVar
 from urllib.parse import urljoin, urlsplit
 
@@ -10,16 +13,20 @@ from ..config import PluginConfig
 from ..downloaders import AiohttpDownloader
 from ..exception import ContentUnavailableError, VerificationRequiredError
 from ..models import Author, ImageContent, ParseResult, Platform, SendGroup, TextContent
+from ..utils.article import article_contents
 from ..utils.url import is_trusted_https_url
-from ..utils.webpage import MOBILE_PAGE_HEADERS, fetch_public_page
+from ..utils.webpage import MOBILE_PAGE_HEADERS, fetch_public_page, read_page_body
 from .base import BaseParser, handle
 
 
 class DoubanParser(BaseParser):
-    """Show a subject's cover, rating, details and public synopsis."""
+    """Show movie and book details or the opening post of a group topic."""
 
     platform: ClassVar[Platform] = Platform("douban", "豆瓣")
     DOMAINS = ("movie.douban.com", "book.douban.com", "m.douban.com", "sec.douban.com")
+    TOPIC_DOMAINS = ("douban.com",)
+    IMAGE_DOMAINS = ("doubanio.com", "douban.com")
+    TOPIC_PATH = r"/group/topic/(?P<id>[1-9][0-9]{0,18})/?"
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
@@ -120,12 +127,113 @@ class DoubanParser(BaseParser):
                     )
                 )
             ]
-            if is_trusted_https_url(image, ("doubanio.com", "douban.com"))
+            if is_trusted_https_url(image, self.IMAGE_DOMAINS)
             else [],
         )
         if result.contents and not self.cfg.send.render_card:
             summary = "\n".join(part for part in (result.header, result.text) if part)
             result.send_groups = [
                 SendGroup(contents=[TextContent(summary), *result.contents])
+            ]
+        return result
+
+    @handle(
+        "douban.com/group/topic/",
+        rf"(?<![\w.@/-])https?://(?:(?:www|m)\.)?douban\.com{TOPIC_PATH}"
+        r"(?=$|[\s?#<>\])，。！？])",
+    )
+    async def _parse_topic(self, searched: Match[str]) -> ParseResult:
+        """Read the opening post and preserve the order of text and images."""
+        topic_id = searched["id"]
+        url = f"https://www.douban.com/group/topic/{topic_id}/"
+        api_url = f"https://m.douban.com/rexxar/api/v2/group/topic/{topic_id}"
+        async with self.session.get(
+            api_url, headers=MOBILE_PAGE_HEADERS, allow_redirects=False
+        ) as response:
+            if response.status != 200:
+                raise ContentUnavailableError("豆瓣小组帖子暂不可访问")
+            try:
+                topic = json.loads(await read_page_body(response))
+            except (ValueError, RecursionError) as exc:
+                raise ContentUnavailableError("豆瓣小组帖子数据无效") from exc
+
+        if (
+            not isinstance(topic, dict)
+            or str(topic.get("id")) != topic_id
+            or not isinstance(title := topic.get("title"), str)
+            or not title.strip()
+        ):
+            raise ContentUnavailableError("豆瓣未返回对应的小组帖子")
+
+        share_url = topic.get("url")
+        if (
+            isinstance(share_url, str)
+            and is_trusted_https_url(share_url, self.TOPIC_DOMAINS)
+            and (route := fullmatch(self.TOPIC_PATH, urlsplit(share_url).path))
+            and route["id"] == topic_id
+        ):
+            url = share_url
+        headers = {"Referer": url}
+
+        body = topic.get("content")
+        contents = article_contents(
+            body if isinstance(body, str) else "",
+            url,
+            self.IMAGE_DOMAINS,
+            self.downloader,
+        )
+        photos = topic.get("photos")
+        if topic.get("image_layout") == "horizontal" and isinstance(photos, list):
+            seen = {item.url for item in contents if isinstance(item, ImageContent)}
+            for photo in photos:
+                match photo:
+                    case {"image": {"large": {"url": str(image)}}} if (
+                        image not in seen
+                        and is_trusted_https_url(image, self.IMAGE_DOMAINS)
+                    ):
+                        contents.append(
+                            ImageContent(
+                                self.downloader.download(
+                                    image, default_suffix=".jpg", headers=headers
+                                )
+                            )
+                        )
+                        seen.add(image)
+
+        author = None
+        match topic.get("author"):
+            case {"name": str(name)} as profile if name.strip():
+                avatar = profile.get("avatar")
+                author = Author(
+                    name,
+                    avatar=self.downloader.download(
+                        avatar, default_suffix=".jpg", headers=headers
+                    )
+                    if isinstance(avatar, str)
+                    and is_trusted_https_url(avatar, self.IMAGE_DOMAINS)
+                    else None,
+                )
+
+        timestamp = None
+        if isinstance(created := topic.get("create_time"), str):
+            with suppress(ValueError):
+                published = datetime.fromisoformat(created)
+                if published.tzinfo is None:
+                    published = published.replace(tzinfo=timezone(timedelta(hours=8)))
+                timestamp = int(published.timestamp())
+
+        result = self.result(
+            url=url,
+            title=title,
+            author=author,
+            timestamp=timestamp,
+            text="\n".join(
+                item.text for item in contents if isinstance(item, TextContent)
+            ),
+            contents=contents,
+        )
+        if not self.cfg.send.render_card:
+            result.send_groups = [
+                SendGroup(contents=[TextContent(result.header or title), *contents])
             ]
         return result

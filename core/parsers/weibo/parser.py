@@ -1,3 +1,5 @@
+from asyncio import gather
+from html import unescape
 from re import Match, sub
 from time import time
 from typing import Any, ClassVar
@@ -21,6 +23,9 @@ from ...models import (
     VideoContent,
 )
 from ...utils.cookie import CookieJar
+from ...utils.live_photo import live_photo
+from ...utils.url import is_trusted_https_url
+from ...utils.webpage import read_page_body
 from ..base import BaseParser, ParseException, Platform, handle
 from .login import WeiboLoginProvider
 
@@ -33,6 +38,7 @@ class WeiBoParser(BaseParser):
     platform: ClassVar[Platform] = Platform(name="weibo", display_name="微博")
     MOBILE_BASE_URL: ClassVar[str] = "https://m.weibo.cn"
     VIDEO_BASE_URL: ClassVar[str] = "https://h5.video.weibo.com"
+    LIVE_MEDIA_DOMAINS = ("sinaimg.cn", "weibo.com", "weibocdn.com")
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
@@ -333,34 +339,139 @@ class WeiBoParser(BaseParser):
             body = await resp.read()
 
         weibo_data = msgspec.json.decode(body, type=WeiboResponse).data
+        pending_text = []
+        status = weibo_data
+        while status is not None:
+            if status.isLongText:
+                pending_text.append(self._extend_status_text(status, headers))
+            status = status.retweeted_status
 
-        return self.build_weibo_data(weibo_data)
+        needs_details = weibo_data.needs_photo_details or (
+            weibo_data.retweeted_status
+            and weibo_data.retweeted_status.needs_photo_details
+        )
+        if needs_details:
+            details, *_ = await gather(
+                self._fetch_status_details(weibo_data.bid), *pending_text
+            )
+        else:
+            details = None
+            await gather(*pending_text)
+        return self._with_chat_text(self.build_weibo_data(weibo_data, details))
 
-    def build_weibo_data(self, data: "WeiboData"):
-        contents = []
+    async def _extend_status_text(
+        self, data: "WeiboData", headers: dict[str, str]
+    ) -> None:
+        url = f"{self.MOBILE_BASE_URL}/statuses/extend"
+        try:
+            async with self.session.get(
+                url,
+                params={"id": data.id or data.bid},
+                headers={
+                    **headers,
+                    "referer": f"{self.MOBILE_BASE_URL}/detail/{data.bid}",
+                },
+                allow_redirects=False,
+            ) as resp:
+                if resp.status != 200:
+                    return
+                payload = msgspec.json.decode(await read_page_body(resp))
+        except (ClientError, TimeoutError, msgspec.DecodeError, ParseException):
+            return
+        match payload:
+            case {"ok": 1, "data": {"longTextContent": str(text)}} if text.strip():
+                data.text = text
 
-        # 添加视频内容
-        if video_url := data.video_url:
-            cover_url = data.cover_url
-            contents.append(
-                VideoContent(
-                    self.downloader.download(video_url, default_suffix=".mp4"),
-                    cover=self.downloader.download(cover_url, default_suffix=".jpg")
-                    if cover_url
-                    else None,
-                    title=data.title or "",
-                    format="mp4",
+    async def _fetch_status_details(self, bid: str) -> "WeiboStatusDetails | None":
+        """Fetch optional desktop metadata for photos and mixed media."""
+        url = f"{WEB_BASE_URL}/ajax/statuses/show"
+        headers = {
+            **self.headers,
+            "accept": "application/json",
+            "x-requested-with": "XMLHttpRequest",
+        }
+        if cookie := self.cookiejar.get_cookie_header_for_url(url):
+            headers["Cookie"] = cookie
+        try:
+            async with self.session.get(
+                url, params={"id": bid}, headers=headers, allow_redirects=False
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                details = msgspec.json.decode(
+                    await read_page_body(resp), type=WeiboStatusDetails
                 )
-            )
+        except (ClientError, TimeoutError, msgspec.DecodeError, ParseException):
+            return None
+        return details if details.mblogid == bid else None
 
-        # 添加图片内容
-        if image_urls := data.image_urls:
-            contents.extend(
-                [
-                    ImageContent(self.downloader.download(url, default_suffix=".jpg"))
-                    for url in image_urls
-                ]
+    def build_weibo_data(
+        self, data: "WeiboData", details: "WeiboStatusDetails | None" = None
+    ) -> ParseResult:
+        """Build a status with its media in the published order.
+
+        Args:
+            data: Mobile status response.
+            details: Optional photo metadata for the same status.
+
+        Returns:
+            The status, with any embedded repost.
+        """
+        contents: list[Content] = []
+        photo_details = (details.pic_infos if details else None) or data.pic_infos or {}
+        mixed = (details.mix_media_info if details else None) or data.mix_media_info
+        for item in mixed.items if mixed else ():
+            if item.type not in {"pic", "video"}:
+                continue
+            try:
+                media = msgspec.convert(
+                    item.data, Pic if item.type == "pic" else PageInfo
+                )
+            except msgspec.ValidationError:
+                continue
+            content = (
+                self._photo_content(media, photo_details)
+                if isinstance(media, Pic)
+                else self._video_content(media)
             )
+            if content is not None:
+                contents.append(content)
+
+        if not contents:
+            photos = data.pics or [
+                photo_details[pid]
+                for pid in (data.pic_ids or photo_details)
+                if pid in photo_details
+            ]
+            if (
+                (page := data.page_info) is not None
+                and not any(photo.type == "video" for photo in photos)
+                and (video := self._video_content(page)) is not None
+            ):
+                if data.mix_media_ids and page.url_ori in data.mix_media_ids:
+                    photos_by_id = {
+                        photo_id: photo
+                        for photo in photos
+                        if (photo_id := photo.pid or photo.pic_id)
+                    }
+                    for media_id in data.mix_media_ids:
+                        if media_id == page.url_ori:
+                            contents.append(video)
+                        elif (photo := photos_by_id.pop(media_id, None)) and (
+                            content := self._photo_content(photo, photo_details)
+                        ) is not None:
+                            contents.append(content)
+                    photos = [
+                        photo
+                        for photo in photos
+                        if not (photo_id := photo.pid or photo.pic_id)
+                        or photo_id in photos_by_id
+                    ]
+                else:
+                    contents.append(video)
+            for photo in photos:
+                if (content := self._photo_content(photo, photo_details)) is not None:
+                    contents.append(content)
 
         # 构建作者
         author = Author(
@@ -373,7 +484,13 @@ class WeiBoParser(BaseParser):
         )
         repost = None
         if data.retweeted_status:
-            repost = self.build_weibo_data(data.retweeted_status)
+            original = details.retweeted_status if details else None
+            repost = self.build_weibo_data(
+                data.retweeted_status,
+                original
+                if original and original.mblogid == data.retweeted_status.bid
+                else None,
+            )
 
         return self.result(
             title=data.title or "",
@@ -383,6 +500,45 @@ class WeiBoParser(BaseParser):
             timestamp=data.timestamp,
             url=data.url,
             repost=repost,
+        )
+
+    def _photo_content(self, photo: "Pic", details: dict[str, "Pic"]) -> Content | None:
+        metadata = details.get(photo.pid or photo.pic_id or "", photo)
+        still_url = photo.still_url or metadata.still_url
+        preview = (
+            ImageContent(self.downloader.download(still_url, default_suffix=".jpg"))
+            if still_url
+            else None
+        )
+        if (
+            photo.type == "video"
+            and (video := photo.videoSrc or photo.video)
+            and is_trusted_https_url(video, self.LIVE_MEDIA_DOMAINS)
+        ):
+            return VideoContent(
+                self.downloader.download(video, default_suffix=".mp4"),
+                cover=preview,
+                format="mp4",
+            )
+        clip_url = metadata.live_url or photo.live_url
+        if clip_url and is_trusted_https_url(clip_url, self.LIVE_MEDIA_DOMAINS):
+            return live_photo(self.downloader, clip_url, preview)
+        return preview
+
+    def _video_content(self, page: "PageInfo") -> VideoContent | None:
+        video_url = page.video_url
+        if not video_url:
+            return None
+        cover_url = (
+            page.page_pic.url if isinstance(page.page_pic, PagePic) else page.page_pic
+        )
+        return VideoContent(
+            self.downloader.download(video_url, default_suffix=".mp4"),
+            cover=self.downloader.download(cover_url, default_suffix=".jpg")
+            if cover_url
+            else None,
+            title=page.title or page.page_title or "",
+            format="mp4",
         )
 
     def _base62_encode(self, number: int) -> str:
@@ -425,8 +581,44 @@ class LargeInPic(Struct):
 
 
 class Pic(Struct):
-    url: str
-    large: LargeInPic
+    url: str = ""
+    large: LargeInPic | None = None
+    original: LargeInPic | None = None
+    pid: str | None = None
+    pic_id: str | None = None
+    type: str | None = None
+    video: str | None = None
+    videoSrc: str | None = None
+
+    @property
+    def still_url(self) -> str:
+        """Prefer the original or large still when available."""
+        return (
+            (self.original or self.large).url
+            if self.original or self.large
+            else self.url
+        )
+
+    @property
+    def live_url(self) -> str | None:
+        """Return a live photo clip, excluding ordinary animated images."""
+        return (self.video or self.videoSrc) if self.type == "livephoto" else None
+
+
+class MixMediaItem(Struct):
+    type: str
+    data: Any = None
+
+
+class MixMediaInfo(Struct):
+    items: list[MixMediaItem]
+
+
+class WeiboStatusDetails(Struct):
+    mblogid: str = ""
+    pic_infos: dict[str, Pic] | None = None
+    mix_media_info: MixMediaInfo | None = None
+    retweeted_status: "WeiboStatusDetails | None" = None
 
 
 class Urls(Struct):
@@ -442,10 +634,27 @@ class PagePic(Struct):
     url: str
 
 
+class VideoInfo(Struct):
+    stream_url_hd: str | None = None
+    stream_url: str | None = None
+
+
 class PageInfo(Struct):
     title: str | None = None
+    page_title: str | None = None
     urls: Urls | None = None
-    page_pic: PagePic | None = None
+    page_pic: PagePic | str | None = None
+    url_ori: str | None = None
+    media_info: VideoInfo | None = None
+
+    @property
+    def video_url(self) -> str | None:
+        """Return the preferred downloadable video rendition."""
+        if self.urls and (url := self.urls.get_video_url()):
+            return url
+        if self.media_info:
+            return self.media_info.stream_url_hd or self.media_info.stream_url
+        return None
 
 
 class User(Struct):
@@ -467,13 +676,23 @@ class WeiboData(Struct):
     """发布时间 格式: `Thu Oct 02 14:39:33 +0800 2025`"""
 
     status_title: str | None = None
+    id: str | int | None = None
+    isLongText: bool = False
     pics: list[Pic] | None = None
+    pic_infos: dict[str, Pic] | None = None
+    pic_ids: list[str] | None = None
     page_info: PageInfo | None = None
+    mix_media_info: MixMediaInfo | None = None
+    mix_media_ids: list[str] | None = None
     retweeted_status: "WeiboData | None" = None  # 转发微博
 
     @property
     def title(self) -> str | None:
-        return self.page_info.title if self.page_info else None
+        return (
+            (self.page_info.title or self.page_info.page_title)
+            if self.page_info
+            else None
+        )
 
     @property
     def display_name(self) -> str:
@@ -481,31 +700,24 @@ class WeiboData(Struct):
 
     @property
     def text_content(self) -> str:
-        # 将 <br /> 转换为 \n
-        text = self.text.replace("<br />", "\n")
-        # 去除 html 标签
-        text = sub(r"<[^>]*>", "", text)
-        return text
+        text = sub(r"<br\s*/?>", "\n", self.text)
+        return unescape(sub(r"<[^>]*>", "", text)).strip()
 
     @property
-    def cover_url(self) -> str | None:
-        if self.page_info is None:
-            return None
-        if self.page_info.page_pic:
-            return self.page_info.page_pic.url
-        return None
-
-    @property
-    def video_url(self) -> str | None:
-        if self.page_info and self.page_info.urls:
-            return self.page_info.urls.get_video_url()
-        return None
-
-    @property
-    def image_urls(self) -> list[str]:
-        if self.pics:
-            return [x.large.url for x in self.pics]
-        return []
+    def needs_photo_details(self) -> bool:
+        """Check whether the mobile response left photo types unspecified."""
+        return (
+            not self.mix_media_info
+            and not self.pic_infos
+            and any(
+                (photo.pid or photo.pic_id)
+                and (
+                    photo.type is None
+                    or (photo.type == "livephoto" and not photo.live_url)
+                )
+                for photo in self.pics or ()
+            )
+        )
 
     @property
     def url(self) -> str:

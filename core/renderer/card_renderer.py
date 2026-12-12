@@ -17,7 +17,14 @@ from PIL import Image, ImageDraw, ImageFont
 from astrbot.api import logger
 
 from ..config import PluginConfig
-from ..models import GraphicsContent, MediaSource, ParseResult, VideoContent
+from ..models import (
+    DynamicContent,
+    GraphicsContent,
+    ImageContent,
+    MediaSource,
+    ParseResult,
+    VideoContent,
+)
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -412,25 +419,35 @@ class Renderer:
             title_height = len(title_lines) * self.fontset.title_font.line_height
             sections.append(TitleSectionData(height=title_height, lines=title_lines))
 
-        cover = next(
-            (item.cover for item in result.contents if isinstance(item, VideoContent)),
-            None,
-        )
-        if cover_img := self._load_and_resize_cover(
-            await self._load_media(result, cover) if cover is not None else None,
-            content_width=content_width,
+        photos: list[ImageContent] = []
+        has_photos = False
+        for item in result.contents:
+            if isinstance(item, ImageContent):
+                photos.append(item)
+                has_photos = True
+            elif isinstance(item, DynamicContent) and item.preview is not None:
+                photos.append(item.preview)
+                has_photos = True
+            elif isinstance(item, VideoContent) and item.cover is not None:
+                photos.append(ImageContent(item.cover))
+        if has_photos:
+            img_grid_section = await self._calculate_image_grid_section(
+                result,
+                content_width,
+                photos,
+            )
+            if img_grid_section:
+                sections.append(img_grid_section)
+        elif photos and (
+            cover_img := self._load_and_resize_cover(
+                await self._load_media(result, photos[0]),
+                content_width=content_width,
+            )
         ):
             sections.append(
                 CoverSectionData(height=cover_img.height, cover_img=cover_img)
             )
-        elif result.img_contents:
-            img_grid_section = await self._calculate_image_grid_section(
-                result,
-                content_width,
-            )
-            if img_grid_section:
-                sections.append(img_grid_section)
-        elif result.graphics_contents:
+        else:
             for graphics_content in result.graphics_contents:
                 graphics_section = await self._calculate_graphics_section(
                     result,
@@ -567,19 +584,10 @@ class Renderer:
         )
 
     async def _calculate_image_grid_section(
-        self, result: ParseResult, content_width: int
+        self, result: ParseResult, content_width: int, photos: list[ImageContent]
     ) -> ImageGridSectionData | None:
-        if not result.img_contents:
-            return None
-
-        total_images = len(result.img_contents)
-        has_more = total_images > self.MAX_IMAGES_DISPLAY
-        if has_more:
-            img_contents = result.img_contents[: self.MAX_IMAGES_DISPLAY]
-            remaining_count = total_images - self.MAX_IMAGES_DISPLAY
-        else:
-            img_contents = result.img_contents[: self.MAX_IMAGES_DISPLAY]
-            remaining_count = 0
+        img_contents = photos[: self.MAX_IMAGES_DISPLAY]
+        remaining_count = len(photos) - len(img_contents)
 
         processed_images = []
         img_count = len(img_contents)
@@ -620,7 +628,7 @@ class Renderer:
             images=processed_images,
             cols=cols,
             rows=rows,
-            has_more=has_more,
+            has_more=remaining_count > 0,
             remaining_count=remaining_count,
         )
 

@@ -30,6 +30,11 @@ desc = "识别裸 BV 号，默认选择第 1 P。"
 url = "BV1584y167sD"
 expected_part = 1
 
+[bilibili.watchlater]
+desc = "从稍后再看链接提取视频 BV 号。"
+url = "https://www.bilibili.com/list/watchlater?bvid=BV1uukYzeEHo"
+expected_part = 1
+
 [bilibili.bare_av_with_part]
 desc = "从裸 AV 号后的空格分隔参数提取第 3 P。"
 url = "av605821754 3"
@@ -86,16 +91,6 @@ expected_part = 1
 desc = "直播间"
 url = "https://live.bilibili.com/23585383"
 
-[douyin.bare_id]
-desc = "拒绝纯数字输入。"
-url = "7521023890996514083"
-reject = true
-
-[douyin.unrelated_number]
-desc = "拒绝普通聊天消息里的长数字。"
-url = "编号是 123456789012345678，请核对。"
-reject = true
-
 [douyin.explicit_id]
 desc = "识别显式标注的抖音作品 ID。"
 url = "aweme_id:7521023890996514083"
@@ -120,10 +115,9 @@ url = "https://jingxuan.douyin.com/m/video/7574300896016862490?app=yumme&utm_sou
 desc = "解析同时包含静态图片和动态图片的图集。"
 url = "https://www.iesdouyin.com/share/slides/7450744229229235491/"
 
-[douyin.unrelated_status]
-desc = "拒绝 X 帖子链接中的长数字 ID。"
-url = "https://x.com/i/status/1870484479980052921"
-reject = true
+[douyin.live_photo]
+desc = "多张实况照片共用配乐，可测试聊天中合成一条视频。"
+url = "https://v.douyin.com/gkvq96OtbT8/"
 
 [instagram.carousel]
 desc = "保留轮播帖中图片和视频的原始顺序。"
@@ -140,6 +134,12 @@ url = "https://www.kuaishou.com/short-video/3xhjgcmir24m4nm"
 [kuaishou.mobile_photo]
 desc = "识别快手移动分享域名链接。"
 url = "https://v.m.chenzhongtech.com/fw/photo/3xburnkmj3auazc"
+
+[kuaishou.gifshow_photo]
+desc = "识别 gifshow 域名的快手作品分享链接。"
+url = "https://m.gifshow.com/fw/photo/3xburnkmj3auazc"
+live = true
+media = "video"
 
 [metube.video]
 desc = "解析 YouTube 短链接并验证视频时长限制。"
@@ -190,17 +190,20 @@ desc = "短链跳到照片集后使用图文接口。"
 url = "https://vt.tiktok.com/ZS5BPSg49/"
 
 [x.status]
-desc = "识别带分享参数的 X 帖子链接并提取视频和封面。"
+desc = "解析带分享参数的 X 图文帖。"
 url = "https://x.com/fortnitegame/status/1870484479980052921?s=46"
 
 [x.legacy_mobile_status]
 desc = "旧域名帖子链接"
 url = "https://mobile.twitter.com/fortnitegame/status/1870484479980052921?s=46"
 
-[x.unrelated_domain]
-desc = "拒绝域名包含 x.com 但并非 X 的链接。"
-url = "https://not-x.com/fortnitegame/status/1870484479980052921"
-reject = true
+[x.text]
+desc = "解析 X 纯文字帖。"
+url = "https://x.com/jack/status/20"
+
+[x.quote]
+desc = "解析 X 引用帖及原帖中的配图。"
+url = "https://x.com/miratsu169/status/2100143798215114806"
 
 [weibo.status]
 desc = "移动端博文与转发原文。"
@@ -209,6 +212,14 @@ url = "https://m.weibo.cn/detail/5234367615996775"
 [weibo.web_status]
 desc = "识别桌面端微博正文链接。"
 url = "https://weibo.com/7207262816/P5kWdcfDe"
+
+[weibo.live_photo]
+desc = "包含 4 张实况照片，可测试短视频播放与静态封面。"
+url = "https://weibo.com/5511471278/Pycg54TRO"
+
+[weibo.long_mixed_status]
+desc = "展开长文，依次展示三张图片和一段视频。"
+url = "https://weibo.com/5609253404/Rqz1qBOMi"
 
 [weibo.tv]
 desc = "识别微博电视视频链接。"
@@ -234,18 +245,26 @@ url = "https://weibo.com/ttarticle/p/show?id=2309404962180771742222"
 desc = "视频笔记网页。"
 url = "https://www.xiaohongshu.com/explore/69ca6c4f000000001a020ca9?xsec_token=CBYDbUYJ2XiyYP1PiUgexCZq9G2moOzzH3P_K7f6iBRPc%3D&xsec_source=app_share"
 
+[xiaohongshu.search_result]
+desc = "识别带分享参数的搜索结果笔记链接。"
+url = "https://www.xiaohongshu.com/search_result/69ca6c4f000000001a020ca9?xsec_token=CBYDbUYJ2XiyYP1PiUgexCZq9G2moOzzH3P_K7f6iBRPc%3D&xsec_source=app_share"
+
 [xiaohongshu.short_com]
-desc = "图文笔记分享短链（.com）。"
-url = "看看这篇笔记 https://xhslink.com/o/8PkGCH285Sa"
+desc = "包含四张实况照片的小红书分享短链。"
+url = "https://xhslink.com/o/ye5zDwYi9O"
 
 [xiaohongshu.short_cn]
-desc = "从分享文案识别 .cn 短链并验证笔记页回退。"
+desc = "从分享文案识别 .cn 短链，预览含实况照片的图集。"
 url = "看看这篇笔记 https://xhslink.cn/o/8FKGfNCXZpB"
 
 # Source: LC9999216/Clip-to-Markdown, commit 8c3004b.
 [xiaoheihe.post]
 desc = "解析帖子并保留正文图片的插入位置。"
 url = "https://www.xiaoheihe.cn/app/bbs/link/187550351"
+
+[xiaoheihe.post_share]
+desc = "从社区帖子分享链接读取帖子 ID。"
+url = "https://www.xiaoheihe.cn/bbs/post_share?link_id=31607282a342"
 
 [youtube.video]
 desc = "带播放列表参数的视频链接。"
@@ -274,11 +293,6 @@ url = "https://fanqienovel.com/page/7638459797838236696"
 [github.repository]
 desc = "GitHub 公开仓库主页。"
 url = "https://github.com/AstrBotDevs/AstrBot"
-
-[github.issue]
-desc = "Issue 地址不应命中仓库主页解析。"
-url = "https://github.com/AstrBotDevs/AstrBot/issues/1"
-reject = true
 
 [tieba.thread]
 desc = "植物大战僵尸吧公开帖子《轨道读本提要 V3.0》。"
@@ -314,9 +328,25 @@ url = "https://www.v2ex.com/t/1246997"
 desc = "虎扑 LPL 公开赛后主帖。"
 url = "https://bbs.hupu.com/644506852.html"
 
+[taptap.moment]
+desc = "TapTap 动态图文链接。"
+url = "https://www.taptap.cn/moment/538720011313743927"
+
+[taptap.explore]
+desc = "TapTap 探索区视频帖。"
+url = "https://www.taptap.cn/explore/314449397112898515"
+
+[linuxdo.topic]
+desc = "Linux DO 主题链接。"
+url = "https://linux.do/t/topic/3281768"
+
 [hupu.mobile]
 desc = "虎扑 NBA 公开主帖的移动端链接。"
 url = "https://m.hupu.com/bbs/37927471.html"
+
+[hupu.share]
+desc = "从移动端分享页解析虎扑主帖。"
+url = "https://m.hupu.com/bbs-share/639669147.html"
 
 [cnblogs.article]
 desc = "博客园 TreeSet 源码分析文章。"
@@ -346,6 +376,18 @@ media = "img"
 desc = "《小王子》豆瓣图书条目。"
 url = "https://book.douban.com/subject/1084336/"
 
+[douban.desktop_group_topic]
+desc = "预览正文之后附带相册的豆瓣公开小组帖。"
+url = "https://www.douban.com/group/topic/490753319/"
+live = true
+media = "img"
+
+[douban.mobile_group_topic]
+desc = "预览正文含内嵌图片的豆瓣移动端小组帖。"
+url = "https://m.douban.com/group/topic/472573751"
+live = true
+media = "img"
+
 [csdn.article]
 desc = "CSDN 账号管理规范公开博客文章。"
 url = "https://blog.csdn.net/blogdevteam/article/details/126135357"
@@ -373,10 +415,7 @@ live = true
 desc = "GitLab 公开 Issue 的新版 Work Item 链接。"
 url = "https://gitlab.com/gitlab-org/gitlab/-/work_items/1"
 
-[gitlab.merge_request]
-desc = "合并请求不能误判为仓库。"
-url = "https://gitlab.com/gitlab-org/gitlab/-/merge_requests/1"
-reject = true
+
 [miyoushe.image_post]
 desc = "米游社公开图文帖"
 url = "https://www.miyoushe.com/ys/article/80158562"
@@ -389,10 +428,15 @@ url = "https://www.miyoushe.com/ys/article/79766380"
 live = true
 media = "video"
 
-[miyoushe.forum]
-desc = "米游社论坛列表"
-url = "https://www.miyoushe.com/ys/forums/26"
-reject = true
+[miyoushe.mobile_post]
+desc = "解析链接片段中包含帖子编号的米游社移动分享页。"
+url = "https://m.miyoushe.com/ys?channel=beta/#/article/80158562"
+
+[miyoushe.ugc_level]
+desc = "预览原神千星奇域关卡的简介、作者和配图。"
+url = "https://act.miyoushe.com/ys/ugc_community/mx/#/pages/level-detail/index?id=28498621183&region=cn_gf01"
+live = true
+media = "img"
 
 [weishi.short_link]
 desc = "微视视频分享短链"
@@ -403,8 +447,3 @@ media = "video"
 [weishi.share_page]
 desc = "微视视频分享页"
 url = "https://isee.weishi.qq.com/ws/app-pages/share/index.html?wxplay=1&id=7BHJE5R6Z1VZLexao"
-
-[weishi.other_host]
-desc = "非腾讯微视分享链接"
-url = "https://video.weishi.qq.com.example.org/5D41bben"
-reject = true

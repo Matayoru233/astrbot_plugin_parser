@@ -4,7 +4,7 @@ import asyncio
 from contextlib import aclosing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from bilibili_api import live
@@ -46,7 +46,10 @@ async def test_video_input_selects_expected_part(case: Case, make_parser, monkey
     parser = make_parser(
         BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
     )
-    video_id = urlsplit(case.url.split()[0]).path.rstrip("/").rsplit("/", 1)[-1]
+    parts = urlsplit(case.url.split()[0])
+    video_id = parse_qs(parts.query).get(
+        "bvid", [parts.path.rstrip("/").rsplit("/", 1)[-1]]
+    )[0]
     identifiers = (
         {"bvid": video_id} if video_id.startswith("BV") else {"avid": int(video_id[2:])}
     )
@@ -205,6 +208,7 @@ async def test_bv_url_selects_requested_part(
             output_path=tmp_path / f"{bvid}-2.mp4",
             video_backups=(backup_url,),
             audio_backups=(audio_backup,),
+            check_total_size=True,
         )
     if mode == "html5-fallback":
         get_download_url.assert_awaited_once_with(page_index=1, html5=True)

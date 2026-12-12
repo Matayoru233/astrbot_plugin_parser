@@ -208,6 +208,7 @@ class MessageSender:
         ) as updates:
             loaded = {update.source: update async for update in updates}
 
+        sent_images: set[MediaSource] = set()
         for cont in contents:
             if isinstance(cont, TextContent):
                 if cont.text:
@@ -217,7 +218,36 @@ class MessageSender:
                 continue
 
             update = loaded[cont.origin]
-            if (path := update.path) is None:
+            path = update.path
+            if isinstance(cont, DynamicContent) and cont.preview is not None:
+                if path is not None and path.is_file():
+                    try:
+                        path = await transcode_video_audio_to_lc(path)
+                        segs.append(self._video_from_path(path))
+                        continue
+                    except Exception:
+                        logger.exception("Failed to prepare live photo clip %s", path)
+                preview = cont.preview.origin
+                if preview in sent_images:
+                    continue
+                if preview in loaded:
+                    fallback = loaded[preview].path
+                else:
+                    async with aclosing(
+                        self.service.load_media(result, sources=(preview,))
+                    ) as updates:
+                        fallback = (await anext(updates)).path
+                if fallback is not None and fallback.is_file():
+                    try:
+                        segs.append(self._image_from_path(fallback))
+                        sent_images.add(preview)
+                        continue
+                    except Exception:
+                        logger.exception(
+                            "Failed to prepare live photo still %s", fallback
+                        )
+                path = None
+            if path is None:
                 if not self.cfg.send.show_download_fail_tip:
                     continue
                 if isinstance(cont, (ImageContent, GraphicsContent)) and isinstance(
@@ -240,6 +270,7 @@ class MessageSender:
                 match cont:
                     case ImageContent():
                         segs.append(self._image_from_path(path))
+                        sent_images.add(cont.origin)
                     case GraphicsContent():
                         segs.append(self._image_from_path(path))
                         if cont.text:
@@ -338,9 +369,24 @@ class MessageSender:
                 if group.render_card is not None
                 else index == 0 and self.cfg.send.render_card
             )
-            segs = await self._build_segments(
-                result, group.contents, render_card=render_card
-            )
+            contents = group.contents
+            if group.combined_video is not None:
+                async with aclosing(
+                    self.service.load_media(
+                        result,
+                        sources=(group.combined_video,),
+                        timeout=self.cfg.network.download_timeout,
+                    )
+                ) as updates:
+                    combined = await anext(updates)
+                if combined.path is not None:
+                    contents = [
+                        item
+                        for item in contents
+                        if not isinstance(item, DynamicContent)
+                    ]
+                    contents.append(group.combined_video)
+            segs = await self._build_segments(result, contents, render_card=render_card)
             chains: list[list[BaseMessageComponent]] = []
             chain: list[BaseMessageComponent] = []
             has_media = False

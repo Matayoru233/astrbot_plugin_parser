@@ -1,13 +1,25 @@
-"""Parse Xiaoheihe post bodies into ordered text and image segments."""
+"""Parse Xiaoheihe post bodies into ordered text, images, and live photos."""
 
 import html
 import json
 import re
+from dataclasses import dataclass
+
+from ...utils.url import is_trusted_https_url
+
+
+@dataclass(slots=True)
+class BodySegment:
+    """A text or image block with an optional live clip."""
+
+    kind: str
+    value: str
+    clip_url: str = ""
 
 
 def parse_body_segments(
     raw_text: object, *, use_original_image: bool = True
-) -> list[tuple[str, str]]:
+) -> list[BodySegment]:
     """Parse the post body into ordered text and image segments.
 
     Args:
@@ -23,29 +35,29 @@ def parse_body_segments(
         blocks = json.loads(raw_text)
     except json.JSONDecodeError:
         cleaned = clean_text(raw_text)
-        return [("text", cleaned)] if cleaned else []
+        return [BodySegment("text", cleaned)] if cleaned else []
 
     if not isinstance(blocks, list):
         cleaned = clean_text(raw_text)
-        return [("text", cleaned)] if cleaned else []
+        return [BodySegment("text", cleaned)] if cleaned else []
 
-    segments: list[tuple[str, str]] = []
+    segments: list[BodySegment] = []
     seen_images: set[str] = set()
 
     def push_text(value: str) -> None:
         value = value.strip()
         if not value:
             return
-        if segments and segments[-1][0] == "text":
-            segments[-1] = ("text", segments[-1][1] + "\n\n" + value)
+        if segments and segments[-1].kind == "text":
+            segments[-1].value += "\n\n" + value
         else:
-            segments.append(("text", value))
+            segments.append(BodySegment("text", value))
 
-    def push_image(url: str) -> None:
+    def push_image(url: str, clip_url: str = "") -> None:
         dedup_key = _image_dedup_key(url)
         if url and dedup_key and dedup_key not in seen_images:
             seen_images.add(dedup_key)
-            segments.append(("image", url))
+            segments.append(BodySegment("image", url, clip_url))
 
     for block in blocks:
         if not isinstance(block, dict):
@@ -53,10 +65,12 @@ def parse_body_segments(
 
         block_type = str(block.get("type") or "")
         if block_type == "img":
+            clip_url = html.unescape(str(block.get("live_url") or "").strip())
             push_image(
                 _normalize_image_url(
                     str(block.get("url") or "").strip(), use_original_image
-                )
+                ),
+                clip_url if is_trusted_https_url(clip_url, ("max-c.com",)) else "",
             )
             continue
 
@@ -103,7 +117,9 @@ def _normalize_image_url(url: str, use_original_image: bool) -> str:
     url = html.unescape(url)
     if not url.startswith("http"):
         return ""
-    if "/bbs/" not in url:
+    if "/bbs/" not in url and not (
+        "/live/" in url and is_trusted_https_url(url, ("max-c.com",))
+    ):
         return ""
     # Drop the CDN resize and compression parameters to retrieve the original.
     if "imageMogr2" in url and use_original_image:

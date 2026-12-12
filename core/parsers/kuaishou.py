@@ -1,6 +1,7 @@
 import re
 from random import choice
 from typing import ClassVar, TypeAlias
+from urllib.parse import urljoin
 
 import msgspec
 from msgspec import Struct, field
@@ -8,9 +9,10 @@ from msgspec import Struct, field
 from ..config import PluginConfig
 from ..constants import IOS_HEADER
 from ..downloaders import AiohttpDownloader
-from ..models import Author, ImageContent, Platform, VideoContent
+from ..models import Author, ImageContent, ParseResult, Platform, VideoContent
 from ..utils.cookie import CookieJar
 from ..utils.redirect import resolve_redirect
+from ..utils.url import is_trusted_https_url
 from .base import BaseParser, ParseException, handle
 
 
@@ -18,55 +20,58 @@ class KuaiShouParser(BaseParser):
     """快手解析器"""
 
     platform: ClassVar[Platform] = Platform(name="kuaishou", display_name="快手")
+    PHOTO_URL = "https://m.gifshow.com/fw/photo/"
+    PAGE_DOMAINS = ("kuaishou.com", "chenzhongtech.com", "gifshow.com")
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
-        self.ios_headers = IOS_HEADER.copy()
+        self.ios_headers = {**IOS_HEADER, "Referer": "https://v.kuaishou.com/"}
         self.mycfg = config.parser.kuaishou
-        self.ios_headers.update({"Referer": "https://v.kuaishou.com/"})
         self.cookiejar = CookieJar(config, self.mycfg, domain="kuaishou.com")
-        if self.cookiejar.cookies_str:
-            self.ios_headers["cookie"] = self.cookiejar.cookies_str
         self.downloader = AiohttpDownloader(
             config, headers=self.ios_headers, proxy=self.proxy
         )
         self._resources.push_async_callback(self.downloader.close)
 
-    # https://v.kuaishou.com/2yAnzeZ
     @handle("v.kuaishou", r"v\.kuaishou\.com/[A-Za-z\d._?%&+\-=/#]+")
-    # https://www.kuaishou.com/short-video/3xhjgcmir24m4nm
     @handle("kuaishou", r"(?:www\.)?kuaishou\.com/[A-Za-z\d._?%&+\-=/#]+")
-    # https://v.m.chenzhongtech.com/fw/photo/3xburnkmj3auazc
     @handle("chenzhongtech", r"(?:v\.m\.)?chenzhongtech\.com/fw/[A-Za-z\d._?%&+\-=/#]+")
-    async def _parse_v_kuaishou(self, searched: re.Match[str]):
-        # 从匹配对象中获取原始URL
-        url = f"https://{searched.group(0)}"
+    @handle(
+        "m.gifshow.com",
+        r"(?<![\w.@/-])(?:https?://)?m\.gifshow\.com/fw/photo/[A-Za-z0-9]+/?"
+        r"(?:\?[A-Za-z\d._%&+\-=/]*)?(?=$|[\s#<>\])，。！？])",
+    )
+    async def _parse_v_kuaishou(self, searched: re.Match[str]) -> ParseResult:
+        """Read a shared work and normalize its URL when the work ID is known."""
+        url = "https://" + searched[0].removeprefix("https://").removeprefix("http://")
         real_url = await resolve_redirect(
             self.session,
             url,
-            headers=self.ios_headers,
+            headers=self._page_headers(url),
             proxy=self.proxy,
             retries=self.cfg.network.download_retry_times,
         )
+        real_url = urljoin(url, real_url)
+        if not is_trusted_https_url(real_url, self.PAGE_DOMAINS):
+            raise ParseException("Kuaishou redirected outside its share domains")
 
-        if len(real_url) <= 0:
-            raise ParseException("failed to get location url from url")
-
-        # /fw/long-video/ 返回结果不一样, 统一替换为 /fw/photo/ 请求
+        # The photo endpoint exposes the same state for long and short videos.
         real_url = real_url.replace("/fw/long-video/", "/fw/photo/")
 
-        async with self.session.get(real_url, headers=self.ios_headers) as resp:
+        async with self.session.get(
+            real_url, headers=self._page_headers(real_url)
+        ) as resp:
             if resp.status >= 400:
                 raise ParseException(f"获取页面失败 {resp.status}")
             response_text = await resp.text()
 
         pattern = r"window\.INIT_STATE\s*=\s*(.*?)</script>"
-        matched = re.search(pattern, response_text)
+        matched = re.search(pattern, response_text, flags=re.DOTALL)
 
         if not matched:
             raise ParseException("failed to parse video JSON info from HTML")
 
-        json_str = matched.group(1).strip()
+        json_str = matched.group(1).strip().removesuffix(";")
         init_state = msgspec.json.decode(json_str, type=KuaishouInitState)
         photo = next(
             (d.photo for d in init_state.values() if d.photo is not None), None
@@ -74,10 +79,8 @@ class KuaiShouParser(BaseParser):
         if photo is None:
             raise ParseException("window.init_state don't contains videos or pics")
 
-        # 简洁的构建方式
         contents = []
 
-        # 添加视频内容
         if video_url := photo.video_url:
             contents.append(
                 VideoContent(
@@ -87,13 +90,14 @@ class KuaiShouParser(BaseParser):
                     )
                     if photo.cover_url
                     else None,
-                    duration=photo.duration,
+                    duration=(photo.duration or 0) / 1000,
                 )
             )
 
-        # 添加图片内容
-        if img_urls := photo.img_urls:
-            sizes = photo.ext_params.atlas.size
+        if (atlas := photo.ext_params and photo.ext_params.atlas) and (
+            img_urls := atlas.img_urls
+        ):
+            sizes = atlas.size
             for index, url in enumerate(img_urls):
                 image_size = sizes[index] if len(sizes) == len(img_urls) else {}
                 width, height = image_size.get("width"), image_size.get("height")
@@ -108,7 +112,6 @@ class KuaiShouParser(BaseParser):
                     )
                 )
 
-        # 构建作者
         author = Author(
             photo.name,
             avatar=self.downloader.download(photo.head_url, default_suffix=".jpg")
@@ -117,11 +120,19 @@ class KuaiShouParser(BaseParser):
         )
 
         return self.result(
+            url=f"{self.PHOTO_URL}{photo.photo_id}"
+            if photo.photo_id and re.fullmatch(r"[A-Za-z0-9]+", photo.photo_id)
+            else None,
             title=photo.caption,
             author=author,
             contents=contents,
             timestamp=photo.timestamp // 1000,
         )
+
+    def _page_headers(self, url: str) -> dict[str, str]:
+        if cookie := self.cookiejar.get_cookie_header_for_url(url):
+            return {**self.ios_headers, "Cookie": cookie}
+        return self.ios_headers
 
 
 class CdnUrl(Struct):
@@ -144,19 +155,19 @@ class Atlas(Struct):
 
 
 class ExtParams(Struct):
-    atlas: Atlas = field(default_factory=Atlas)
+    atlas: Atlas | None = None
 
 
 class Photo(Struct):
-    # 标题
     caption: str
     timestamp: int
-    duration: int = 0
+    photo_id: str | None = field(default=None, name="photoId")
+    duration: int | None = None
     user_name: str = field(default="未知用户", name="userName")
     head_url: str | None = field(default=None, name="headUrl")
     cover_urls: list[CdnUrl] = field(name="coverUrls", default_factory=list)
-    main_mv_urls: list[CdnUrl] = field(name="mainMvUrls", default_factory=list)
-    ext_params: ExtParams = field(name="ext_params", default_factory=ExtParams)
+    main_mv_urls: list[CdnUrl] | None = field(name="mainMvUrls", default=None)
+    ext_params: ExtParams | None = None
 
     @property
     def name(self) -> str:
@@ -168,11 +179,7 @@ class Photo(Struct):
 
     @property
     def video_url(self):
-        return choice(self.main_mv_urls).url if len(self.main_mv_urls) != 0 else None
-
-    @property
-    def img_urls(self):
-        return self.ext_params.atlas.img_urls
+        return choice(self.main_mv_urls).url if self.main_mv_urls else None
 
 
 class TusjohData(Struct):

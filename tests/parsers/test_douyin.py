@@ -8,11 +8,16 @@ import pytest
 from aiohttp import ClientError
 
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
-from data.plugins.astrbot_plugin_parser.core.models import DynamicContent
+from data.plugins.astrbot_plugin_parser.core.models import (
+    DynamicContent,
+    ImageContent,
+    MediaSource,
+)
 from data.plugins.astrbot_plugin_parser.core.parsers.douyin import (
     DouyinParser,
     ProbedVideo,
 )
+from data.plugins.astrbot_plugin_parser.core.utils import live_photo as live_photo_utils
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
 
@@ -24,6 +29,7 @@ async def test_slides_extract_static_and_animated_images(
     photo = "https://cdn.example/photo.jpg"
     still = "https://cdn.example/still.jpg"
     animation = "https://cdn.example/animation.mp4"
+    music = "https://lf9-music-east.douyinstatic.com/album.mp3"
     avatar = "https://cdn.example/avatar.jpg"
     http.get.side_effect = [
         response(
@@ -32,6 +38,7 @@ async def test_slides_extract_static_and_animated_images(
                     {
                         "desc": "Photo carousel",
                         "create_time": 1700000000,
+                        "music": {"play_url": {"url_list": [music]}},
                         "author": {
                             "nickname": "Alice",
                             "avatar_thumb": {"url_list": [avatar]},
@@ -43,7 +50,12 @@ async def test_slides_extract_static_and_animated_images(
                                 "height": 1080,
                                 "alt": "Animated scene",
                                 "video": {
-                                    "play_addr": {"url_list": [animation]},
+                                    "play_addr": {
+                                        "url_list": [
+                                            animation,
+                                            "https://cdn.example/mirror.mp4",
+                                        ]
+                                    },
                                     "cover": {"url_list": [photo]},
                                     "duration": 2000,
                                 },
@@ -69,7 +81,7 @@ async def test_slides_extract_static_and_animated_images(
     assert clip.preview.alt == "Animated scene"
     assert result.img_contents == [image]
     (group,) = result.send_groups
-    assert group.contents == [clip.preview, image, clip]
+    assert group.contents == [image, clip]
     assert clip.preview.origin in result.iter_media_sources()
     assert [call.args[0] for call in download_calls(downloader, ".jpg")] == [
         photo,
@@ -77,6 +89,146 @@ async def test_slides_extract_static_and_animated_images(
         avatar,
     ]
     assert download_calls(downloader, ".mp4")[-1].args == (animation,)
+    assert download_calls(downloader, ".mp4")[-1].kwargs["backup_urls"] == (
+        "https://cdn.example/mirror.mp4",
+    )
+    assert download_calls(downloader, ".mp3")[-1].args == (music,)
+
+
+@pytest.mark.asyncio
+async def test_live_photo_gallery_continues_music_across_clips(
+    make_parser, http, response, downloader, tmp_path, monkeypatch
+):
+    parser = make_parser(DouyinParser)
+    music = "https://lf9-music-east.douyinstatic.com/album.mp3"
+    first = "https://cdn.example/first.mp4"
+    second = "https://cdn.example/second.mp4"
+    http.get.side_effect = [
+        response(
+            status=302,
+            headers={
+                "Location": "https://www.iesdouyin.com/share/slides/7710425747160619697/"
+            },
+        ),
+        response(
+            {
+                "aweme_details": [
+                    {
+                        "desc": "Live photo gallery",
+                        "create_time": 1700000000,
+                        "author": {"nickname": "Alice"},
+                        "image_album_music_info": {"begin_time": 1250},
+                        "music": {"play_url": {"url_list": [music]}},
+                        "images": [
+                            {
+                                "video": {
+                                    "play_addr": {"url_list": [first]},
+                                    "duration": 3019,
+                                }
+                            },
+                            {"url_list": ["https://cdn.example/still.jpg"]},
+                            {
+                                "video": {
+                                    "play_addr": {"url_list": [second]},
+                                    "duration": 3042,
+                                }
+                            },
+                        ],
+                    }
+                ]
+            }
+        ),
+    ]
+    downloader.download.side_effect = lambda url, **_: MediaSource.from_path(
+        tmp_path / urlsplit(url).path.rsplit("/", 1)[-1]
+    )
+
+    async def write_clip(source, output, *, background_audio, background_start):
+        output.write_text(str(background_start), encoding="utf-8")
+
+    async def join_clips(sources, output):
+        assert [path.name for path in sources] == ["first.mp4", "second.mp4"]
+        output.touch()
+
+    monkeypatch.setattr(live_photo_utils, "concatenate_clips", join_clips)
+    monkeypatch.setattr(live_photo_utils, "write_mp4_with_aac_lc", write_clip)
+    url = CASES["douyin"]["live_photo"].url
+
+    result = await parser.parse(*parser.search_url(url))
+
+    combined = result.send_groups[0].combined_video
+    assert combined is not None
+    assert (await combined.get_path()).read_text(encoding="utf-8") == "1.25"
+    assert [
+        float((await clip.get_path()).read_text(encoding="utf-8"))
+        for clip in result.dynamic_contents
+    ] == [1.25, 4.269]
+    assert len(download_calls(downloader, ".mp3")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["matched", "unrelated", "audio-unavailable"])
+async def test_note_recovers_clips_without_replacing_share_images(
+    make_parser, monkeypatch, http, response, body_response, downloader, tmp_path, mode
+):
+    parser = make_parser(DouyinParser)
+    monkeypatch.setattr(parser, "ensure_ttwid", AsyncMock())
+    url = CASES["douyin"]["note"].url
+    work_id = urlsplit(url).path.rsplit("/", 1)[-1]
+    photo = "https://cdn.example/share.jpg"
+    clip = "https://cdn.example/h264.mp4"
+    music_url = "https://lf9-music-east.douyinstatic.com/track.mp3"
+    item = {
+        "desc": "Live photo",
+        "author": {"nickname": "Alice"},
+        "create_time": 1700000000,
+        "images": [{"uri": "photo", "url_list": [photo]}],
+    }
+    state = {"loaderData": {"note_(id)/page": {"videoInfoRes": {"item_list": [item]}}}}
+    detail = {
+        **item,
+        "aweme_id": "1234" if mode == "unrelated" else work_id,
+        "music": {"play_url": {"url_list": [music_url]}},
+        "images": [
+            {
+                "uri": "photo",
+                "url_list": ["https://cdn.example/detail.jpg"],
+                "video": {
+                    "play_addr": {"url_list": ["https://cdn.example/fallback.mp4"]},
+                    "play_addr_h264": {"url_list": [clip]},
+                },
+            }
+        ],
+    }
+    http.get.side_effect = [
+        response(html=f"<script>window._ROUTER_DATA = {json.dumps(state)}</script>"),
+        body_response(json.dumps({"aweme_detail": detail})),
+    ]
+    video_path = tmp_path / "clip.mp4"
+    if mode == "audio-unavailable":
+        downloader.download.side_effect = lambda url, **_: (
+            MediaSource(
+                AsyncMock(side_effect=ParseException("Audio unavailable")), url=url
+            )
+            if url == music_url
+            else MediaSource.from_path(video_path)
+        )
+
+    match = parser.search_url(url)
+    result = await parser.parse(*match)
+
+    assert download_calls(downloader, ".jpg")[-1].args == (photo,)
+    (media,) = result.contents
+    if mode != "unrelated":
+        assert isinstance(media, DynamicContent)
+        assert media.preview is not None
+        assert media.url == clip
+        assert download_calls(downloader, ".mp3")[-1].args == (music_url,)
+        if mode == "audio-unavailable":
+            assert await media.get_path() == video_path
+    else:
+        assert isinstance(media, ImageContent)
+        assert not download_calls(downloader, ".mp3")
 
 
 @pytest.mark.asyncio

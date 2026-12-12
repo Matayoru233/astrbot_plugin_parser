@@ -602,6 +602,42 @@
                     }
                 }
             },
+            "linuxdo": {
+                "name": "Linux DO",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "需要登录时，填写自己的 Linux DO 会话 Cookie。",
+                        "type": "text",
+                        "default": ""
+                    }
+                }
+            },
+            "taptap": {
+                "name": "TapTap",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    }
+                }
+            },
             "v2ex": {
                 "name": "V2EX",
                 "items": {
@@ -921,12 +957,6 @@
                         "description": "使用代理",
                         "type": "bool",
                         "default": true
-                    },
-                    "cookies": {
-                        "description": "Cookies",
-                        "hint": "选填",
-                        "type": "text",
-                        "default": ""
                     }
                 }
             },

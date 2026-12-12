@@ -171,6 +171,12 @@ class BilibiliParser(BaseParser):
 
     @handle("BV", r"^(?P<bvid>BV[0-9a-zA-Z]{10})(?:\s)?(?P<page_num>\d{1,3})?$")
     @handle(
+        "bilibili.com/list/watchlater",
+        r"(?<![\w.@/-])(?:https?://)?(?:www\.)?bilibili\.com/list/watchlater/?"
+        r"\?(?:[^&#\s<>\"']*&)*?bvid=(?P<bvid>BV[0-9a-zA-Z]{10})"
+        r"(?=$|[&#\s<>\"')\]，。！？])",
+    )
+    @handle(
         "/BV",
         r"bilibili\.com/(?:(?:video|[a-z]{2}(?:-[A-Za-z0-9]+)?)/)*"
         r"(?P<bvid>BV[0-9a-zA-Z]{10})" + _VIDEO_PAGE_QUERY,
@@ -178,7 +184,7 @@ class BilibiliParser(BaseParser):
     async def _parse_bv(self, searched: Match[str]):
         """解析视频信息"""
         bvid = str(searched.group("bvid"))
-        page_num = int(searched.group("page_num") or 1)
+        page_num = int(searched.groupdict().get("page_num") or 1)
 
         return await self.parse_video(bvid=bvid, page_num=page_num)
 
@@ -359,6 +365,7 @@ class BilibiliParser(BaseParser):
                     output_path=output_path,
                     video_backups=video_urls[1:],
                     audio_backups=audio_urls[1:],
+                    check_total_size=True,
                 )
             except DownloadLimitException:
                 raise

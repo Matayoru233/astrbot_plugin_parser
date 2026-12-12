@@ -17,6 +17,8 @@ from ..models import (
     ParseResultKwargs,
     Platform,
     SearchResult,
+    SendGroup,
+    TextContent,
 )
 from ..models.login import LoginCredential
 from ..utils.redirect import resolve_redirect
@@ -200,3 +202,15 @@ class BaseParser:
     def result(cls, **kwargs: Unpack[ParseResultKwargs]) -> ParseResult:
         """构建解析结果"""
         return ParseResult(platform=cls.platform, **kwargs)
+
+    def _with_chat_text(self, result: ParseResult) -> ParseResult:
+        if self.cfg.send.render_card or not (result.contents or result.repost):
+            return result
+        group = SendGroup()
+        post = result
+        while post is not None:
+            summary = "\n".join(part for part in (post.header, post.text) if part)
+            group.contents.extend([TextContent(summary), *post.contents])
+            post = post.repost
+        result.send_groups.append(group)
+        return result

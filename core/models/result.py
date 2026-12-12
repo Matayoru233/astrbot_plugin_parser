@@ -66,6 +66,8 @@ class SendGroup:
     """Force or skip merged forwarding, or use the configured threshold when None."""
     render_card: bool | None = None
     """Include or skip the preview card, or use the sender default when None."""
+    combined_video: VideoContent | None = None
+    """Optional video to use in place of this group's live photo clips."""
 
 
 @dataclass(repr=False, slots=True)

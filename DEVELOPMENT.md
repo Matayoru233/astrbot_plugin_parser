@@ -67,6 +67,10 @@ astrbot_plugin_parser/
 
 搜索无需新增平台级全局开关。仅启用并实现搜索接口的平台会被列出；平台专属的 Cookie 或结果数量设置按需放入对应解析器配置。新增搜索逻辑时，在 `tests/parsers/` 添加离线响应归一化、解析器委托和失败响应用例，并更新 README 与变更日志。
 
+## 实况照片
+
+解析器可用 `live_photo()` 配对短片和静态预览。需要合并时，可将原始短片和可选配乐交给 `combine_live_photos()`，再把返回值放入 `SendGroup.combined_video`。在解析结果和发送组中保留同一批短片对象，聊天和 WebUI 就能在合成失败或超限时回退到分段。 [实况照片工具](core/utils/live_photo.py) · [发送组模型](core/models/result.py)
+
 ## 新增平台
 
 ### 1. 实现解析器
@@ -344,11 +348,11 @@ python -m pytest -q data/plugins/astrbot_plugin_parser/tests
 python -m pytest -q data/plugins/astrbot_plugin_parser/tests --cov=data.plugins.astrbot_plugin_parser --cov-report=term-missing
 ```
 
-解析样本统一维护在 `tests/parsers/cases.toml`，使用 `[平台.场景]` 命名。`url` 填用户会提交的原始输入，可以是链接、分享文案或作品号，`desc` 用一句话说明测试目的。新增记录会自动纳入离线匹配测试，设置 `reject = true` 可验证指定平台会拒绝该输入。B 站分集用例可用 `expected_part` 指定应选中的分集。换链时保留 `desc` 描述的场景特征。 [链接样本](tests/parsers/cases.toml) · [离线匹配测试](tests/parsers/test_cases.py)
+解析样本统一维护在 `tests/parsers/cases.toml`，使用 `[平台.场景]` 命名。`url` 填平台支持的原始输入，可以是链接、分享文案或作品号，`desc` 用一句话说明测试目的。新增记录会自动纳入离线匹配测试。B 站分集用例可用 `expected_part` 指定应选中的分集。换链时保留 `desc` 描述的场景特征。 [链接样本](tests/parsers/cases.toml) · [离线匹配测试](tests/parsers/test_cases.py)
 
 可公开访问的链接可加 `live = true`，让同一条记录参与在线冒烟。指定 `media = "video"` 等媒体类型可验证解析结果包含对应内容。默认测试使用离线样本、模拟响应和本地 HTTP 服务。在线冒烟需要可访问上游平台的网络，可按平台或场景筛选。 [在线冒烟测试](tests/smoke/test_live.py)
 
-WebUI 输入框旁的「测试链接」菜单列出 `cases.toml` 中当前平台的全部样例。带 `reject = true` 的样例标记为「预期拒绝」。点击样例会用当前平台的配置在线解析。 [链接样本](tests/parsers/cases.toml)
+WebUI 输入框旁的「测试链接」菜单列出 `cases.toml` 中当前平台的样例。点击样例会用当前平台的配置在线解析。 [链接样本](tests/parsers/cases.toml)
 
 ```bash
 python -m pytest -q data/plugins/astrbot_plugin_parser/tests/smoke/test_live.py --live-parser -k bilibili

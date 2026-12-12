@@ -10,6 +10,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from data.plugins.astrbot_plugin_parser.core import sender as sender_module
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.models import (
+    DynamicContent,
     ImageContent,
     MediaSource,
     ParseResult,
@@ -80,6 +81,76 @@ async def test_send_keeps_remaining_attachments_after_failures(
         for segment in chain
         if isinstance(segment, (Image, Video))
     ] == [good_image.as_uri(), good_video.as_uri()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("also_sent", [False, True], ids=["fallback", "no-duplicate"])
+async def test_live_photo_sends_still_once_on_clip_failure(
+    make_parser_config, tmp_path, also_sent
+):
+    config = make_parser_config("douyin")
+    config.send.show_download_fail_tip = True
+    sender = sender_module.MessageSender(config, ParserService(config))
+    still_path = tmp_path / "still.jpg"
+    still_path.write_bytes(b"still")
+    still = ImageContent(MediaSource.from_path(still_path))
+    broken = AsyncMock(side_effect=ParseException("clip unavailable"))
+    clip = DynamicContent(MediaSource(broken), preview=still)
+    result = ParseResult(
+        Platform("douyin", "Douyin"),
+        contents=[clip],
+        send_groups=[SendGroup(contents=[still, clip])] if also_sent else [],
+    )
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+
+    assert await sender.send_parse_result(event, result)
+
+    event.send.assert_awaited_once()
+    (image,) = event.send.call_args.args[0]
+    assert isinstance(image, Image) and image.file == still_path.as_uri()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("combined_state", ["ready", "failed", "too-large"])
+async def test_send_combined_live_photos_with_split_fallback(
+    make_parser_config, tmp_path, monkeypatch, combined_state
+):
+    config = make_parser_config("douyin")
+    config.max_size = 10
+    config.send.show_download_fail_tip = True
+    sender = sender_module.MessageSender(config, ParserService(config))
+    monkeypatch.setattr(
+        sender_module,
+        "transcode_video_audio_to_lc",
+        AsyncMock(side_effect=lambda path: path),
+    )
+    split_paths = [tmp_path / f"clip-{index}.mp4" for index in range(2)]
+    for path in split_paths:
+        path.write_bytes(b"clip")
+    combined_path = tmp_path / "combined.mp4"
+    if combined_state == "failed":
+        merged = MediaSource(AsyncMock(side_effect=RuntimeError("Encode failed")))
+    else:
+        combined_path.write_bytes(b"x" * (20 if combined_state == "too-large" else 5))
+        merged = MediaSource.from_path(combined_path)
+    clips = [DynamicContent(MediaSource.from_path(path)) for path in split_paths]
+    result = ParseResult(
+        Platform("test", "Test"),
+        contents=clips,
+        send_groups=[SendGroup(contents=clips, combined_video=VideoContent(merged))],
+    )
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+
+    assert await sender.send_parse_result(event, result)
+
+    segments = [
+        segment for call in event.send.call_args_list for segment in call.args[0]
+    ]
+    expected = [combined_path] if combined_state == "ready" else split_paths
+    assert all(isinstance(segment, Video) for segment in segments)
+    assert [segment.file for segment in segments] == [
+        path.as_uri() for path in expected
+    ]
 
 
 @pytest.mark.asyncio

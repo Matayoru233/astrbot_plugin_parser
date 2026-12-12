@@ -4,6 +4,7 @@ from urllib.parse import parse_qs, urlparse
 
 from msgspec import Struct, field
 
+from ...utils.url import is_trusted_https_url
 from ..base import ParseException
 
 
@@ -35,6 +36,7 @@ class Cover(Struct):
 
 class Video(Struct):
     play_addr: PlayAddr
+    play_addr_h264: PlayAddr | None = None
     cover: Cover | None = None
     duration: int = 0
 
@@ -42,9 +44,32 @@ class Video(Struct):
 class Image(Struct):
     video: Video | None = None
     url_list: list[str] = field(default_factory=list)
+    uri: str | None = None
     width: int | None = None
     height: int | None = None
     alt: str | None = None
+
+    @property
+    def clip_urls(self) -> tuple[str, ...]:
+        """Return distinct clip URLs with H.264 first when available."""
+        if not self.video:
+            return ()
+        h264 = self.video.play_addr_h264
+        return tuple(
+            dict.fromkeys(
+                [*(h264.url_list if h264 else ()), *self.video.play_addr.url_list]
+            )
+        )
+
+
+class Music(Struct):
+    play_url: PlayAddr | None = None
+    is_restricted: bool = False
+    mute_share: bool = False
+
+
+class AlbumMusic(Struct):
+    begin_time: float = 0.0
 
 
 class VideoData(Struct):
@@ -53,6 +78,25 @@ class VideoData(Struct):
     desc: str
     images: list[Image] | None = None
     video: Video | None = None
+    aweme_id: str | None = None
+    music: Music | None = None
+    image_album_music_info: AlbumMusic | None = None
+
+    @property
+    def music_urls(self) -> tuple[str, ...]:
+        """Return the playable background track addresses supplied by Douyin."""
+        music = self.music
+        if not music or music.mute_share or music.is_restricted or not music.play_url:
+            return ()
+        address = music.play_url
+        domains = ("douyinstatic.com", "douyinvod.com", "douyin.com", "snssdk.com")
+        return tuple(
+            dict.fromkeys(
+                url
+                for url in (*address.url_list, address.uri)
+                if url and is_trusted_https_url(url, domains)
+            )
+        )
 
     @property
     def video_url(self) -> str | None:
@@ -80,6 +124,10 @@ class VideoData(Struct):
         if self.video and self.video.cover and self.video.cover.url_list:
             return choice(self.video.cover.url_list)
         return None
+
+
+class WorkDetail(Struct):
+    aweme_detail: VideoData | None = None
 
 
 class VideoInfoRes(Struct):

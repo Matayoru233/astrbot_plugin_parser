@@ -93,6 +93,17 @@
     "use_proxy": false
   },
   {
+    "__template_key": "linuxdo",
+    "enable": false,
+    "use_proxy": false,
+    "cookies": ""
+  },
+  {
+    "__template_key": "taptap",
+    "enable": false,
+    "use_proxy": false
+  },
+  {
     "__template_key": "v2ex",
     "enable": false,
     "use_proxy": false
@@ -198,8 +209,7 @@
   {
     "__template_key": "x",
     "enable": false,
-    "use_proxy": true,
-    "cookies": ""
+    "use_proxy": true
   },
   {
     "__template_key": "youtube",

@@ -1,6 +1,6 @@
 """Download media over HTTP using aiohttp."""
 
-from asyncio import ensure_future, gather
+from asyncio import ensure_future, gather, timeout
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -183,6 +183,7 @@ class AiohttpDownloader(BaseDownloader):
         headers: dict[str, str] | None = None,
         video_backups: tuple[str, ...] = (),
         audio_backups: tuple[str, ...] = (),
+        check_total_size: bool = False,
     ) -> Path:
         """Download and merge separate video and audio streams.
 
@@ -193,10 +194,41 @@ class AiohttpDownloader(BaseDownloader):
             headers: Request headers for both streams.
             video_backups: Alternate URLs for the video stream.
             audio_backups: Alternate URLs for the audio stream.
+            check_total_size: Check the combined track size before downloading.
 
         Returns:
             Path to the merged media.
         """
+        if check_total_size:
+            request_headers = self.default_headers if headers is None else headers
+
+            async def probe(url: str) -> int:
+                try:
+                    async with (
+                        timeout(3),
+                        self.client.head(
+                            url,
+                            headers={**request_headers, "Accept-Encoding": "identity"},
+                            allow_redirects=True,
+                        ) as response,
+                    ):
+                        if (
+                            response.status == 200
+                            and response.headers.get(
+                                "Content-Encoding", "identity"
+                            ).lower()
+                            == "identity"
+                            and response.content_length
+                        ):
+                            return response.content_length
+                except (ClientError, TimeoutError):
+                    pass
+                return 0
+
+            sizes = await gather(probe(v_url), probe(a_url))
+            if sum(sizes) > self.cfg.max_size:
+                raise SizeLimitException
+
         # Stage the tracks per merge so cleanup never removes another caller's input.
         with TemporaryDirectory(dir=self.cfg.temp_dir) as directory:
             staging_dir = Path(Path(directory).name)

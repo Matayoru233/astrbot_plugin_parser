@@ -8,7 +8,12 @@ from urllib.parse import urlparse
 from ...config import PluginConfig
 from ...constants import COMMON_HEADER
 from ...downloaders import AiohttpDownloader, YtDlpDownloader
-from ...exception import LoginRequiredError, ParseException, VerificationRequiredError
+from ...exception import (
+    ContentUnavailableError,
+    LoginRequiredError,
+    ParseException,
+    VerificationRequiredError,
+)
 from ...models import (
     Author,
     Content,
@@ -18,6 +23,7 @@ from ...models import (
     TextContent,
     VideoContent,
 )
+from ...utils.live_photo import live_photo
 from ..base import BaseParser, handle
 from . import game, post
 from .constants import API_BASE_URL, V4_DATA, V4_EP
@@ -71,6 +77,12 @@ class XiaoheiheParser(BaseParser):
         return await self._parse_bbs_by_link_id(searched.group("link_id"))
 
     @handle(
+        "xiaoheihe.cn/bbs/post_share",
+        r"(?<![\w.@/-])(?:https?://)?(?:www\.)?xiaoheihe\.cn/bbs/post_share"
+        r"\?(?:[^&#\s<>\"']*&)*?link_id=(?P<link_id>[0-9A-Za-z]+)"
+        r"(?=$|[&#\s<>\"')\]，。！？])",
+    )
+    @handle(
         "api.xiaoheihe.cn/v3/bbs/app/api/web/share",
         r"api\.xiaoheihe\.cn/v3/bbs/app/api/web/share\?[A-Za-z0-9._%&+=/#@?;-]*link_id=(?P<link_id>[0-9a-z]+)",
     )
@@ -113,9 +125,9 @@ class XiaoheiheParser(BaseParser):
             is not False,
         )
         body_text = "\n\n".join(
-            value for kind, value in segments if kind == "text"
+            segment.value for segment in segments if segment.kind == "text"
         ).strip()
-        image_urls = [value for kind, value in segments if kind == "image"]
+        image_urls = [segment.value for segment in segments if segment.kind == "image"]
         video_content = self._build_video_content(link)
         show_body_text = bool(getattr(self.mycfg, "show_body_text", False))
 
@@ -124,35 +136,23 @@ class XiaoheiheParser(BaseParser):
         # 因此仅将显式的 False 视为关闭，None（未配置）按默认开启处理。
         mixed_layout = getattr(self.mycfg, "mixed_layout", None) is not False
         contents: list[Content] = []
-
-        if mixed_layout:
-            # 图文混排：文字块与图片块按原文顺序交错
-            for kind, value in segments:
-                if kind == "image":
-                    contents.append(
-                        ImageContent(
-                            self.downloader.download(value, default_suffix=".jpg")
-                        )
-                    )
-                elif kind == "text" and show_body_text:
-                    contents.append(TextContent(value))
-            if video_content is not None:
-                contents.append(video_content)
-        else:
-            # 旧排版：先发完全部图片（含视频），再统一发文字
-            for kind, value in segments:
-                if kind == "image":
-                    contents.append(
-                        ImageContent(
-                            self.downloader.download(value, default_suffix=".jpg")
-                        )
-                    )
-            if video_content is not None:
-                contents.append(video_content)
-            if show_body_text:
-                for kind, value in segments:
-                    if kind == "text":
-                        contents.append(TextContent(value))
+        trailing_text: list[TextContent] = []
+        for segment in segments:
+            if segment.kind == "image":
+                preview = ImageContent(
+                    self.downloader.download(segment.value, default_suffix=".jpg")
+                )
+                contents.append(
+                    live_photo(self.downloader, segment.clip_url, preview)
+                    if segment.clip_url
+                    else preview
+                )
+            elif show_body_text:
+                text_items = contents if mixed_layout else trailing_text
+                text_items.append(TextContent(segment.value))
+        if video_content is not None:
+            contents.append(video_content)
+        contents.extend(trailing_text)
 
         send_groups: list[SendGroup] = []
         primary_contents = [
@@ -387,6 +387,9 @@ class XiaoheiheParser(BaseParser):
         if status == "show_captcha":
             raise VerificationRequiredError("小黑盒要求完成验证码验证后才能访问帖子")
         if status != "ok":
+            message = payload.get("msg")
+            if isinstance(message, str) and "私密内容" in message:
+                raise ContentUnavailableError(message)
             raise ParseException(f"小黑盒 link/tree 请求失败: {status}")
         result = payload.get("result")
         if not isinstance(result, dict):

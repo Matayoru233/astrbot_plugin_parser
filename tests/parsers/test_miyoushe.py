@@ -87,3 +87,61 @@ async def test_rejects_a_response_for_a_different_post(
     parser = make_parser(MiyousheParser)
     with pytest.raises(ContentUnavailableError):
         await parser.parse(*parser.search_url(url))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("region", ["cn_gf01", "cn_qd01"])
+async def test_ugc_level_checks_region_and_loads_published_media(
+    make_parser, http, body_response, downloader, region
+):
+    url = CASES["miyoushe"]["ugc_level"].url
+    level_id = "28498621183"
+    image = "https://ugc-upload.mihoyo.com/pictures/preview.png"
+    video = "https://prod-vod-sign.miyoushe.com/video.mp4"
+    info = {
+        "level_id": level_id,
+        "region": region,
+        "level_name": "Star Realm",
+        "level_intro": "About the level",
+        "desc": "About the level",
+        "images": [{"url": image}],
+        "video_info": {"video_url": video, "video_cover": image},
+    }
+    http.post.side_effect = [
+        body_response(
+            json.dumps(
+                {
+                    "retcode": 0,
+                    "data": {
+                        "resp_map": {
+                            "level_detail": {
+                                "data": {"level_detail_response": {"level_info": info}}
+                            },
+                            "developer_info": {
+                                "data": {
+                                    "developer_news_response": {
+                                        "developer": {
+                                            "mys_user_info": {"nickname": "Creator"}
+                                        }
+                                    }
+                                }
+                            },
+                        }
+                    },
+                }
+            )
+        )
+    ]
+    parser = make_parser(MiyousheParser)
+    if region != "cn_gf01":
+        with pytest.raises(ContentUnavailableError):
+            await parser.parse(*parser.search_url(url))
+        return
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.url == url
+    assert result.title == "Star Realm" and result.text == "About the level"
+    assert result.author and result.author.name == "Creator"
+    assert list(map(type, result.contents)) == [ImageContent, VideoContent]
+    assert download_calls(downloader, ".mp4")[-1].args == (video,)
+    assert http.post.call_args.kwargs["json"]["level_id"] == int(level_id)
