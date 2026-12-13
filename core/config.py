@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import zoneinfo
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
@@ -260,18 +259,11 @@ class PluginConfig(ConfigNode):
         self.temp_dir = Path(get_astrbot_temp_path())
         self.cookie_dir = self.data_dir / "cookies"
         self.cookie_dir.mkdir(parents=True, exist_ok=True)
-        self.default_template_file = self.plugin_dir / "default_template.json"
         self.sample_file = self.plugin_dir / "tests" / "parsers" / "cases.toml"
         self.resource_dir = self.plugin_dir / "resources"
         self.logo_dir = self.plugin_dir / "views" / "parser" / "logos"
         self.video_button_path = self.resource_dir / "media_button.png"
         self.font_path = self.resource_dir / "HYSongYunLangHeiW-1.ttf"
-
-        if not self.parsers_template:
-            self.parsers_template[:] = self.load_parser_template(
-                self.default_template_file
-            )
-            self.save_config()
 
         self.parser = ParserConfig(self.parsers_template)
 
@@ -294,17 +286,6 @@ class PluginConfig(ConfigNode):
             item.cookies = previous
             raise
         return True
-
-    @staticmethod
-    def load_parser_template(file: Path) -> list[dict[str, Any]]:
-        try:
-            with file.open(encoding="utf-8-sig") as f:
-                template = json.loads(f.read())
-                logger.info(f"template loaded: {file}")
-                return template
-        except Exception as e:
-            logger.error(f"template loaded failed: {e}")
-            return []
 
     def add_blacklist(self, umo: str):
         if umo not in self.rules.blacklist:

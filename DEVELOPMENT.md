@@ -46,8 +46,7 @@ astrbot_plugin_parser/
 │   ├── smoke/                       # 手动启用的在线冒烟测试
 │   ├── test_main_*.py               # main.py 的消息与命令入口
 │   └── test_<module>.py             # core 顶层模块，例如 test_web_controller.py
-├── _conf_schema.json               # AstrBot 配置项定义
-├── default_template.json           # 首次初始化的平台配置和启用名单
+├── _conf_schema.json               # AstrBot 配置项定义和初始平台条目
 ├── metadata.yaml                   # 插件元数据和入口声明
 ├── requirements.txt                # 插件额外依赖
 ├── README.md                       # 面向使用者的说明
@@ -55,7 +54,7 @@ astrbot_plugin_parser/
 └── CHANGELOG.md                    # 插件变更记录
 ```
 
-新增平台时，解析实现从 `core/parsers/` 开始。导入新解析器后，`ParserService` 会发现其 `BaseParser` 子类，并按配置实例化已启用的平台。平台的配置定义分别位于 `_conf_schema.json` 和 `default_template.json`，配置读取类型位于 `core/config.py`。解析结果与消息发送格式优先复用 `core/models/` 中的模型，媒体下载优先复用 `core/downloaders/`。
+新增平台时，解析实现从 `core/parsers/` 开始。导入新解析器后，`ParserService` 会发现其 `BaseParser` 子类，并按配置实例化已启用的平台。平台模板和默认条目位于 `_conf_schema.json`，配置读取类型位于 `core/config.py`。解析结果与消息发送格式优先复用 `core/models/` 中的模型，媒体下载优先复用 `core/downloaders/`。
 
 如果新增或修改 WebUI 能力，入口分别在 `core/web_controller.py`、`views/parser/` 和 `main.py`。WebUI 接口回归测试放在 `tests/test_web_controller.py`，平台解析回归测试放在 `tests/parsers/`，链接输入样本统一维护在 `tests/parsers/cases.toml`。
 
@@ -100,10 +99,10 @@ astrbot_plugin_parser/
 
 ### 4. 加入初始配置
 
-解析器列表为空时，插件用 `default_template.json` 初始化平台配置。已有配置可在 AstrBot 插件设置的「解析器」列表中手动添加或启用平台，保存后重新加载插件。该文件由标准 JSON 解析器读取，维护说明写在本节。 [初始配置](default_template.json)
+在 `parsers_template.default` 数组中添加初始条目，将 `__template_key` 设为对应平台的模板键。AstrBot 首次创建插件配置或补齐缺失的解析器列表时会填入这组条目。已有列表会保留，包括手动清空的列表。可在 AstrBot 插件设置的「解析器」中添加或启用平台。 [配置 Schema](_conf_schema.json)
 
 - 每个条目都显式填写布尔值 `enable`。新增平台一律填 `"enable": false`，用户可按需启用。
-- 默认启用名单限于国内普通用户日常分享链接的主流平台。当前名单为 B 站、抖音、快手、小红书、微博、知乎和微信公众号。
+- 默认启用名单限于国内普通用户日常分享链接的主流平台。
 - 主要面向特定圈子或专业用途的平台，以及常用链接依赖代理、额外登录态或独立服务的平台，默认填 `"enable": false`。
 - 调整启用名单时，在 PR 中说明平台的日常使用场景，以及新用户能否用公开链接直接解析，再同步更新 README 的配置说明。
 
