@@ -115,7 +115,10 @@ _✨ 万能解析 ✨_
 
 本插件已支持面板操作，方便使用和快速测试，在 AstrBot 控制台打开「万能解析」插件页即可体验。
 
-<img width="1185" height="988" alt="tmpAD9B" src="https://github.com/user-attachments/assets/d8a4869d-7f4e-4218-8450-a0ca3202fffb" />
+<p align="center">
+  <img width="43%" alt="WebUI 展示图 1" src="https://github.com/user-attachments/assets/d8a4869d-7f4e-4218-8450-a0ca3202fffb" />
+  <img width="54%" alt="WebUI 展示图 2" src="https://github.com/user-attachments/assets/6d4cfd36-9eb5-4070-aa4c-f9c73dceb013" />
+</p>
 
 ---
 
