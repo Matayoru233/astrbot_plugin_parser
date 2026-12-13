@@ -75,6 +75,11 @@ QQ_CARD_ASSET_KEYS = {
 }
 QQ_CARD_FIELD_RE = re.compile(r"^\s*([a-zA-Z0-9_]+)\s*[:：]\s*(.+)$")
 
+# Bound decoded card payloads so an oversized card cannot block the event loop or
+# exhaust memory while its fields are collected.
+_CARD_JSON_MAX_BYTES = 256 * 1024
+_CARD_LIST_MAX_ITEMS = 32
+
 # Fields that describe where a share card comes from, used to identify its platform
 # when the card carries no usable target link. Only explicit source/application
 # fields are used; free-form descriptions and titles must not identify a platform.
@@ -93,7 +98,9 @@ QQ_SHARE_TITLE_KEYS = ("title", "summary", "brief", "prompt")
 QQ_SHARE_TITLE_PREFIX_RE = re.compile(
     r"^\[(?:QQ小程序|QQ小程|小程序|分享[^\]]*|卡片消息)\]\s*"
 )
-_ZW_RE = re.compile("[\u200b-\u200f\u202a-\u202e\ufeff]")
+# Remove only invisible/format characters that cannot distinguish titles. ZWJ
+# (U+200D) and ZWNJ (U+200C) are meaningful (e.g. emoji sequences) and kept.
+_ZW_RE = re.compile("[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
 # Media platforms a title-only card may be resolved against. Only platforms whose
 # parser implements search can actually be used.
 QQ_SHARE_PLATFORMS = (("bilibili", re.compile(r"哔哩|bilibili|b站", re.IGNORECASE)),)
@@ -131,13 +138,13 @@ def extract_qqchannel_card(data: object) -> QQChannelCard | None:
         if not pending:
             return None
         payload = pending.pop()
-        if isinstance(payload, str) and len(payload) <= 256 * 1024:
+        if isinstance(payload, str) and len(payload) <= _CARD_JSON_MAX_BYTES:
             try:
                 pending.append(json.loads(payload))
             except (ValueError, RecursionError):
                 continue
         elif isinstance(payload, list):
-            pending.extend(reversed(payload[:32]))
+            pending.extend(reversed(payload[:_CARD_LIST_MAX_ITEMS]))
         elif isinstance(payload, dict):
             meta = payload.get("meta")
             feed = meta.get("feed") if isinstance(meta, dict) else None
@@ -303,8 +310,12 @@ def extract_qq_card_url(text: str, raw_data: object = None) -> str | None:
                 if key.lower() not in QQ_CARD_ASSET_KEYS
             )
         elif isinstance(node, list):
-            pending.extend(reversed(node))
-        elif isinstance(node, str) and node.lstrip().startswith(("{", "[")):
+            pending.extend(reversed(node[:_CARD_LIST_MAX_ITEMS]))
+        elif (
+            isinstance(node, str)
+            and len(node) <= _CARD_JSON_MAX_BYTES
+            and node.lstrip().startswith(("{", "["))
+        ):
             try:
                 pending.append(json.loads(node))
             except (ValueError, RecursionError):
@@ -356,8 +367,12 @@ def _collect_share_fields(
                 elif isinstance(item, (dict, list)):
                     pending.append(item)
         elif isinstance(node, list):
-            pending.extend(reversed(node))
-        elif isinstance(node, str) and node.lstrip().startswith(("{", "[")):
+            pending.extend(reversed(node[:_CARD_LIST_MAX_ITEMS]))
+        elif (
+            isinstance(node, str)
+            and len(node) <= _CARD_JSON_MAX_BYTES
+            and node.lstrip().startswith(("{", "["))
+        ):
             try:
                 pending.append(json.loads(node))
             except (ValueError, RecursionError):
@@ -428,7 +443,7 @@ def search_title_keywords(title: str) -> list[str]:
     )
     keywords: list[str] = []
     for value in values:
-        if len(value) >= 2 and value not in keywords:
+        if value and value not in keywords:
             keywords.append(value)
         if len(keywords) >= _MAX_SEARCH_KEYWORDS:
             break

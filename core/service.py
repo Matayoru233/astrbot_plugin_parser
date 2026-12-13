@@ -395,6 +395,10 @@ class ParserService:
                     logger.warning(
                         f"[parser] Skipping duplicate resource: {resource_id}"
                     )
+                    if search_fallback:
+                        # The resource already exists; cool down this title card too
+                        # so repeated copies do not search and parse it again.
+                        self._debouncer.record(session_id, link_key)
                     return None
                 if send_result is not None and not await send_result(result):
                     return None
