@@ -1,10 +1,14 @@
+import asyncio
+from collections.abc import Mapping
 from contextlib import suppress
+from itertools import chain
 from re import Match
 from sys import platform as sys_platform
 from typing import ClassVar
 from urllib.parse import urlparse
 
 from bilibili_api import get_selected_client, request_settings, select_client
+from bilibili_api.comment import CommentResourceType, OrderType, get_comments_lazy
 from bilibili_api.exceptions import ApiException
 from bilibili_api.opus import Opus
 from bilibili_api.video import MP4StreamDownloadURL, Video, VideoCodecs, VideoQuality
@@ -23,6 +27,7 @@ from ...exception import (
 )
 from ...models import (
     Author,
+    Comment,
     Content,
     GraphicsContent,
     ImageContent,
@@ -31,8 +36,10 @@ from ...models import (
     Platform,
     SearchResult,
     SendGroup,
+    StickerContent,
     VideoContent,
 )
+from ...utils.comments import comment_media_url, parse_comment_count, split_comment_body
 from ..base import BaseParser, ParseException, handle
 from .api import BilibiliApiClient
 from .common import VIDEO_BASE_URL, WEB_BASE_URL
@@ -52,6 +59,7 @@ _VIDEO_PAGE_QUERY = (
     r"/?(?:\?(?:[^&#\s<>\"'()\[\]，。；！？）】》」』]*&)*?"
     r"p=(?P<page_num>[0-9]{1,3})(?=$|[&#\s<>\"'()\[\]，。；！？）】》」』]))?"
 )
+_COMMENT_MEDIA_DOMAINS = ("hdslb.com", "bilibili.com")
 
 
 def _is_pcdn_url(url: str) -> bool:
@@ -413,6 +421,7 @@ class BilibiliParser(BaseParser):
             dimensions=dimensions,
         )
 
+        comments, comment_count = await self._fetch_video_comments(video)
         return self.result(
             url=url,
             title=page_info.title,
@@ -420,7 +429,157 @@ class BilibiliParser(BaseParser):
             text=text,
             author=author,
             contents=[video_content],
+            comments=comments,
+            comment_count=comment_count
+            if comment_count is not None
+            else video_info.stat.reply,
             extra={"info": ai_summary} if ai_summary else {},
+        )
+
+    async def _fetch_video_comments(
+        self, video: Video
+    ) -> tuple[list[Comment], int | None]:
+        limit = self.cfg.rules.max_comments or 0
+        if limit <= 0:
+            return [], None
+
+        aid = video.get_aid()
+        try:
+            async with asyncio.timeout(self.cfg.network.common_timeout):
+                payload = await get_comments_lazy(
+                    aid,
+                    CommentResourceType.VIDEO,
+                    order=OrderType.LIKE,
+                    credential=video.credential,
+                )
+        except Exception as exc:
+            logger.warning(
+                "Bilibili comments request failed for av%s (%s)",
+                aid,
+                type(exc).__name__,
+            )
+            return [], None
+
+        if not isinstance(payload, dict):
+            return [], None
+        cursor = payload.get("cursor")
+        total = (
+            parse_comment_count(cursor.get("all_count"))
+            if isinstance(cursor, dict)
+            else None
+        )
+        top = payload.get("top")
+        pinned = (top.get("upper"), top.get("admin")) if isinstance(top, dict) else ()
+        pinned_ids = {
+            str(reply.get("rpid_str") or reply.get("rpid"))
+            for reply in pinned
+            if isinstance(reply, dict)
+        }
+        top_replies = payload.get("top_replies")
+        replies = payload.get("replies")
+        comments: list[Comment] = []
+        seen_ids: set[str] = set()
+        for reply in chain(
+            pinned,
+            top_replies if isinstance(top_replies, list) else (),
+            replies if isinstance(replies, list) else (),
+        ):
+            if not isinstance(reply, dict):
+                continue
+            reply_id = reply.get("rpid_str") or reply.get("rpid")
+            if not reply_id or str(reply_id) in seen_ids:
+                continue
+            comment = self._read_comment(reply, pinned=str(reply_id) in pinned_ids)
+            if comment is None:
+                continue
+            comments.append(comment)
+            seen_ids.add(str(reply_id))
+            if len(comments) == limit:
+                break
+        return comments, total
+
+    def _read_comment(
+        self,
+        reply: Mapping[str, object],
+        *,
+        pinned: bool = False,
+        include_replies: bool = True,
+    ) -> Comment | None:
+        content = reply.get("content")
+        if not isinstance(content, dict):
+            return None
+        raw_text = content.get("message")
+        message = raw_text.strip() if isinstance(raw_text, str) else ""
+        pictures = []
+        if isinstance(items := content.get("pictures"), list):
+            for picture in items:
+                if isinstance(picture, dict) and (
+                    url := comment_media_url(
+                        picture.get("img_src"), _COMMENT_MEDIA_DOMAINS
+                    )
+                ):
+                    pictures.append(
+                        self.downloader.download(url, default_suffix=".jpg")
+                    )
+        if not message and not pictures:
+            return None
+
+        stickers = {}
+        if isinstance(items := content.get("emote"), dict):
+            for token, item in items.items():
+                if (
+                    token
+                    and token in message
+                    and isinstance(item, dict)
+                    and (
+                        url := comment_media_url(
+                            item.get("url"), _COMMENT_MEDIA_DOMAINS
+                        )
+                    )
+                ):
+                    stickers[token] = StickerContent(
+                        self.downloader.download(url, default_suffix=".png"), token
+                    )
+
+        replies = ()
+        if include_replies and isinstance(items := reply.get("replies"), list):
+            replies = tuple(
+                child
+                for item in items
+                if isinstance(item, dict)
+                and (child := self._read_comment(item, include_replies=False))
+                is not None
+            )
+        member = reply.get("member")
+        author = member.get("uname") if isinstance(member, dict) else None
+        avatar_url = (
+            comment_media_url(member.get("avatar"), _COMMENT_MEDIA_DOMAINS)
+            if isinstance(member, dict)
+            else None
+        )
+        control = reply.get("reply_control")
+        location = control.get("location") if isinstance(control, dict) else None
+        up_action = reply.get("up_action")
+        reply_count = parse_comment_count(reply.get("count"))
+        return Comment(
+            author=(author.strip() or "匿名用户")
+            if isinstance(author, str)
+            else "匿名用户",
+            text=message,
+            timestamp=parse_comment_count(reply.get("ctime")),
+            like_count=parse_comment_count(reply.get("like")),
+            avatar=self.downloader.download(avatar_url, default_suffix=".jpg")
+            if avatar_url
+            else None,
+            pictures=tuple(pictures),
+            body=split_comment_body(message, stickers) if stickers else (),
+            replies=replies,
+            reply_count=reply_count
+            if reply_count is not None
+            else parse_comment_count(reply.get("rcount")),
+            location=location.strip() if isinstance(location, str) else "",
+            pinned=pinned,
+            author_liked=isinstance(up_action, dict) and up_action.get("like") is True,
         )
 
     async def parse_dynamic(self, dynamic_id: int) -> ParseResult:

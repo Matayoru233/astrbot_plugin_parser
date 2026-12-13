@@ -28,7 +28,7 @@ def card_body(
             [
                 block.value
                 for block in blocks
-                if isinstance(block, BodyBlock) and block.kind == "text"
+                if isinstance(block, BodyBlock) and block.kind in {"text", "quote"}
             ]
         )
         or fallback.strip()

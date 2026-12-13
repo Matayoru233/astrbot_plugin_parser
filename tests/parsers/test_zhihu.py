@@ -13,6 +13,7 @@ from data.plugins.astrbot_plugin_parser.core.downloaders import CurlCffiDownload
 from data.plugins.astrbot_plugin_parser.core.models import (
     ImageContent,
     MediaSource,
+    QuoteContent,
     TextContent,
     VideoContent,
 )
@@ -57,7 +58,7 @@ async def test_article_truncates_card_and_forwards_full_body_in_order(
         "content": (
             f'<p>{first}</p><div><span><video><source src="{video_url}">'
             f'</video></span></div><img src="   " data-src="{PHOTO_URL}" alt="Diagram" '
-            f'data-rawwidth="800" data-rawheight="600"><p>{last}</p>'
+            f'data-rawwidth="800" data-rawheight="600"><blockquote>Quoted text</blockquote><p>{last}</p>'
         ),
         "videos": [
             {"videoUrl": f"{video_url}?signature=duplicate"},
@@ -86,10 +87,11 @@ async def test_article_truncates_card_and_forwards_full_body_in_order(
     assert result.timestamp == TIMESTAMP
     assert result.text and result.text.startswith(f"{first[:18].rstrip()}…")
     assert last not in result.text
-    before, inline_video, ordered_image, after, attachment = result.contents
+    before, inline_video, ordered_image, quote, after, attachment = result.contents
     assert isinstance(before, TextContent) and before.text == first
     assert isinstance(inline_video, VideoContent)
     assert isinstance(ordered_image, ImageContent)
+    assert isinstance(quote, QuoteContent) and quote.text == "Quoted text"
     assert isinstance(after, TextContent) and after.text == last
     assert isinstance(attachment, VideoContent)
     assert inline_video.format == ""
@@ -106,7 +108,7 @@ async def test_article_truncates_card_and_forwards_full_body_in_order(
     assert image is ordered_image
     assert image.alt == "Diagram"
     assert image.dimensions == (800, 600)
-    assert isinstance(after, TextContent) and after.text == last
+    assert isinstance(after, TextContent) and after.text == f"> Quoted text\n\n{last}"
     assert embedded_group.contents == [inline_video]
     assert attachment_group.contents == [attachment]
     assert download_calls(downloader, ".jpg")[-1].args == (PHOTO_URL,)

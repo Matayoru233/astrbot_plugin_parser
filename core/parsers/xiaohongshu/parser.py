@@ -1,6 +1,7 @@
 import json
 import re
 from typing import Any, ClassVar
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from msgspec import Struct, convert, field
 
@@ -11,12 +12,23 @@ from ...constants import COMMON_HEADER, IOS_HEADER
 from ...downloaders import AiohttpDownloader
 from ...exception import ContentUnavailableError
 from ...login.qr import QRLogin
-from ...models import Author, Content, ImageContent, VideoContent
+from ...models import (
+    Author,
+    Comment,
+    Content,
+    ImageContent,
+    ParseResult,
+    StickerContent,
+    VideoContent,
+)
+from ...utils.comments import comment_media_url, parse_comment_count, split_comment_body
 from ...utils.cookie import CookieJar
 from ...utils.live_photo import live_photo
 from ...utils.url import is_trusted_https_url
 from ..base import BaseParser, ParseException, Platform, handle
 from .login import XiaohongshuLoginProvider
+
+_STICKER_PATTERN = re.compile(r"\[(\w{1,24}R)\]")
 
 
 class XiaohongshuParser(BaseParser):
@@ -26,6 +38,13 @@ class XiaohongshuParser(BaseParser):
     BASE_URL: ClassVar[str] = "https://www.xiaohongshu.com"
     VIDEO_CODECS: ClassVar[dict[str, str]] = {"AVC": "h264", "HEV": "h265"}
     MEDIA_DOMAINS = ("xiaohongshu.com", "xhscdn.com")
+    SHARE_HEADERS: ClassVar[dict[str, str]] = {
+        "User-Agent": (
+            "Mozilla/5.0 (Linux; Android 16; 2201123C Build/1450000) AppleWebKit/537.36"
+            " (KHTML, like Gecko) Version/4.0 Chrome/121.0.6167.71 Safari/537.36 Mobile"
+            " Safari/537.36 V1_AND_SQ_9.3.70_16410_YYB_D QQ/9.3.70.41925 AppId/537395443"
+        )
+    }
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
@@ -82,14 +101,31 @@ class XiaohongshuParser(BaseParser):
     )
     async def _parse_common(self, searched: re.Match[str]):
         query, note_id = searched.group("query", "note_id")
+        explore_url = f"{self.BASE_URL}/explore/{query}"
+        discovery_url = f"{self.BASE_URL}/discovery/item/{query}"
+
+        if (self.cfg.rules.max_comments or 0) > 0 and (
+            tokens := parse_qs(urlsplit(explore_url).query).get("xsec_token")
+        ):
+            share_query = urlencode(
+                {"xsec_token": tokens[0], "xsec_source": "pc_share"}
+            )
+            share_url = f"{self.BASE_URL}/discovery/item/{note_id}?{share_query}"
+            try:
+                return await self.parse_discovery(share_url, share_preview=True)
+            except Exception as exc:
+                logger.warning(
+                    "Xiaohongshu share preview failed (%s), falling back to explore",
+                    type(exc).__name__,
+                )
 
         try:
-            return await self.parse_explore(f"{self.BASE_URL}/explore/{query}", note_id)
+            return await self.parse_explore(explore_url, note_id)
         except Exception as e:
             logger.warning(
                 f"parse_explore failed, error: {e}, fallback to parse_discovery"
             )
-            return await self.parse_discovery(f"{self.BASE_URL}/discovery/item/{query}")
+            return await self.parse_discovery(discovery_url)
 
     async def parse_explore(self, url: str, note_id: str):
         headers = self.headers.copy()
@@ -103,12 +139,8 @@ class XiaohongshuParser(BaseParser):
 
         json_obj = self._extract_initial_state_json(html)
 
-        note_data = (
-            json_obj.get("note", {})
-            .get("noteDetailMap", {})
-            .get(note_id, {})
-            .get("note", {})
-        )
+        note_entry = json_obj.get("note", {}).get("noteDetailMap", {}).get(note_id, {})
+        note_data = note_entry.get("note", {})
         if not note_data:
             raise ParseException("can't find note detail in json_obj")
 
@@ -174,16 +206,32 @@ class XiaohongshuParser(BaseParser):
             else None,
         )
 
+        comments, comment_count = self._read_comments(
+            note_entry.get("comments"), "list", note_data
+        )
         return self.result(
             title=note_detail.title,
             text=note_detail.desc,
             author=author,
             contents=contents,
+            comments=comments,
+            comment_count=comment_count,
             url=url,
         )
 
-    async def parse_discovery(self, url: str):
-        headers = self.ios_headers.copy()
+    async def parse_discovery(
+        self, url: str, *, share_preview: bool = False
+    ) -> ParseResult:
+        """Parse a discovery page and its embedded comments.
+
+        Args:
+            url: Discovery page URL.
+            share_preview: Request the shared preview that can include comments.
+
+        Returns:
+            The parsed note, its media, and available comments.
+        """
+        headers = (self.SHARE_HEADERS if share_preview else self.ios_headers).copy()
         if cookie := self.cookiejar.get_cookie_header_for_url(url):
             headers["Cookie"] = cookie
         async with self.session.get(
@@ -198,8 +246,9 @@ class XiaohongshuParser(BaseParser):
         if not note_data:
             raise ParseException("can't find noteData in json_obj")
         preload_data = note_data.get("normalNotePreloadData", {})
-        note_data = note_data.get("data", {}).get("noteData", {})
-        if not note_data:
+        data = note_data.get("data", {})
+        raw_note = data.get("noteData", {})
+        if not raw_note:
             raise ParseException("can't find noteData in noteData.data")
 
         class User(Struct):
@@ -229,7 +278,7 @@ class XiaohongshuParser(BaseParser):
             def image_urls(self) -> list[str]:
                 return [item.urlSizeLarge or item.still_url for item in self.imagesList]
 
-        note_data = convert(note_data, type=NoteData)
+        note_data = convert(raw_note, type=NoteData)
 
         contents = []
         if (
@@ -260,6 +309,9 @@ class XiaohongshuParser(BaseParser):
         else:
             contents.extend(self._build_gallery(note_data.imageList))
 
+        comments, comment_count = self._read_comments(
+            data.get("commentData"), "comments", raw_note
+        )
         return self.result(
             title=note_data.title,
             author=Author(
@@ -271,9 +323,145 @@ class XiaohongshuParser(BaseParser):
                 else None,
             ),
             contents=contents,
+            comments=comments,
+            comment_count=comment_count,
             text=note_data.desc,
             timestamp=note_data.time // 1000,
             url=url,
+        )
+
+    def _read_comments(
+        self, section: object, list_key: str, note: dict[str, Any]
+    ) -> tuple[list[Comment], int | None]:
+        limit = self.cfg.rules.max_comments or 0
+        total = (
+            parse_comment_count(section.get("commentCount"))
+            if isinstance(section, dict)
+            else None
+        )
+        if total is None and isinstance(interactions := note.get("interactInfo"), dict):
+            total = parse_comment_count(interactions.get("commentCount"))
+        items = section.get(list_key) if isinstance(section, dict) else None
+        if limit <= 0 or not isinstance(items, list):
+            return [], total
+
+        comments: list[Comment] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            comment = self._read_comment(item)
+            if comment is None:
+                continue
+            comments.append(comment)
+            if len(comments) == limit:
+                break
+        return comments, total
+
+    def _read_comment(
+        self, item: dict[str, Any], *, reply_authors: dict[str, str] | None = None
+    ) -> Comment | None:
+        raw_text = item.get("content")
+        message = raw_text.strip() if isinstance(raw_text, str) else ""
+        pictures = []
+        if isinstance(items := item.get("pictures"), list):
+            for picture in items:
+                if not isinstance(picture, dict):
+                    continue
+                urls = tuple(
+                    dict.fromkeys(
+                        url
+                        for key in ("url", "originUrl")
+                        if (
+                            url := comment_media_url(
+                                picture.get(key), self.MEDIA_DOMAINS
+                            )
+                        )
+                    )
+                )
+                if urls:
+                    pictures.append(
+                        self.downloader.download(
+                            urls[0], backup_urls=urls[1:], default_suffix=".jpg"
+                        )
+                    )
+        if not message and not pictures:
+            return None
+
+        user = item.get("user") or item.get("userInfo")
+        author = (
+            (user.get("nickname") or user.get("nickName"))
+            if isinstance(user, dict)
+            else None
+        )
+        avatar_url = (
+            comment_media_url(user.get("image"), self.MEDIA_DOMAINS)
+            if isinstance(user, dict)
+            else None
+        )
+        timestamp = parse_comment_count(item.get("time", item.get("createTime")))
+        likes = parse_comment_count(item.get("likeViewCount"))
+        if likes is None:
+            likes = parse_comment_count(item.get("likeCount"))
+        location = item.get("ipLocation")
+        reply_to = ""
+        target = item.get("targetComment")
+        if isinstance(target, dict):
+            target_user = target.get("user")
+            name = (
+                target_user.get("nickname") if isinstance(target_user, dict) else None
+            )
+            if not isinstance(name, str) and reply_authors is not None:
+                name = reply_authors.get(str(target.get("id")))
+            if isinstance(name, str) and not message.startswith(f"@{name}"):
+                reply_to = name.strip()
+
+        replies = ()
+        if reply_authors is None and isinstance(items := item.get("subComments"), list):
+            authors = {}
+            for entry in (item, *items):
+                if not isinstance(entry, dict) or not entry.get("id"):
+                    continue
+                entry_user = entry.get("user") or entry.get("userInfo")
+                nickname = (
+                    entry_user.get("nickname") if isinstance(entry_user, dict) else None
+                )
+                if isinstance(nickname, str) and nickname.strip():
+                    authors[str(entry["id"])] = nickname.strip()
+            replies = tuple(
+                child
+                for entry in items
+                if isinstance(entry, dict)
+                and (child := self._read_comment(entry, reply_authors=authors))
+                is not None
+            )
+        stickers = {
+            f"[{name}]": StickerContent(
+                self.downloader.download(
+                    f"https://sticker.sokoko.org/assets/rednote/{quote(name, safe='')}",
+                    default_suffix=".png",
+                    retries=0,
+                ),
+                f"[{name}]",
+            )
+            for name in dict.fromkeys(_STICKER_PATTERN.findall(message))
+        }
+        return Comment(
+            author=(author.strip() or "匿名用户")
+            if isinstance(author, str)
+            else "匿名用户",
+            text=message,
+            timestamp=timestamp // 1000 if timestamp is not None else None,
+            like_count=likes,
+            avatar=self.downloader.download(avatar_url, default_suffix=".jpg")
+            if avatar_url
+            else None,
+            pictures=tuple(pictures),
+            body=split_comment_body(message, stickers) if stickers else (),
+            replies=replies,
+            reply_count=parse_comment_count(item.get("subCommentCount")),
+            location=location.strip() if isinstance(location, str) else "",
+            reply_to=reply_to,
+            pinned=item.get("sticky") is True,
         )
 
     def _build_gallery(self, images: list["NoteImage"]) -> list[Content]:

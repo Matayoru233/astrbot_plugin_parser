@@ -12,9 +12,11 @@ from starlette.responses import FileResponse, StreamingResponse
 
 from astrbot.api.star import Context
 from astrbot.api.web import PluginRequest, bind_request_context
+from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.dashboard.api.files import get_token_file
 from astrbot.dashboard.services.file_service import FileService
 from data.plugins.astrbot_plugin_parser.core import web_controller
+from data.plugins.astrbot_plugin_parser.core.config import ParserConfig
 from data.plugins.astrbot_plugin_parser.core.downloaders import AiohttpDownloader
 from data.plugins.astrbot_plugin_parser.core.exception import (
     ContentUnavailableError,
@@ -26,8 +28,8 @@ from data.plugins.astrbot_plugin_parser.core.exception import (
 )
 from data.plugins.astrbot_plugin_parser.core.models import (
     Author,
-    DynamicContent,
     ImageContent,
+    LivePhotoContent,
     LoginEvent,
     LoginStatus,
     MediaSource,
@@ -76,6 +78,109 @@ def controller(make_parser_config) -> WebController:
     config = make_parser_config("bilibili")
     config._plugin_name = "astrbot_plugin_parser"
     return WebController(Mock(spec=Context), config, ParserService(config))
+
+
+@pytest.mark.asyncio
+async def test_platform_config_persists_cookies_and_switches_live(
+    controller: WebController, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    defaults = {
+        "parsers_template": [
+            {"__template_key": "bilibili", "enable": False, "cookies": ""},
+            {"__template_key": "github", "enable": True},
+        ]
+    }
+    path = str(tmp_path / "parser_config.json")
+    stored = AstrBotConfig(path, default_config=defaults)
+    controller.config.parser = ParserConfig(stored["parsers_template"])
+    controller.config.save_config = stored.save_config
+    service = controller.service
+    monkeypatch.setattr(service.renderer, "load_resources", lambda: None)
+    await service.initialize()
+    try:
+        with bind_request({"platform": "bilibili", "cookies": "  SESSDATA=sample  "}):
+            response = await controller.save_platform_config()
+        assert response.status_code == 200
+        assert b"SESSDATA" not in response.body
+        data = json.loads(bytes(response.body))
+        assert data["credential_status"] == "unverified"
+        assert data["can_configure_cookies"] is True
+        assert data["enabled"] is False
+
+        with bind_request({"platform": "bilibili", "enabled": True}):
+            response = await controller.save_platform_config()
+        data = json.loads(bytes(response.body))
+        assert data["enabled"] and data["supports_search"] and data["can_login"]
+        assert [platform.name for platform in service.enabled_platforms()] == [
+            "bilibili",
+            "github",
+        ]
+        assert service._match_text("https://www.bilibili.com/video/BV1xx411c7mD")
+        saved = AstrBotConfig(path, default_config=defaults)["parsers_template"][0]
+        assert saved["enable"] is True
+        assert saved["cookies"] == "SESSDATA=sample"
+
+        with bind_request({"platform": "bilibili", "enabled": False}):
+            response = await controller.save_platform_config()
+        data = json.loads(bytes(response.body))
+        assert (
+            not data["enabled"]
+            and not data["supports_search"]
+            and not data["can_login"]
+        )
+        assert [platform.name for platform in service.enabled_platforms()] == ["github"]
+        assert (
+            service._match_text("https://www.bilibili.com/video/BV1xx411c7mD") is None
+        )
+        saved = AstrBotConfig(path, default_config=defaults)["parsers_template"][0]
+        assert saved["enable"] is False
+        assert saved["cookies"] == "SESSDATA=sample"
+    finally:
+        await service.terminate()
+
+
+@pytest.mark.asyncio
+async def test_failed_platform_updates_keep_existing_configuration(
+    controller: WebController, monkeypatch: pytest.MonkeyPatch
+):
+    parser = ParserConfig(
+        [
+            {"__template_key": "bilibili", "enable": True, "cookies": "SESSDATA=old"},
+            {"__template_key": "github", "enable": False},
+        ]
+    )
+    controller.config.parser = parser
+    save_config = Mock(side_effect=OSError("Disk write failed"))
+    monkeypatch.setattr(controller.config, "save_config", save_config)
+    service = controller.service
+    monkeypatch.setattr(service.renderer, "load_resources", lambda: None)
+    await service.initialize()
+    try:
+        for payload in (
+            {"platform": "github", "cookies": "sample=value"},
+            {"platform": "__dict__", "enabled": True},
+            {"platform": "bilibili", "enabled": 0},
+            {"platform": "bilibili", "cookies": "cookie=\ud800"},
+        ):
+            with bind_request(payload):
+                response = await controller.save_platform_config()
+            assert response.status_code == 400
+        save_config.assert_not_called()
+
+        with bind_request({"platform": "bilibili", "enabled": False}):
+            response = await controller.save_platform_config()
+        assert response.status_code == 500
+        assert parser.bilibili.enable is True
+        assert [platform.name for platform in service.enabled_platforms()] == [
+            "bilibili"
+        ]
+
+        with bind_request({"platform": "bilibili", "cookies": "SESSDATA=new"}):
+            response = await controller.save_platform_config()
+        assert response.status_code == 500
+        assert controller.config.get_cookies("bilibili") == "SESSDATA=old"
+    finally:
+        await service.terminate()
 
 
 @pytest.mark.asyncio
@@ -180,14 +285,14 @@ async def test_parse_prefers_combined_live_photo_video(
     cover = ImageContent(MediaSource.from_path(cover_path))
     still = ImageContent(MediaSource.from_path(still_path))
     clips = [
-        DynamicContent(MediaSource(AsyncMock(return_value=path)), preview=cover)
+        LivePhotoContent(MediaSource(AsyncMock(return_value=path)), preview=cover)
         for path in split_paths
     ]
     video = VideoContent(MediaSource.from_path(combined_path), cover=cover)
     parsed = ParseResult(
         Platform("test", "Test"),
         contents=[clips[0], still, clips[1]],
-        send_groups=[SendGroup(contents=clips, combined_video=video)],
+        send_groups=[SendGroup(contents=[*clips], combined_video=video)],
     )
     monkeypatch.setattr(controller.service, "parse_url", AsyncMock(return_value=parsed))
     monkeypatch.setattr(

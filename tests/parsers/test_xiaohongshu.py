@@ -2,15 +2,18 @@
 
 import json
 from unittest.mock import AsyncMock, Mock, call
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.models import (
-    DynamicContent,
+    Comment,
     ImageContent,
+    LivePhotoContent,
     MediaSource,
+    StickerContent,
+    TextContent,
 )
 from data.plugins.astrbot_plugin_parser.core.parsers.xiaohongshu import (
     XiaohongshuParser,
@@ -29,6 +32,119 @@ from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
 
 EXPLORE = CASES["xiaohongshu"]["explore"]
 DISCOVERY_URL = EXPLORE.url.replace("/explore/", "/discovery/item/")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discovery", [False, True], ids=["explore", "discovery"])
+async def test_note_reads_only_the_first_comments_from_the_existing_page(
+    make_parser, http, response, downloader, discovery
+):
+    parser = make_parser(XiaohongshuParser)
+    parser.cfg.rules.max_comments = 1
+    url = DISCOVERY_URL if discovery else EXPLORE.url
+    note = {
+        "type": "normal",
+        "title": "Sample note",
+        "desc": "Note body",
+        "user": {"nickName" if discovery else "nickname": "Alice", "avatar": ""},
+        "time": 1700000000123,
+        "lastUpdateTime": 1700000000123,
+        "imageList": [],
+        "interactInfo": {"commentCount": "15"},
+    }
+    avatar_url = "https://sns-avatar-qc.xhscdn.com/avatar/commenter?imageView2/2/w/120"
+    user = {"nickname": "Bob", "image": avatar_url}
+    comment = (
+        {"user": user, "time": 1700000000456, "likeViewCount": "12"}
+        if discovery
+        else {
+            "userInfo": user,
+            "createTime": 1700000000456,
+            "likeCount": "12",
+        }
+    )
+    picture_url = "https://sns-webpic-qc.xhscdn.com/comment/picture.jpg"
+    comments = [
+        None,
+        {
+            **comment,
+            "id": "parent",
+            "content": "First [完啦R]",
+            "ipLocation": "四川",
+            "pictures": [{"url": picture_url.removeprefix("https:")}],
+            "subCommentCount": "4",
+            "subComments": [
+                {
+                    "user": {"nickname": "Carol"},
+                    "content": "A reply",
+                    "targetComment": {"id": "parent"},
+                }
+            ],
+        },
+        {**comment, "content": "Second"},
+    ]
+    if discovery:
+        state = {
+            "noteData": {
+                "data": {
+                    "noteData": note,
+                    "commentData": {"comments": comments, "commentCount": 16},
+                }
+            }
+        }
+    else:
+        note_id = urlsplit(url).path.rsplit("/", 1)[-1]
+        state = {
+            "note": {
+                "noteDetailMap": {
+                    note_id: {"note": note, "comments": {"list": comments}}
+                }
+            }
+        }
+    responses = [] if discovery else [response(html="<html></html>")]
+    http.get.side_effect = [
+        *responses,
+        response(html=f"<script>window.__INITIAL_STATE__={json.dumps(state)}</script>"),
+    ]
+
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.text == "Note body"
+    assert result.comment_count == (16 if discovery else 15)
+    source = downloader.download.return_value
+    assert result.comments == [
+        Comment(
+            "Bob",
+            "First [完啦R]",
+            1700000000,
+            12,
+            source,
+            pictures=(source,),
+            body=(result.comments[0].body[0], StickerContent(source, "[完啦R]")),
+            replies=(Comment("Carol", "A reply", reply_to="Bob"),),
+            reply_count=4,
+            location="四川",
+        )
+    ]
+    assert isinstance(part := result.comments[0].body[0], TextContent)
+    assert part.text == "First "
+    assert {call.args[0] for call in downloader.download.call_args_list} == {
+        avatar_url,
+        picture_url,
+        "https://sticker.sokoko.org/assets/rednote/%E5%AE%8C%E5%95%A6R",
+    }
+    requests = http.get.call_args_list
+    assert len(requests) == (1 if discovery else 2)
+    share_request = requests[0]
+    share = urlsplit(share_request.args[0])
+    assert share.path == urlsplit(DISCOVERY_URL).path
+    assert parse_qs(share.query) == {
+        "xsec_token": parse_qs(urlsplit(url).query)["xsec_token"],
+        "xsec_source": ["pc_share"],
+    }
+    assert share_request.kwargs["headers"] == parser.SHARE_HEADERS
+    if not discovery:
+        assert requests[1].args[0] == url
 
 
 @pytest.mark.asyncio
@@ -78,7 +194,7 @@ async def test_live_photo_pairs_clip_and_still_in_gallery(
     result = await parser.parse(*parser.search_url(url))
 
     dynamic, still = result.contents
-    assert isinstance(dynamic, DynamicContent) and dynamic.url == clip
+    assert isinstance(dynamic, LivePhotoContent) and dynamic.url == clip
     assert isinstance(dynamic.preview, ImageContent)
     assert isinstance(still, ImageContent)
     assert download_calls(downloader, ".mp4")[-1].kwargs["backup_urls"] == (

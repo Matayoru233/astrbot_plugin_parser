@@ -17,8 +17,8 @@ from ...login.qr import QRLogin
 from ...models import (
     Author,
     Content,
-    DynamicContent,
     ImageContent,
+    LivePhotoContent,
     SearchResult,
     SendGroup,
     VideoContent,
@@ -651,7 +651,7 @@ class DouyinParser(BaseParser):
         """
         contents: list[Content] = []
         stills: list[ImageContent] = []
-        clips: list[DynamicContent] = []
+        clips: list[LivePhotoContent] = []
         clip_urls: list[tuple[str, ...]] = []
         images = gallery.images or []
         audio = None

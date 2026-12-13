@@ -13,6 +13,7 @@ export function setupSamples(run, onPlatformChange = () => {}) {
   let samplesByPlatform;
   let selectedPlatform;
   let busy = false;
+  let loadAttempt = 0;
 
   function updateScrollButtons() {
     const overflowing = picker.scrollWidth > rail.clientWidth + 1;
@@ -104,13 +105,22 @@ export function setupSamples(run, onPlatformChange = () => {}) {
       renderSamples();
     },
     async load() {
-      const samples = bridge.apiGet("samples").catch(() => null);
-      const platforms = await bridge.apiGet("platforms");
-      selectedPlatform = platforms[0]?.name;
-      onPlatformChange(platforms[0] || null);
+      const current = ++loadAttempt;
+      const [platforms, groups] = await Promise.all([
+        bridge.apiGet("platforms"),
+        bridge.apiGet("samples").catch(() => null),
+      ]);
+      if (current !== loadAttempt) return;
+      const active = platforms.find((platform) => platform.name === selectedPlatform) || platforms[0];
+      if (selectedPlatform !== active?.name) {
+        selectedPlatform = active?.name;
+        onPlatformChange(active || null);
+      }
+      const tabs = document.createDocumentFragment();
       for (const platform of platforms) {
         const tab = makeElement("button", "platform-tab", platform.display_name);
         tab.type = "button";
+        tab.disabled = busy;
         tab.setAttribute("aria-pressed", String(platform.name === selectedPlatform));
         tab.addEventListener("click", () => {
           if (platform.name === selectedPlatform) return;
@@ -122,10 +132,10 @@ export function setupSamples(run, onPlatformChange = () => {}) {
           toggleDropdown(false);
           renderSamples();
         });
-        picker.append(tab);
+        tabs.append(tab);
       }
+      picker.replaceChildren(tabs);
       updateScrollButtons();
-      const groups = await samples;
       samplesByPlatform = groups && new Map(groups.map((group) => [group.name, group.samples]));
       renderSamples();
     },

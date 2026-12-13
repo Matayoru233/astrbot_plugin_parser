@@ -69,7 +69,7 @@ astrbot_plugin_parser/
 
 ## 实况照片
 
-解析器可用 `live_photo()` 配对短片和静态预览。需要合并时，可将原始短片和可选配乐交给 `combine_live_photos()`，再把返回值放入 `SendGroup.combined_video`。在解析结果和发送组中保留同一批短片对象，聊天和 WebUI 就能在合成失败或超限时回退到分段。 [实况照片工具](core/utils/live_photo.py) · [发送组模型](core/models/result.py)
+解析器可用 `live_photo()` 配对短片和静态预览并构造 `LivePhotoContent`。需要合并时，可将原始短片和可选配乐交给 `combine_live_photos()`，再把返回值放入 `SendGroup.combined_video`。在解析结果和发送组中保留同一批实况照片对象，聊天和 WebUI 就能在合成失败或超限时回退到分段。以视频编码的动图使用 `VideoContent(animated=True)`，发送失败时可回退到封面。 [实况照片工具](core/utils/live_photo.py) · [发送组模型](core/models/result.py)
 
 ## 新增平台
 
@@ -266,6 +266,8 @@ async with self.session.get(url, headers=headers) as response:
 
 - 常规结果只填 `contents`。需要指定内容次序时，提供有序的 `send_groups`，发送器会按顺序合并内容。 [知乎内容顺序示例](core/parsers/zhihu/parser.py)
 
+- 文章引用、正文链接和投票分别使用 `QuoteContent`、`LinkContent` 和 `PollContent`。公开服务通过 `ContentItem.text` 返回这些内容的文本表示。评论的 `body` 可按顺序混排 `TextContent` 和 `StickerContent`，贴图加载失败时显示原占位文本。 [内容模型](core/models/content.py) · [公开服务适配](core/public_api.py)
+
 - 发送组可通过 `render_card` 和 `forward` 显式覆盖信息卡渲染和合并转发。字段为 `None` 时使用发送配置中的信息卡开关和 aiocqhttp 合并转发阈值。会话开关、命令文案、渲染和实际发送由调用层处理。 [发送实现](core/sender.py)
 
 ## 可选登录
@@ -273,6 +275,10 @@ async with self.session.get(url, headers=headers) as response:
 平台的登录实现放在 `core/parsers/<平台>/login.py`。接入 HTTP 扫码登录时，继承 `QRLoginProvider`，实现 `create_qr_challenge()`、`poll_qr_status()` 和 `get_current_user()`。在 `parser.py` 中用平台登录类构造 `QRLogin`，将 `run()` 绑定到 `self.login_flow`，需要查询登录状态时将 `check()` 绑定到 `self.check_login`。 [登录基类](core/login/base.py) · [通用扫码流程](core/login/qr.py) · [抖音登录实现](core/parsers/douyin/login.py)
 
 B 站和小黑盒等使用自定义登录流程的平台可直接绑定回调。登录生成器用 `LoginEvent` 报告二维码和扫码状态，确认登录后产出 `LoginCredential`，由 `ParserService` 写回插件配置。可选的 `self.check_login` 接收当前 Cookie，返回 `True` 表示验证成功，`False` 表示凭据无效，`None` 表示暂时无法确认。 [B 站登录实现](core/parsers/bilibili/login.py) · [登录服务](core/service.py)
+
+「平台管理」通过 `GET /platforms?include_disabled=1` 获取平台状态，通过 `POST /platforms/config` 保存 `platform` 和 `enabled` 或 `cookies`。切换启用状态时，服务即时更新解析、搜索和扫码入口。接口只返回平台能力和凭据状态。 [Web 控制器](core/web_controller.py)
+
+视图文案统一维护在 `.astrbot-plugin/i18n` 的 `views.parser` 下。修改文案后重载插件，WebUI 即可读取新的翻译。
 
 解析时用 `PluginConfig.get_cookies(platform)` 读取配置。平台刷新凭据时，通过 `PluginConfig.set_cookies(platform, cookies, expected=previous)` 保存，确保刷新期间扫码换号后仍使用新账号。下载器所需的 Netscape 文件可由 `CookieJar.cookie_file` 从当前配置生成。 [配置接口](core/config.py) · [CookieJar](core/utils/cookie.py)
 

@@ -35,13 +35,18 @@ from .exception import (
 )
 from .models import (
     AudioContent,
-    DynamicContent,
     FileContent,
     GraphicsContent,
     ImageContent,
+    LinkContent,
+    LivePhotoContent,
     LoginStatus,
     MediaSource,
     ParseResult,
+    Platform,
+    PollContent,
+    QuoteContent,
+    StickerContent,
     TextContent,
     VideoContent,
 )
@@ -52,7 +57,7 @@ _PARSE_JOB_TIMEOUT = 180
 
 _MEDIA_TYPES = {
     AudioContent: "audio",
-    DynamicContent: "video",
+    LivePhotoContent: "video",
     FileContent: "file",
     GraphicsContent: "image",
     ImageContent: "image",
@@ -134,6 +139,12 @@ class WebController:
         self.jobs: dict[str, ParseJob] = {}
         routes = (
             ("/platforms", self.platforms, ["GET"], "List parsers"),
+            (
+                "/platforms/config",
+                self.save_platform_config,
+                ["POST"],
+                "Update parser settings",
+            ),
             ("/samples", self.samples, ["GET"], "List parser test samples"),
             ("/search", self.search, ["POST"], "Search parser videos"),
             ("/parse", self.parse, ["POST"], "Start link parsing"),
@@ -157,7 +168,7 @@ class WebController:
         self.jobs.clear()
 
     async def platforms(self):
-        """List active parsers or the full catalog when requested by the login view.
+        """List active parsers or the full catalog for platform management.
 
         Returns:
             Platform metadata and login capabilities for the requested scope.
@@ -173,30 +184,95 @@ class WebController:
             order = dict.fromkeys((*self.config.parser.platforms(), *catalog))
             platforms = [catalog[name] for name in order if name in catalog]
 
-        login_names = {
-            platform.name for platform in self.service.find_login_platforms()
-        }
-        search_names = {
-            platform.name for platform in self.service.searchable_platforms()
-        }
         return json_response(
             [
-                {
-                    **asdict(platform),
-                    "can_login": platform.name in login_names,
-                    "credential_status": self.service.credential_status(platform.name)
-                    if platform.name in enabled_names
-                    else None,
-                    "can_check_login": self.service.can_check_login(platform.name),
-                    "supports_search": platform.name in search_names,
-                    **(
-                        {"enabled": platform.name in enabled_names}
-                        if include_disabled
-                        else {}
-                    ),
-                }
+                self._platform_payload(
+                    platform, platform.name in enabled_names, include_disabled
+                )
                 for platform in platforms
             ]
+        )
+
+    def _platform_payload(
+        self, platform: Platform, enabled: bool, managed: bool
+    ) -> dict:
+        name = platform.name
+        configured = name in self.config.parser.platforms()
+        item = getattr(self.config.parser, name) if configured else None
+        return {
+            **asdict(platform),
+            "can_login": any(
+                p.name == name for p in self.service.find_login_platforms()
+            ),
+            "can_check_login": self.service.can_check_login(name),
+            "supports_search": any(
+                p.name == name for p in self.service.searchable_platforms()
+            ),
+            "credential_status": self.service.credential_status(name)
+            if configured
+            else None,
+            **(
+                {
+                    "enabled": enabled,
+                    "can_configure": configured,
+                    "can_configure_cookies": item is not None
+                    and "cookies" in item.raw_data(),
+                }
+                if managed
+                else {}
+            ),
+        }
+
+    async def save_platform_config(self):
+        """Save a platform's enable flag or Cookie and return its public state."""
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("invalidInput", status_code=400)
+        name = payload.get("platform")
+        if not isinstance(name, str) or name not in self.config.parser.platforms():
+            return error_response("unsupported", status_code=400)
+        parser_type = next(
+            (cls for cls in BaseParser.get_all_subclass() if cls.platform.name == name),
+            None,
+        )
+        if parser_type is None:
+            return error_response("unsupported", status_code=400)
+
+        try:
+            if payload.keys() == {"platform", "enabled"} and isinstance(
+                payload["enabled"], bool
+            ):
+                self.service.set_platform_enabled(parser_type, payload["enabled"])
+            elif payload.keys() == {"platform", "cookies"}:
+                item = getattr(self.config.parser, name)
+                if "cookies" not in item.raw_data():
+                    return error_response("unsupported", status_code=400)
+                cookies = payload["cookies"]
+                if (
+                    not isinstance(cookies, str)
+                    or not cookies.strip()
+                    or len(cookies) > 65536
+                ):
+                    return error_response("invalidCookie", status_code=400)
+                if any(
+                    (ord(char) < 32 and char not in "\t\r\n")
+                    or ord(char) == 127
+                    or 0xD800 <= ord(char) <= 0xDFFF
+                    for char in cookies
+                ):
+                    return error_response("invalidCookie", status_code=400)
+                self.config.set_cookies(name, cookies.strip())
+            else:
+                return error_response("invalidInput", status_code=400)
+        except Exception as exc:
+            logger.warning(
+                "Could not save %s platform settings (%s)", name, type(exc).__name__
+            )
+            return error_response("platformSaveFailed", status_code=500)
+
+        enabled = any(p.name == name for p in self.service.enabled_platforms())
+        return json_response(
+            self._platform_payload(parser_type.platform, enabled, managed=True)
         )
 
     async def search(self):
@@ -352,7 +428,7 @@ class WebController:
                     replacements.update(
                         (id(clip), item)
                         for clip in group.contents
-                        if isinstance(clip, DynamicContent)
+                        if isinstance(clip, LivePhotoContent)
                     )
 
             author = None
@@ -382,13 +458,39 @@ class WebController:
                 if isinstance(content, TextContent):
                     indexes.append(add_media(WebMedia("text", content, status="ready")))
                     continue
+                if isinstance(
+                    content, (LinkContent, PollContent, QuoteContent, StickerContent)
+                ):
+                    text = (
+                        content.fallback_text
+                        if isinstance(content, StickerContent)
+                        else content.plain_text
+                    )
+                    if isinstance(content, LinkContent) and content.preview is not None:
+                        indexes.append(
+                            add_media(
+                                WebMedia(
+                                    "image", GraphicsContent(content.preview, text=text)
+                                )
+                            )
+                        )
+                    else:
+                        indexes.append(
+                            add_media(
+                                WebMedia("text", TextContent(text), status="ready")
+                            )
+                        )
+                    continue
                 if not isinstance(content, MediaSource):
                     continue
                 item = WebMedia(_MEDIA_TYPES.get(type(content), "file"), content)
                 if isinstance(content, (VideoContent, AudioContent)):
                     if content.cover is not None:
                         item.cover = add_media(WebMedia("image", content.cover.origin))
-                if isinstance(content, DynamicContent) and content.preview is not None:
+                if (
+                    isinstance(content, LivePhotoContent)
+                    and content.preview is not None
+                ):
                     item.cover = add_media(WebMedia("image", content.preview))
                 indexes.append(add_media(item))
 

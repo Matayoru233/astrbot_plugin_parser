@@ -129,7 +129,7 @@ url = "https://v.kuaishou.com/2yAnzeZ"
 
 [kuaishou.web_video]
 desc = "识别快手网页作品链接。"
-url = "https://www.kuaishou.com/short-video/3xhjgcmir24m4nm"
+url = "https://www.kuaishou.com/f/X2v65KwpUoQrCwE"
 
 [kuaishou.mobile_photo]
 desc = "识别快手移动分享域名链接。"

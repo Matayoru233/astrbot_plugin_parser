@@ -197,6 +197,7 @@ class ParseRules(ConfigNode):
 
     source_max_size: int
     source_max_minute: int
+    max_comments: int
 
 
 class SearchConfig(ConfigNode):

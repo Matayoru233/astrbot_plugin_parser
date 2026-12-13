@@ -9,8 +9,8 @@ from aiohttp import ClientError
 
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.models import (
-    DynamicContent,
     ImageContent,
+    LivePhotoContent,
     MediaSource,
 )
 from data.plugins.astrbot_plugin_parser.core.parsers.douyin import (
@@ -75,7 +75,7 @@ async def test_slides_extract_static_and_animated_images(
     assert result.author and result.author.name == "Alice"
     assert result.timestamp == 1700000000
     clip, image = result.contents
-    assert isinstance(clip, DynamicContent)
+    assert isinstance(clip, LivePhotoContent)
     assert clip.preview is not None
     assert clip.preview.dimensions == (1920, 1080)
     assert clip.preview.alt == "Animated scene"
@@ -161,7 +161,7 @@ async def test_live_photo_gallery_continues_music_across_clips(
     assert (await combined.get_path()).read_text(encoding="utf-8") == "1.25"
     assert [
         float((await clip.get_path()).read_text(encoding="utf-8"))
-        for clip in result.dynamic_contents
+        for clip in result.live_photo_contents
     ] == [1.25, 4.269]
     assert len(download_calls(downloader, ".mp3")) == 1
 
@@ -220,7 +220,7 @@ async def test_note_recovers_clips_without_replacing_share_images(
     assert download_calls(downloader, ".jpg")[-1].args == (photo,)
     (media,) = result.contents
     if mode != "unrelated":
-        assert isinstance(media, DynamicContent)
+        assert isinstance(media, LivePhotoContent)
         assert media.preview is not None
         assert media.url == clip
         assert download_calls(downloader, ".mp3")[-1].args == (music_url,)

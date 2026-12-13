@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from bilibili_api import live
+from bilibili_api.comment import CommentResourceType, OrderType
 from bilibili_api.dynamic import Dynamic
 from bilibili_api.opus import Opus
 from bilibili_api.video import (
@@ -19,8 +20,16 @@ from bilibili_api.video import (
 )
 
 from data.plugins.astrbot_plugin_parser.core.exception import DownloadException
-from data.plugins.astrbot_plugin_parser.core.models import MediaSource
+from data.plugins.astrbot_plugin_parser.core.models import (
+    Comment,
+    MediaSource,
+    StickerContent,
+    TextContent,
+)
 from data.plugins.astrbot_plugin_parser.core.parsers.bilibili import BilibiliParser
+from data.plugins.astrbot_plugin_parser.core.parsers.bilibili import (
+    parser as bilibili_module,
+)
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
     CASES,
@@ -28,6 +37,114 @@ from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
     case_params,
     download_calls,
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("comments_mode", ["enabled", "disabled", "failure"])
+async def test_video_comments_are_optional_and_keep_the_pinned_reply_first(
+    make_parser, monkeypatch, downloader, comments_mode
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    parser.cfg.rules.max_comments = 2 if comments_mode != "disabled" else 0
+    url = CASES["bilibili"]["regular_video"].url
+    bvid = urlsplit(url).path.rsplit("/", 1)[-1]
+    video = Video(bvid=bvid)
+    monkeypatch.setattr(parser, "_get_video", AsyncMock(return_value=video))
+    metadata = {
+        "bvid": bvid,
+        "title": "Sample video",
+        "desc": "The post body",
+        "duration": 60,
+        "owner": {"mid": 7, "name": "Alice", "face": ""},
+        "stat": dict.fromkeys(
+            ["view", "danmaku", "reply", "favorite", "coin", "share", "like"], 3
+        ),
+        "pubdate": 1700000000,
+        "ctime": 1700000000,
+    }
+    monkeypatch.setattr(Video, "get_info", AsyncMock(return_value=metadata))
+
+    avatar_url = "https://i0.hdslb.com/bfs/face/commenter.jpg"
+    emote_url = "https://i0.hdslb.com/bfs/emote/example.png"
+    picture_url = "https://i0.hdslb.com/bfs/reply/example.jpg"
+    pinned = {
+        "rpid": 1,
+        "member": {"uname": "Alice", "avatar": avatar_url},
+        "content": {
+            "message": "Pinned [wave]",
+            "emote": {"[wave]": {"url": emote_url}},
+        },
+        "ctime": 1700000000,
+        "like": 1,
+        "count": 5,
+        "up_action": {"like": True, "reply": True},
+        "replies": [{"member": {"uname": "Carol"}, "content": {"message": "A reply"}}],
+    }
+    hot = {
+        "rpid": 2,
+        "member": {"uname": "Bob", "avatar": "https://example.org/avatar.jpg"},
+        "content": {
+            "message": "",
+            "pictures": [{"img_src": picture_url.replace("https:", "http:", 1)}],
+        },
+        "ctime": 1700000001,
+        "like": 20,
+    }
+    fetch = AsyncMock(
+        return_value={
+            "cursor": {"all_count": 81},
+            "top": {"upper": pinned},
+            "top_replies": [{**pinned, "rpid_str": "1"}],
+            "replies": [{"rpid": 9, "content": None}, hot, {**hot, "rpid": 3}],
+        },
+        side_effect=TimeoutError if comments_mode == "failure" else None,
+    )
+    monkeypatch.setattr(bilibili_module, "get_comments_lazy", fetch)
+
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.text.endswith("The post body")
+    assert len(result.video_contents) == 1
+    if comments_mode == "enabled":
+        assert result.comment_count == 81
+        source = downloader.download.return_value
+        assert result.comments == [
+            Comment(
+                "Alice",
+                "Pinned [wave]",
+                1700000000,
+                1,
+                source,
+                body=(result.comments[0].body[0], StickerContent(source, "[wave]")),
+                replies=(Comment("Carol", "A reply"),),
+                reply_count=5,
+                pinned=True,
+                author_liked=True,
+            ),
+            Comment("Bob", "", 1700000001, 20, pictures=(source,)),
+        ]
+        assert isinstance(part := result.comments[0].body[0], TextContent)
+        assert part.text == "Pinned "
+        assert {call.args[0] for call in downloader.download.call_args_list} == {
+            avatar_url,
+            picture_url,
+            emote_url,
+        }
+    else:
+        assert result.comments == []
+        assert result.comment_count == 3
+        downloader.download.assert_not_called()
+    if comments_mode == "disabled":
+        fetch.assert_not_awaited()
+    else:
+        fetch.assert_awaited_once_with(
+            video.get_aid(),
+            CommentResourceType.VIDEO,
+            order=OrderType.LIKE,
+            credential=video.credential,
+        )
 
 
 @pytest.mark.asyncio

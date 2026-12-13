@@ -114,6 +114,26 @@ async def test_failed_login_save_keeps_existing_cookie(make_parser_config):
 
 
 @pytest.mark.asyncio
+async def test_qr_login_preserves_cookie_saved_while_waiting_for_scan(
+    make_parser_config,
+):
+    config = make_parser_config("bilibili")
+    service = ParserService(config)
+
+    async def flow():
+        yield LoginEvent(LoginStatus.QR_READY, qr_code=b"test")
+        yield LoginCredential("SESSDATA=from_scan")
+
+    service._login_flows["bilibili"] = (Platform("bilibili", "Bilibili"), flow)
+    async with aclosing(service.login("bilibili")) as updates:
+        assert (await anext(updates)).status == LoginStatus.QR_READY
+        config.set_cookies("bilibili", "SESSDATA=from_config")
+        assert (await anext(updates)).status == LoginStatus.SAVE_FAILED
+
+    assert config.get_cookies("bilibili") == "SESSDATA=from_config"
+
+
+@pytest.mark.asyncio
 async def test_parallel_login_is_busy_and_shutdown_closes_stream(make_parser_config):
     service = ParserService(make_parser_config("bilibili"))
     closed = asyncio.Event()

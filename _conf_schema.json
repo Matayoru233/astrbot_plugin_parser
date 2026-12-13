@@ -68,6 +68,17 @@
                     "step": 1
                 },
                 "default": 15
+            },
+            "max_comments": {
+                "description": "评论展示数量",
+                "hint": "最多展示指定数量的一级评论。设为 0 关闭",
+                "type": "int",
+                "slider": {
+                    "min": 0,
+                    "max": 10,
+                    "step": 1
+                },
+                "default": 3
             }
         }
     },

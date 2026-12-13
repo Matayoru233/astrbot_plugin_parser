@@ -5,14 +5,81 @@ from urllib.parse import urlsplit
 import pytest
 
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
-from data.plugins.astrbot_plugin_parser.core.models import ImageContent, TextContent
+from data.plugins.astrbot_plugin_parser.core.models import (
+    ImageContent,
+    LinkContent,
+    PollContent,
+    PollOption,
+    TextContent,
+)
 from data.plugins.astrbot_plugin_parser.core.parsers.x import XParser
+from data.plugins.astrbot_plugin_parser.core.public_api import MediaParserImpl
+from data.plugins.astrbot_plugin_parser.core.service import ParserService
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
     CASES,
     Case,
     case_params,
     download_calls,
 )
+
+
+@pytest.mark.asyncio
+async def test_status_preserves_link_and_poll_in_the_shared_service(
+    make_parser, http, response, monkeypatch
+):
+    parser = make_parser(XParser)
+    url = CASES["x"]["text"].url
+    link = "https://example.com/details"
+    http.get.side_effect = [
+        response(
+            {
+                "code": 200,
+                "status": {
+                    "type": "status",
+                    "id": url.rsplit("/", 1)[-1],
+                    "text": "Choose a date",
+                    "raw_text": {
+                        "facets": [
+                            {"type": "url", "replacement": link, "display": "Details"},
+                            {"type": "url", "replacement": link},
+                            {"type": "url", "replacement": "javascript:void(0)"},
+                        ]
+                    },
+                    "poll": {
+                        "choices": [
+                            {"label": "Friday", "count": 9},
+                            {"label": "Saturday", "count": 3},
+                        ],
+                        "total_votes": 12,
+                        "ends_at": "2025-10-01T10:30:00Z",
+                    },
+                },
+            }
+        )
+    ]
+    result = await parser.parse(*parser.search_url(url))
+    link_content, poll = result.contents
+    assert link_content == LinkContent(link, "Details")
+    assert isinstance(poll, PollContent) and poll.closed
+    assert poll.options == (PollOption("Friday", 9), PollOption("Saturday", 3))
+    assert poll.total_votes == 12 and poll.total_voters is None
+
+    service = ParserService(parser.cfg)
+    monkeypatch.setitem(service._parsers, parser.platform.name, parser)
+    http.get.side_effect = None
+    http.get.return_value = response(
+        {
+            "code": 200,
+            "status": {
+                "type": "status",
+                "id": url.rsplit("/", 1)[-1],
+                "text": "Choose a date",
+                "poll": {"choices": [{"label": "Friday"}, {"label": "Saturday"}]},
+            },
+        }
+    )
+    output = await MediaParserImpl(service).parse(url, platform=parser.platform.name)
+    assert output["contents"] == [{"kind": "text", "text": "投票\nFriday\nSaturday"}]
 
 
 @pytest.mark.asyncio
@@ -136,7 +203,7 @@ async def test_status_handles_text_and_quoted_media(
 
 @pytest.mark.asyncio
 async def test_gif_uses_direct_mp4_when_formats_are_missing(
-    make_parser, http, response, downloader
+    make_parser, http, response, downloader, monkeypatch
 ):
     parser = make_parser(XParser)
     url = "https://x.com/i/web/status/42"
@@ -155,8 +222,15 @@ async def test_gif_uses_direct_mp4_when_formats_are_missing(
 
     result = await parser.parse(*parser.search_url(url))
 
-    assert len(result.dynamic_contents) == 1
+    (clip,) = result.video_contents
+    assert clip.animated and clip.format == "mp4"
+    assert not result.live_photo_contents
     assert download_calls(downloader, ".mp4")[-1].args == (gif,)
+
+    service = ParserService(parser.cfg)
+    monkeypatch.setitem(service._parsers, parser.platform.name, parser)
+    payload = await MediaParserImpl(service).parse(url, platform=parser.platform.name)
+    assert [item["kind"] for item in payload["contents"]] == ["dynamic"]
 
 
 @pytest.mark.asyncio
