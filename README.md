@@ -1,4 +1,3 @@
-
 <div align="center">
 
 ![:name](https://count.getloli.com/@astrbot_plugin_parser?name=astrbot_plugin_parser&theme=minecraft&padding=6&offset=0&align=top&scale=1&pixelated=1&darkmode=auto)
@@ -116,7 +115,7 @@ _✨ 万能解析 ✨_
 
 本插件已支持面板操作，方便使用和快速测试，在 AstrBot 控制台打开「万能解析」插件页即可体验。
 
-输入框旁的「测试链接」菜单展示当前平台的全部样例，点击即可测试。
+<img width="1185" height="988" alt="tmpAD9B" src="https://github.com/user-attachments/assets/d8a4869d-7f4e-4218-8450-a0ca3202fffb" />
 
 ---
 
