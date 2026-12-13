@@ -1,7 +1,9 @@
 """Extract target links from share cards."""
 
+import html
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -72,6 +74,37 @@ QQ_CARD_ASSET_KEYS = {
     "sourcelogo",
 }
 QQ_CARD_FIELD_RE = re.compile(r"^\s*([a-zA-Z0-9_]+)\s*[:：]\s*(.+)$")
+
+# Fields that describe where a share card comes from, used to identify its platform
+# when the card carries no usable target link.
+QQ_SHARE_SOURCE_KEYS = (
+    "source",
+    "sourcename",
+    "source_name",
+    "appname",
+    "app_name",
+    "app",
+    "prompt",
+    "tag",
+    "subsource",
+    "brief",
+    "desc",
+)
+QQ_SHARE_TITLE_KEYS = ("title", "summary", "brief", "prompt")
+QQ_SHARE_TITLE_PREFIX_RE = re.compile(
+    r"^\[(?:QQ小程序|QQ小程|小程序|分享[^\]]*|卡片消息)\]\s*"
+)
+# Media platforms a title-only card may be resolved against. Only platforms whose
+# parser implements search can actually be used.
+QQ_SHARE_PLATFORMS = (("bilibili", re.compile(r"哔哩|bilibili|b站", re.IGNORECASE)),)
+
+
+@dataclass(frozen=True, slots=True)
+class QQShareCard:
+    """Public fields of a QQ share card that carries no usable target URL."""
+
+    platform: str
+    title: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,3 +322,99 @@ def extract_qq_card_url(text: str, raw_data: object = None) -> str | None:
                 if match := URL_RE.search(cleaned) or URL_RE.search(unquote(cleaned)):
                     return match.group(0)
     return None
+
+
+def _collect_share_fields(
+    text: str, raw_data: object = None
+) -> list[tuple[str, str]] | None:
+    """Flatten a QQ share card into lower-cased key/value pairs.
+
+    Returns:
+        The collected fields, or None when the input is not a share card at all.
+    """
+    data = raw_data if isinstance(raw_data, dict) else {}
+    ark = data.get("ark_data") or data.get("ark")
+    is_card_message = str(data.get("message_type")) == "3"
+    if not ark and not is_card_message and "卡片消息" not in text:
+        return None
+
+    pairs: list[tuple[str, str]] = []
+    pending: list[object] = [ark or data] if ark or is_card_message else []
+    seen = 0
+    while pending and seen < 2048:
+        seen += 1
+        node = pending.pop()
+        if isinstance(node, dict):
+            key, value = node.get("key"), node.get("value")
+            if isinstance(key, str) and isinstance(value, str):
+                pairs.append((key.lower(), value))
+            for name, item in node.items():
+                if not isinstance(name, str) or name in ("key", "value"):
+                    continue
+                if isinstance(item, str):
+                    pairs.append((name.lower(), item))
+                elif isinstance(item, (dict, list)):
+                    pending.append(item)
+        elif isinstance(node, list):
+            pending.extend(reversed(node))
+        elif isinstance(node, str) and node.lstrip().startswith(("{", "[")):
+            try:
+                pending.append(json.loads(node))
+            except (ValueError, RecursionError):
+                continue
+
+    for line in text.splitlines():
+        if match := QQ_CARD_FIELD_RE.match(line):
+            pairs.append((match[1].lower(), match[2]))
+    return pairs
+
+
+def _first_share_value(pairs: list[tuple[str, str]], keys: tuple[str, ...]) -> str:
+    for key in keys:
+        for name, value in pairs:
+            if name == key and value.strip():
+                return value.strip()
+    return ""
+
+
+def _detect_share_platform(pairs: list[tuple[str, str]]) -> str:
+    sources = " ".join(value for name, value in pairs if name in QQ_SHARE_SOURCE_KEYS)
+    for platform, pattern in QQ_SHARE_PLATFORMS:
+        if pattern.search(sources):
+            return platform
+    return ""
+
+
+def normalize_card_title(title: str) -> str:
+    """Normalize a card or search title for exact comparison."""
+    text = html.unescape(re.sub(r"<[^>]+>", "", title))
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    return re.sub(r"[\W_]+", "", normalized)
+
+
+def extract_qq_share_card(text: str, raw_data: object = None) -> QQShareCard | None:
+    """Read the platform and title of a QQ share card that has no usable URL.
+
+    Official QQ bots often deliver a Bilibili share card with only a title: the
+    jump link is stripped for security. This returns enough metadata to resolve
+    such a card through a platform title search.
+
+    Args:
+        text: Plain message or quoted text exposed by AstrBot.
+        raw_data: Raw QQ message payload or quoted message element.
+
+    Returns:
+        The detected platform and title, or None when the card cannot be resolved
+        by a title search.
+    """
+    pairs = _collect_share_fields(text, raw_data)
+    if not pairs:
+        return None
+    platform = _detect_share_platform(pairs)
+    if not platform:
+        return None
+    raw_title = _first_share_value(pairs, QQ_SHARE_TITLE_KEYS)
+    title = " ".join(QQ_SHARE_TITLE_PREFIX_RE.sub("", raw_title).split())
+    if not title:
+        return None
+    return QQShareCard(platform=platform, title=title[:300])

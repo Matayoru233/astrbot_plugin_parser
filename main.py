@@ -29,6 +29,7 @@ from .core.utils.selection import SearchSelectionFilter
 from .core.utils.share import (
     extract_json_url,
     extract_qq_card_url,
+    extract_qq_share_card,
     extract_qqchannel_card,
 )
 from .core.web_controller import WebController
@@ -373,6 +374,7 @@ class ParserPlugin(Star):
         if is_qq_official:
             raw_data = getattr(event.message_obj.raw_message, "raw_data", None)
         channel_card = None
+        search_card = None
         for seg in chain:
             if isinstance(seg, Json):
                 channel_card = extract_qqchannel_card(seg.data)
@@ -386,11 +388,14 @@ class ParserPlugin(Star):
         else:
             if is_qq_official:
                 channel_card = extract_qqchannel_card(raw_data)
-                text = (
-                    channel_card.url
-                    if channel_card
-                    else extract_qq_card_url(text, raw_data) or text
-                )
+                if channel_card:
+                    text = channel_card.url
+                else:
+                    card_url = extract_qq_card_url(text, raw_data)
+                    if card_url:
+                        text = card_url
+                    else:
+                        search_card = extract_qq_share_card(text, raw_data)
 
         reply_seg = next((seg for seg in chain if isinstance(seg, Reply)), None)
         if rules.enable_reply_parse and reply_seg:
@@ -428,13 +433,14 @@ class ParserPlugin(Star):
             if isinstance(event, AiocqhttpMessageEvent) and not event.is_private_chat()
             else None
         )
-        await self.service.parse_message(
-            text,
-            session_id,
-            before_parse=before_parse,
-            channel_card=channel_card,
-            send_result=partial(self.sender.send_parse_result, event),
-        )
+        parse_kwargs = {
+            "before_parse": before_parse,
+            "channel_card": channel_card,
+            "send_result": partial(self.sender.send_parse_result, event),
+        }
+        if search_card is not None:
+            parse_kwargs["search_card"] = search_card
+        await self.service.parse_message(text, session_id, **parse_kwargs)
 
     @filter.llm_tool(name="search_media")
     async def llm_search_media(

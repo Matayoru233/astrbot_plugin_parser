@@ -40,7 +40,7 @@ from .parsers import BaseParser, QQChannelParser
 from .parsers.base import LoginFlow
 from .renderer import Renderer
 from .utils.debounce import Debouncer
-from .utils.share import QQChannelCard
+from .utils.share import QQChannelCard, QQShareCard, normalize_card_title
 
 
 class ParserService:
@@ -333,6 +333,7 @@ class ParserService:
         *,
         before_parse: Callable[[], Awaitable[bool]] | None = None,
         channel_card: QQChannelCard | None = None,
+        search_card: QQShareCard | None = None,
         send_result: Callable[[ParseResult], Awaitable[bool]] | None = None,
     ) -> ParseResult | None:
         """Parse the first supported link and optionally deliver the result.
@@ -342,6 +343,7 @@ class ParserService:
             session_id: Unified message origin used for deduplication.
             before_parse: Optional arbitration callback run after a link matches.
             channel_card: Public QQ Channel fields associated with the selected message.
+            search_card: Title-only QQ share card resolved through a platform search.
             send_result: Delivery callback. When supplied, deduplication is recorded
                 only if the callback confirms delivery. Otherwise, parsing is sufficient.
 
@@ -356,6 +358,12 @@ class ParserService:
             keyword, match = matched
             link = match.group(0)
             parse = partial(self._parser_map[keyword].parse, keyword, match)
+        elif search_card is not None and self._search_card_fallback_enabled():
+            link = (
+                f"search:{search_card.platform}:"
+                f"{normalize_card_title(search_card.title)}"
+            )
+            parse = partial(self.parse_search_card, search_card)
         else:
             return None
         if before_parse is not None and not await before_parse():
@@ -367,6 +375,8 @@ class ParserService:
                 logger.warning(f"[parser] Skipping duplicate link: {link}")
                 return None
             result = await parse()
+            if result is None:
+                return None
             resource_id = self._get_resource_id(result)
             resource_key = f"res:{resource_id}"
             with self._debouncer.claim(session_id, resource_key) as resource_claimed:
@@ -379,6 +389,61 @@ class ParserService:
                     return None
                 self._debouncer.record(session_id, link_key, resource_key)
         return result
+
+    def _search_card_fallback_enabled(self) -> bool:
+        """Return whether title-only share cards may trigger a platform search."""
+        value = getattr(self._config.rules, "search_card_fallback", None)
+        return value is None or bool(value)
+
+    async def parse_search_card(self, card: QQShareCard) -> ParseResult | None:
+        """Resolve a title-only share card through a platform title search.
+
+        This mirrors the last-resort degradation used when a share card carries no
+        URL: search the platform by its title, and only accept a result whose title
+        matches the card title exactly.
+
+        Args:
+            card: Platform and title detected from the share card.
+
+        Returns:
+            The parsed result, or None when the platform cannot search or no result
+            matches the card title exactly.
+        """
+        parser = self._parsers.get(card.platform)
+        if parser is None or not parser.supports_search:
+            return None
+        target = normalize_card_title(card.title)
+        if not target:
+            return None
+        try:
+            results = await parser.search(
+                card.title, count=self._config.search.result_limit
+            )
+        except Exception as exc:
+            logger.warning(
+                "[parser] Share card title search failed for %s: %s",
+                card.platform,
+                exc,
+            )
+            return None
+        for result in results:
+            if normalize_card_title(result.title) != target:
+                continue
+            try:
+                return await self.parse_url(result.url, platform_name=card.platform)
+            except Exception as exc:
+                logger.warning(
+                    "[parser] Share card candidate parse failed for %s: %s",
+                    result.url,
+                    exc,
+                )
+                return None
+        logger.info(
+            "[parser] No exact title match for %s share card: %s",
+            card.platform,
+            card.title,
+        )
+        return None
 
     def enabled_platforms(self) -> list[Platform]:
         """Return the platforms loaded by the service."""
