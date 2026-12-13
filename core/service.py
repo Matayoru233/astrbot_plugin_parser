@@ -351,6 +351,7 @@ class ParserService:
             The parsed result on success, or None when skipped or delivery failed.
         """
         channel = self._parsers.get("qqchannel") if channel_card else None
+        search_fallback = False
         if channel_card and isinstance(channel, QQChannelParser):
             link = channel_card.url
             parse = partial(channel.parse_card, channel_card)
@@ -363,6 +364,7 @@ class ParserService:
                 f"search:{search_card.platform}:"
                 f"{normalize_card_title(search_card.title)}"
             )
+            search_fallback = True
             parse = partial(self.parse_search_card, search_card)
         else:
             return None
@@ -376,6 +378,10 @@ class ParserService:
                 return None
             result = await parse()
             if result is None:
+                if search_fallback:
+                    # Cool down title cards even when the search found nothing,
+                    # so repeated identical cards do not re-query the platform.
+                    self._debouncer.record(session_id, link_key)
                 return None
             resource_id = self._get_resource_id(result)
             resource_key = f"res:{resource_id}"
@@ -430,14 +436,17 @@ class ParserService:
             if normalize_card_title(result.title) != target:
                 continue
             try:
-                return await self.parse_url(result.url, platform_name=card.platform)
+                parsed = await self.parse_url(result.url, platform_name=card.platform)
             except Exception as exc:
+                # Try the next exact-title candidate if this one cannot be parsed.
                 logger.warning(
                     "[parser] Share card candidate parse failed for %s: %s",
                     result.url,
                     exc,
                 )
-                return None
+                continue
+            if parsed is not None:
+                return parsed
         logger.info(
             "[parser] No exact title match for %s share card: %s",
             card.platform,

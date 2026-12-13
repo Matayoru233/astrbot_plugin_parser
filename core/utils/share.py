@@ -76,7 +76,8 @@ QQ_CARD_ASSET_KEYS = {
 QQ_CARD_FIELD_RE = re.compile(r"^\s*([a-zA-Z0-9_]+)\s*[:：]\s*(.+)$")
 
 # Fields that describe where a share card comes from, used to identify its platform
-# when the card carries no usable target link.
+# when the card carries no usable target link. Only explicit source/application
+# fields are used; free-form descriptions and titles must not identify a platform.
 QQ_SHARE_SOURCE_KEYS = (
     "source",
     "sourcename",
@@ -87,13 +88,12 @@ QQ_SHARE_SOURCE_KEYS = (
     "prompt",
     "tag",
     "subsource",
-    "brief",
-    "desc",
 )
 QQ_SHARE_TITLE_KEYS = ("title", "summary", "brief", "prompt")
 QQ_SHARE_TITLE_PREFIX_RE = re.compile(
     r"^\[(?:QQ小程序|QQ小程|小程序|分享[^\]]*|卡片消息)\]\s*"
 )
+_ZW_RE = re.compile("[\u200b-\u200f\u202a-\u202e\ufeff]")
 # Media platforms a title-only card may be resolved against. Only platforms whose
 # parser implements search can actually be used.
 QQ_SHARE_PLATFORMS = (("bilibili", re.compile(r"哔哩|bilibili|b站", re.IGNORECASE)),)
@@ -386,10 +386,16 @@ def _detect_share_platform(pairs: list[tuple[str, str]]) -> str:
 
 
 def normalize_card_title(title: str) -> str:
-    """Normalize a card or search title for exact comparison."""
+    """Normalize a card or search title for exact comparison.
+
+    Only markup, HTML entities, invisible characters, character width and case are
+    folded; meaningful punctuation, symbols and underscores are preserved so
+    different titles never collide or share a debounce key.
+    """
     text = html.unescape(re.sub(r"<[^>]+>", "", title))
-    normalized = unicodedata.normalize("NFKC", text).casefold()
-    return re.sub(r"[\W_]+", "", normalized)
+    text = _ZW_RE.sub("", text)
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return " ".join(text.split())
 
 
 def extract_qq_share_card(text: str, raw_data: object = None) -> QQShareCard | None:
