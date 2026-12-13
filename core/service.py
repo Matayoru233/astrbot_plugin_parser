@@ -40,7 +40,12 @@ from .parsers import BaseParser, QQChannelParser
 from .parsers.base import LoginFlow
 from .renderer import Renderer
 from .utils.debounce import Debouncer
-from .utils.share import QQChannelCard, QQShareCard, normalize_card_title
+from .utils.share import (
+    QQChannelCard,
+    QQShareCard,
+    normalize_card_title,
+    search_title_keywords,
+)
 
 
 class ParserService:
@@ -421,32 +426,43 @@ class ParserService:
         target = normalize_card_title(card.title)
         if not target:
             return None
-        try:
-            results = await parser.search(
-                card.title, count=self._config.search.result_limit
-            )
-        except Exception as exc:
-            logger.warning(
-                "[parser] Share card title search failed for %s: %s",
-                card.platform,
-                exc,
-            )
-            return None
-        for result in results:
-            if normalize_card_title(result.title) != target:
-                continue
+        for keyword in search_title_keywords(card.title):
             try:
-                parsed = await self.parse_url(result.url, platform_name=card.platform)
+                results = await parser.search(
+                    keyword, count=self._config.search.result_limit
+                )
             except Exception as exc:
-                # Try the next exact-title candidate if this one cannot be parsed.
                 logger.warning(
-                    "[parser] Share card candidate parse failed for %s: %s",
-                    result.url,
+                    "[parser] Share card title search failed for %s (%r): %s",
+                    card.platform,
+                    keyword,
                     exc,
                 )
                 continue
-            if parsed is not None:
-                return parsed
+            matches = [
+                result
+                for result in results
+                if normalize_card_title(result.title) == target
+            ]
+            if not matches:
+                continue
+            for result in matches:
+                try:
+                    parsed = await self.parse_url(
+                        result.url, platform_name=card.platform
+                    )
+                except Exception as exc:
+                    # Try the next exact-title candidate if this one cannot be parsed.
+                    logger.warning(
+                        "[parser] Share card candidate parse failed for %s: %s",
+                        result.url,
+                        exc,
+                    )
+                    continue
+                if parsed is not None:
+                    return parsed
+            # Exact candidates existed for this keyword; recall is fine, stop.
+            return None
         logger.info(
             "[parser] No exact title match for %s share card: %s",
             card.platform,

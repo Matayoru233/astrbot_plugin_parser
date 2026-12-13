@@ -398,6 +398,43 @@ def normalize_card_title(title: str) -> str:
     return " ".join(text.split())
 
 
+_SEARCH_KEYWORD_DECOR_RE = re.compile(r"[^\w\s]+")
+_SEARCH_KEYWORD_BRACKET_RE = re.compile(
+    r"[《「『【\[（(]([^》」』】\]）)]+)[》」』】\]）)]"
+)
+_MAX_SEARCH_KEYWORDS = 3
+
+
+def search_title_keywords(title: str) -> list[str]:
+    """Build recall-oriented search keywords from a card title.
+
+    The full title is tried first. If it yields no exact match the caller may retry
+    with a de-decorated variant and the longest bracketed phrase. Keywords are only
+    recall aids: callers must still accept a result only on an exact title match.
+    """
+    base = " ".join(html.unescape(re.sub(r"<[^>]+>", "", title)).split())
+    if not base:
+        return []
+    values = [base, " ".join(_SEARCH_KEYWORD_DECOR_RE.sub(" ", base).split())]
+    values.extend(
+        sorted(
+            (
+                match.group(1).strip()
+                for match in _SEARCH_KEYWORD_BRACKET_RE.finditer(base)
+            ),
+            key=len,
+            reverse=True,
+        )
+    )
+    keywords: list[str] = []
+    for value in values:
+        if len(value) >= 2 and value not in keywords:
+            keywords.append(value)
+        if len(keywords) >= _MAX_SEARCH_KEYWORDS:
+            break
+    return keywords
+
+
 def extract_qq_share_card(text: str, raw_data: object = None) -> QQShareCard | None:
     """Read the platform and title of a QQ share card that has no usable URL.
 
