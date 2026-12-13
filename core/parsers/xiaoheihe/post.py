@@ -23,23 +23,24 @@ def parse_body_segments(
     """Parse the post body into ordered text and image segments.
 
     Args:
-        raw_text: Raw body payload, usually a JSON string.
+        raw_text: Body blocks or their string representation.
         use_original_image: Whether to remove image resizing parameters.
 
     Returns:
         Text and image segments in the order they appear in the post.
     """
-    if not isinstance(raw_text, str) or not raw_text.strip():
+    if isinstance(raw_text, str):
+        try:
+            blocks = json.loads(raw_text)
+        except json.JSONDecodeError:
+            blocks = None
+        if not isinstance(blocks, list):
+            cleaned = clean_text(raw_text)
+            return [BodySegment("text", cleaned)] if cleaned else []
+    elif isinstance(raw_text, list):
+        blocks = raw_text
+    else:
         return []
-    try:
-        blocks = json.loads(raw_text)
-    except json.JSONDecodeError:
-        cleaned = clean_text(raw_text)
-        return [BodySegment("text", cleaned)] if cleaned else []
-
-    if not isinstance(blocks, list):
-        cleaned = clean_text(raw_text)
-        return [BodySegment("text", cleaned)] if cleaned else []
 
     segments: list[BodySegment] = []
     seen_images: set[str] = set()

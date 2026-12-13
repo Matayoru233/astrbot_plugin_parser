@@ -1,4 +1,4 @@
-"""Test Xiaoheihe post layout and QR login."""
+"""Test Xiaoheihe post layout, guest access, and QR login."""
 
 import json
 from http.cookies import SimpleCookie
@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from yarl import URL
 
 from data.plugins.astrbot_plugin_parser.core.exception import (
     ContentUnavailableError,
@@ -90,6 +91,97 @@ async def test_post_preserves_inline_image_order(
     assert request["params"]["link_id"] == post_id
     assert request["params"]["device_id"] == "test-device"
     assert request["cookies"] == {"x_xhh_tokenid": "Btest-device"}
+    http.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_shared_session_does_not_keep_response_cookies(make_parser_config):
+    parser = XiaoheiheParser(make_parser_config("xiaoheihe"))
+    url = URL("https://api.xiaoheihe.cn/bbs/app/link/tree")
+    try:
+        session = parser.session
+        session.cookie_jar.update_cookies({"pkey": "account"}, response_url=url)
+
+        assert parser.session is session
+        assert not parser.session.cookie_jar.filter_cookies(url)
+    finally:
+        await parser.close_session()
+
+
+@pytest.mark.asyncio
+async def test_guest_post_resolves_live_photo_and_video(make_parser, http, response):
+    parser = make_parser(XiaoheiheParser, show_body_text=True)
+    clip_url = "https://imgheybox.max-c.com/live/photo/video.mov"
+    video_url = "https://videoheybox.max-c.com/post.mp4"
+    http.get.side_effect = [
+        response(
+            {
+                "status": "ok",
+                "result": {
+                    "link": {
+                        "linkid": 12345,
+                        "title": "Guest post",
+                        "poster": {"username": "Alice"},
+                        "has_video": 1,
+                        "content": [
+                            {"type": "html", "text": "<p>Before</p>"},
+                            {
+                                "type": "img",
+                                "url": "https://imgheybox1.max-c.com/live/photo.webp",
+                                "live_url": clip_url,
+                            },
+                            {"type": "text", "text": "After"},
+                        ],
+                    }
+                },
+            }
+        ),
+        response({"status": "ok", "video_url": video_url}),
+    ]
+    url = CASES["xiaoheihe"]["post_share"].url
+
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.title == "Guest post"
+    assert result.author and result.author.name == "Alice"
+    before, photo, after, video = result.contents
+    assert isinstance(before, TextContent) and before.text == "Before"
+    assert isinstance(photo, LivePhotoContent) and photo.url == clip_url
+    assert isinstance(after, TextContent) and after.text == "After"
+    assert result.send_groups[1].contents == [video]
+    assert result.extra["video_url"] == video_url
+    assert [call.args[0] for call in http.get.call_args_list] == [
+        "https://api.xiaoheihe.cn/bbs/app/link/web/view",
+        "https://api.xiaoheihe.cn/bbs/app/api/video/info",
+    ]
+    assert http.get.call_args.kwargs["params"]["link_id"] == "12345"
+    for call in http.get.call_args_list:
+        assert not call.kwargs.get("cookies")
+        assert "cookie" not in call.kwargs["headers"]
+    http.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "error"),
+    [
+        (
+            {"status": "failed", "msg": "作者已设置为私密内容，不可查看"},
+            ContentUnavailableError,
+        ),
+        ({"status": "show_captcha"}, VerificationRequiredError),
+    ],
+)
+async def test_guest_post_stops_when_access_is_denied(
+    make_parser, http, response, payload, error
+):
+    parser = make_parser(XiaoheiheParser)
+    http.get.side_effect = [response(payload)]
+
+    with pytest.raises(error):
+        await parser.parse(*parser.search_url(CASES["xiaoheihe"]["post"].url))
+
+    http.get.assert_called_once()
     http.post.assert_not_called()
 
 
