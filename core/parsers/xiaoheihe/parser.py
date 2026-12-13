@@ -1,7 +1,9 @@
 """Parse Xiaoheihe posts and game pages."""
 
 import re
+from functools import partial
 from http.cookies import CookieError, SimpleCookie
+from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import urlparse
 
@@ -12,6 +14,7 @@ from ...constants import COMMON_HEADER
 from ...downloaders import AiohttpDownloader, YtDlpDownloader
 from ...exception import (
     ContentUnavailableError,
+    DownloadException,
     LoginRequiredError,
     ParseException,
     VerificationRequiredError,
@@ -20,12 +23,14 @@ from ...models import (
     Author,
     Content,
     ImageContent,
+    MediaSource,
     Platform,
     SendGroup,
     TextContent,
     VideoContent,
 )
 from ...utils.live_photo import live_photo
+from ...utils.url import is_trusted_https_url
 from ..base import BaseParser, handle
 from . import game, post
 from .constants import API_BASE_URL, POST_IMAGE_HOSTS, V4_DATA, V4_EP
@@ -153,6 +158,7 @@ class XiaoheiheParser(BaseParser):
         image_urls = [segment.value for segment in segments if segment.kind == "image"]
         video_content = self._build_video_content(link)
         show_body_text = bool(getattr(self.mycfg, "show_body_text", False))
+        video_send_mode = self._video_send_mode()
 
         # 构建发送内容
         # 注意：旧配置缺少这些字段时，ConfigNode 会返回 None 而非触发 getattr 默认值，
@@ -173,6 +179,9 @@ class XiaoheiheParser(BaseParser):
             elif show_body_text:
                 text_items = contents if mixed_layout else trailing_text
                 text_items.append(TextContent(segment.value))
+        # bbs 帖最多一个视频，first 与 all 等价，只有 none 表示不发送视频。
+        if video_content is not None and video_send_mode == "none":
+            video_content = None
         if video_content is not None:
             contents.append(video_content)
         contents.extend(trailing_text)
@@ -214,6 +223,7 @@ class XiaoheiheParser(BaseParser):
         if not appid:
             raise ParseException("无效的小黑盒游戏 appid")
 
+        video_send_mode = self._video_send_mode()
         web_url = self._canonical_game_web_url(appid, game_type)
         cookie_headers = self._cookie_headers
         async with self.session.get(
@@ -233,7 +243,7 @@ class XiaoheiheParser(BaseParser):
         video_entries = game.extract_game_videos(
             game_root,
             html_text,
-            video_send_mode=getattr(self.mycfg, "video_send_mode", "first"),
+            video_send_mode=video_send_mode,
         )
 
         show_body_text = bool(getattr(self.mycfg, "show_body_text", False))
@@ -482,11 +492,16 @@ class XiaoheiheParser(BaseParser):
             description=" · ".join(desc_parts),
         )
 
+    def _video_send_mode(self) -> str:
+        """Read the normalized video send mode for this parser."""
+        return str(getattr(self.mycfg, "video_send_mode", "first") or "first").lower()
+
     def _build_video_content(self, link: dict[str, Any]):
         if not link.get("has_video"):
             return None
         video_url = str(link.get("video_url") or "").strip()
-        if not video_url:
+        # 非 HTTPS 直链会被媒体下载器直接拒绝，提前当作无视频处理。
+        if not is_trusted_https_url(video_url, ("max-c.com",)):
             return None
         return self._build_video_content_from_url(video_url, None)
 
@@ -497,8 +512,10 @@ class XiaoheiheParser(BaseParser):
         path = (parsed.path or "").lower()
         is_playlist = path.endswith(".m3u8")
         if is_playlist:
-            source = self.ytdlp.download_video_relaxed(video_url)
-            source.url = video_url
+            source = MediaSource(
+                partial(self._download_playlist, video_url),
+                url=video_url,
+            )
         else:
             source = self.downloader.download(video_url, default_suffix=".mp4")
         return VideoContent(
@@ -508,3 +525,10 @@ class XiaoheiheParser(BaseParser):
             else None,
             format="mp4" if is_playlist else "",
         )
+
+    async def _download_playlist(self, video_url: str) -> Path:
+        """Download an HLS playlist lazily, only when the video is sent."""
+        path = await self.ytdlp.download_video_relaxed(video_url)
+        if path is None:
+            raise DownloadException("yt-dlp 视频下载失败")
+        return path

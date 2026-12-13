@@ -364,6 +364,9 @@ class MessageSender:
         event: AstrMessageEvent,
         result: ParseResult,
     ) -> bool:
+        result = self._apply_video_only(result)
+        if result is None:
+            return False
         groups = result.send_groups or [
             SendGroup(contents=list(self._iter_contents(result)))
         ]
@@ -454,3 +457,37 @@ class MessageSender:
                     )
                     all_sent = False
         return all_sent
+
+    def _apply_video_only(self, result: ParseResult) -> ParseResult | None:
+        """Apply the platform's video-only delivery preference.
+
+        Parsing always returns the full result so previews (WebUI, public API)
+        can show everything; this filter only shapes what is delivered to chat.
+
+        Args:
+            result: Full parse result.
+
+        Returns:
+            The filtered result, or None when video-only leaves nothing to send.
+        """
+        parser_cfg = getattr(self.cfg.parser, result.platform.name, None)
+        if parser_cfg is None:
+            return result
+        value = parser_cfg.raw_data().get("video_only", False)
+        if isinstance(value, str):
+            enabled = value.strip().lower() in {"1", "true", "yes", "on"}
+        else:
+            enabled = bool(value)
+        if not enabled:
+            return result
+
+        videos = [cont for cont in result.contents if isinstance(cont, VideoContent)]
+        if not videos:
+            return None
+        result.contents = videos
+        result.text = ""
+        result.send_groups = [
+            SendGroup(contents=[video], render_card=False) for video in videos
+        ]
+        result.extra = {**result.extra, "body_image_urls": [], "info": None}
+        return result

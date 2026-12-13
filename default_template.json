@@ -42,7 +42,8 @@
     "show_body_text": true,
     "use_original_image": true,
     "mixed_layout": true,
-    "video_send_mode": "first"
+    "video_send_mode": "first",
+    "video_only": false
   },
   {
     "__template_key": "weibo",
