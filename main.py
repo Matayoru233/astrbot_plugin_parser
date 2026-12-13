@@ -401,13 +401,19 @@ class ParserPlugin(Star):
         if rules.enable_reply_parse and reply_seg:
             reply_texts = []
             reply_card = None
+            reply_search_card = None
             for seg in reply_seg.chain or []:
                 if isinstance(seg, Plain):
                     reply_texts.append(seg.text)
                 elif isinstance(seg, Json):
                     card = extract_qqchannel_card(seg.data)
                     reply_card = reply_card or card
-                    reply_texts.append(card.url if card else extract_json_url(seg.data))
+                    url = card.url if card else extract_json_url(seg.data)
+                    reply_texts.append(url)
+                    if not url:
+                        reply_search_card = reply_search_card or extract_qq_share_card(
+                            "", {"ark_data": seg.data}
+                        )
             reply_text = "".join(value for value in reply_texts if value)
             if is_qq_official:
                 quoted_data = None
@@ -419,14 +425,20 @@ class ParserPlugin(Star):
                     if isinstance(elements, list) and elements:
                         quoted_data = elements[0]
                 reply_card = reply_card or extract_qqchannel_card(quoted_data)
-                reply_text = (
-                    reply_card.url
-                    if reply_card
-                    else extract_qq_card_url(reply_text, quoted_data) or reply_text
-                )
-            if reply_text:
+                if reply_card:
+                    reply_text = reply_card.url
+                else:
+                    quoted_url = extract_qq_card_url(reply_text, quoted_data)
+                    if quoted_url:
+                        reply_text = quoted_url
+                    else:
+                        reply_search_card = reply_search_card or extract_qq_share_card(
+                            reply_text, quoted_data
+                        )
+            if reply_text or reply_card or reply_search_card:
                 text = reply_text
                 channel_card = reply_card
+                search_card = reply_search_card
 
         before_parse = (
             partial(self._compete, event)

@@ -40,7 +40,12 @@ from .parsers import BaseParser, QQChannelParser
 from .parsers.base import LoginFlow
 from .renderer import Renderer
 from .utils.debounce import Debouncer
-from .utils.share import QQChannelCard, QQShareCard, normalize_card_title
+from .utils.share import (
+    QQChannelCard,
+    QQShareCard,
+    normalize_card_title,
+    search_title_keywords,
+)
 
 
 class ParserService:
@@ -351,6 +356,7 @@ class ParserService:
             The parsed result on success, or None when skipped or delivery failed.
         """
         channel = self._parsers.get("qqchannel") if channel_card else None
+        search_fallback = False
         if channel_card and isinstance(channel, QQChannelParser):
             link = channel_card.url
             parse = partial(channel.parse_card, channel_card)
@@ -363,6 +369,7 @@ class ParserService:
                 f"search:{search_card.platform}:"
                 f"{normalize_card_title(search_card.title)}"
             )
+            search_fallback = True
             parse = partial(self.parse_search_card, search_card)
         else:
             return None
@@ -376,6 +383,10 @@ class ParserService:
                 return None
             result = await parse()
             if result is None:
+                if search_fallback:
+                    # Cool down title cards even when the search found nothing,
+                    # so repeated identical cards do not re-query the platform.
+                    self._debouncer.record(session_id, link_key)
                 return None
             resource_id = self._get_resource_id(result)
             resource_key = f"res:{resource_id}"
@@ -384,6 +395,10 @@ class ParserService:
                     logger.warning(
                         f"[parser] Skipping duplicate resource: {resource_id}"
                     )
+                    if search_fallback:
+                        # The resource already exists; cool down this title card too
+                        # so repeated copies do not search and parse it again.
+                        self._debouncer.record(session_id, link_key)
                     return None
                 if send_result is not None and not await send_result(result):
                     return None
@@ -415,29 +430,43 @@ class ParserService:
         target = normalize_card_title(card.title)
         if not target:
             return None
-        try:
-            results = await parser.search(
-                card.title, count=self._config.search.result_limit
-            )
-        except Exception as exc:
-            logger.warning(
-                "[parser] Share card title search failed for %s: %s",
-                card.platform,
-                exc,
-            )
-            return None
-        for result in results:
-            if normalize_card_title(result.title) != target:
-                continue
+        for keyword in search_title_keywords(card.title):
             try:
-                return await self.parse_url(result.url, platform_name=card.platform)
+                results = await parser.search(
+                    keyword, count=self._config.search.result_limit
+                )
             except Exception as exc:
                 logger.warning(
-                    "[parser] Share card candidate parse failed for %s: %s",
-                    result.url,
+                    "[parser] Share card title search failed for %s (%r): %s",
+                    card.platform,
+                    keyword,
                     exc,
                 )
-                return None
+                continue
+            matches = [
+                result
+                for result in results
+                if normalize_card_title(result.title) == target
+            ]
+            if not matches:
+                continue
+            for result in matches:
+                try:
+                    parsed = await self.parse_url(
+                        result.url, platform_name=card.platform
+                    )
+                except Exception as exc:
+                    # Try the next exact-title candidate if this one cannot be parsed.
+                    logger.warning(
+                        "[parser] Share card candidate parse failed for %s: %s",
+                        result.url,
+                        exc,
+                    )
+                    continue
+                if parsed is not None:
+                    return parsed
+            # Exact candidates existed for this keyword; recall is fine, stop.
+            return None
         logger.info(
             "[parser] No exact title match for %s share card: %s",
             card.platform,
