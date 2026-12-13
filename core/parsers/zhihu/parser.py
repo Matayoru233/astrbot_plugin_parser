@@ -3,6 +3,8 @@
 import re
 from typing import ClassVar
 
+from bs4 import BeautifulSoup
+
 from ...config import PluginConfig
 from ...constants import ANDROID_HEADER, COMMON_HEADER, IOS_HEADER
 from ...downloaders import CurlCffiDownloader, YtDlpDownloader
@@ -10,6 +12,7 @@ from ...exception import ParseException
 from ...login.qr import QRLogin
 from ...models import (
     Author,
+    Comment,
     Content,
     ImageContent,
     ParseResult,
@@ -19,6 +22,7 @@ from ...models import (
     TextContent,
     VideoContent,
 )
+from ...utils.comments import comment_media_url, parse_comment_count
 from ...utils.cookie import CookieJar
 from ..base import BaseParser, handle
 from .card import card_body, card_info, format_timestamp, summarize
@@ -118,7 +122,11 @@ class ZhihuParser(BaseParser):
         article = page.entity("articles", article_id)
         if article is None:
             raise ParseException("知乎文章数据不存在")
-        return self._build_post_result(url, page, Post.from_payload(article))
+        post = Post.from_payload(article)
+        result = self._build_post_result(url, page, post)
+        result.comment_count = post.comments
+        await self._add_comments(result, "articles", article_id)
+        return result
 
     async def parse_answer(self, question_id: str, answer_id: str) -> ParseResult:
         url = f"{BASE_URL}/question/{question_id}/answer/{answer_id}"
@@ -133,9 +141,83 @@ class ZhihuParser(BaseParser):
         question = page.entity("questions", question_id)
         if answer is None or question is None:
             raise ParseException("知乎回答数据不存在")
-        return self._build_post_result(
-            url, page, Post.from_payload(answer), Question.from_payload(question)
+        post = Post.from_payload(answer)
+        result = self._build_post_result(
+            url, page, post, Question.from_payload(question)
         )
+        result.comment_count = post.comments
+        await self._add_comments(result, "answers", answer_id)
+        return result
+
+    async def _add_comments(self, result: ParseResult, kind: str, item_id: str) -> None:
+        limit = self.cfg.rules.max_comments or 0
+        if limit <= 0:
+            return
+        try:
+            page = await self._client.fetch(
+                f"{BASE_URL}/api/v4/comment_v5/{kind}/{item_id}/root_comment?order_by=score&limit={limit}",
+                lambda page: isinstance(page.data.get("data"), list),
+                json_endpoint=True,
+            )
+        except (ParseException, TimeoutError, RecursionError):
+            return
+        domains = ("zhimg.com", "zhihu.com")
+        for row in page.data["data"][:limit]:
+            match row:
+                case {"content": str(html), "author": dict(user)}:
+                    pass
+                case _:
+                    continue
+            soup = BeautifulSoup(html, "html.parser")
+            for tag in soup.select("script, style, template"):
+                tag.decompose()
+            pictures = []
+            for image in soup.select("a.comment_img[href], img[src]"):
+                if source := comment_media_url(
+                    image.get("href") or image.get("src"), domains
+                ):
+                    pictures.append(
+                        self.downloader.download(source, default_suffix=".jpg")
+                    )
+                if image.name == "img":
+                    image.replace_with(str(image.get("alt") or ""))
+            text = soup.get_text().strip()
+            if not text and not pictures:
+                continue
+            avatar = comment_media_url(user.get("avatar_url"), domains)
+            tags = row.get("comment_tag")
+            location = (
+                next(
+                    (
+                        str(tag.get("text") or "")
+                        for tag in tags
+                        if isinstance(tag, dict) and tag.get("type") == "ip_info"
+                    ),
+                    "",
+                )
+                if isinstance(tags, list)
+                else ""
+            )
+            result.comments.append(
+                Comment(
+                    author=str(user.get("name") or ""),
+                    text=text,
+                    pictures=tuple(pictures),
+                    avatar=self.downloader.download(avatar, default_suffix=".jpg")
+                    if avatar
+                    else None,
+                    timestamp=parse_comment_count(row.get("created_time")),
+                    like_count=parse_comment_count(row.get("like_count")),
+                    reply_count=parse_comment_count(row.get("child_comment_count")),
+                    location=location,
+                )
+            )
+        counts = page.data.get("counts")
+        if (
+            isinstance(counts, dict)
+            and (total := parse_comment_count(counts.get("total_counts"))) is not None
+        ):
+            result.comment_count = total
 
     def _build_post_result(
         self, url: str, page: Page, post: Post, question: Question | None = None
@@ -255,7 +337,7 @@ class ZhihuParser(BaseParser):
             ),
             "",
         )
-        return self.result(
+        result = self.result(
             title=question.title or "知乎问题",
             text=summarize(question.detail, post.excerpt, first_text, body_text) or "",
             author=author,
@@ -272,6 +354,11 @@ class ZhihuParser(BaseParser):
                 )
             },
         )
+        result.comment_count = parse_comment_count(
+            question_data.get("commentCount", question_data.get("comment_count"))
+        )
+        await self._add_comments(result, "questions", question_id)
+        return result
 
     async def parse_pin(self, pin_id: str) -> ParseResult:
         url = f"{BASE_URL}/pin/{pin_id}"

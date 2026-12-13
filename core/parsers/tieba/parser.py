@@ -6,7 +6,8 @@ from typing import ClassVar
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
-from bs4.element import Comment, NavigableString, Tag
+from bs4.element import Comment as HtmlComment
+from bs4.element import NavigableString, Tag
 
 from ...config import PluginConfig
 from ...constants import COMMON_HEADER
@@ -20,6 +21,7 @@ from ...exception import (
 from ...login.qr import QRLogin
 from ...models import (
     Author,
+    Comment,
     Content,
     ImageContent,
     ParseResult,
@@ -28,6 +30,7 @@ from ...models import (
     TextContent,
     VideoContent,
 )
+from ...utils.comments import html_comment_content
 from ...utils.cookie import CookieJar
 from ...utils.url import is_trusted_https_url
 from ...utils.webpage import read_page_body
@@ -64,9 +67,10 @@ class TiebaParser(BaseParser):
             **COMMON_HEADER,
             "Cookie": "; ".join(f"{key}={value}" for key, value in cookies.items()),
         }
+        limit = self.cfg.rules.max_comments or 0
         async with self.session.get(
             url,
-            params={"see_lz": "1", "pn": "1"},
+            params={"see_lz": "0" if limit > 0 else "1", "pn": "1"},
             headers=headers,
             allow_redirects=False,
         ) as response:
@@ -132,7 +136,7 @@ class TiebaParser(BaseParser):
         video_added = False
         media_headers = {"Referer": url}
         for node in body.descendants:
-            if isinstance(node, NavigableString) and not isinstance(node, Comment):
+            if isinstance(node, NavigableString) and not isinstance(node, HtmlComment):
                 text_parts.append(str(node))
                 continue
             if not isinstance(node, Tag):
@@ -193,6 +197,26 @@ class TiebaParser(BaseParser):
             contents.append(media)
         if text := "".join(text_parts).strip():
             contents.append(TextContent(text))
+        comments = []
+        if limit > 0:
+            for row in page.select(".l_post")[1:]:
+                if (reply := row.select_one(".d_post_content")) is None:
+                    continue
+                text, pictures = html_comment_content(
+                    str(reply), url, self.MEDIA_DOMAINS, self.downloader
+                )
+                if not text and not pictures:
+                    continue
+                name = row.select_one(".p_author_name")
+                comments.append(
+                    Comment(
+                        author=name.get_text(strip=True) if name else "",
+                        text=text,
+                        pictures=pictures,
+                    )
+                )
+                if len(comments) >= limit:
+                    break
         return self.result(
             url=url,
             title=title.get_text(strip=True) if title else f"贴吧帖子 {thread_id}",
@@ -201,5 +225,6 @@ class TiebaParser(BaseParser):
                 item.text for item in contents if isinstance(item, TextContent)
             ),
             contents=contents,
+            comments=comments,
             send_groups=[SendGroup(contents=contents, render_card=False)],
         )

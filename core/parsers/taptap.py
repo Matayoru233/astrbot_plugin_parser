@@ -16,6 +16,7 @@ from ..downloaders import AiohttpDownloader, YtDlpDownloader
 from ..exception import ContentUnavailableError, ParseException
 from ..models import (
     Author,
+    Comment,
     Content,
     ImageContent,
     MediaSource,
@@ -25,6 +26,7 @@ from ..models import (
     TextContent,
     VideoContent,
 )
+from ..utils.comments import parse_comment_count
 from ..utils.media_files import generate_file_name
 from ..utils.url import is_trusted_https_url
 from ..utils.webpage import fetch_public_page
@@ -137,6 +139,32 @@ class TapTapParser(BaseParser):
             raise ContentUnavailableError("TapTap 动态未返回正文或可用媒体")
         user = (moment.get("author") or {}).get("user") or {}
         name = user.get("name")
+        comments = []
+        total = parse_comment_count(moment.get("comments"))
+        limit = self.cfg.rules.max_comments or 0
+        if limit > 0:
+            try:
+                comment_data = await self._fetch(
+                    "moment-comment/v1/by-moment",
+                    moment_id=moment_id,
+                    sort="rank",
+                    order="desc",
+                    limit=str(limit),
+                )
+            except (ParseException, ClientError, TimeoutError, RecursionError) as exc:
+                logger.debug("TapTap comments unavailable: %s", exc)
+            else:
+                if (
+                    reported := parse_comment_count(comment_data.get("total"))
+                ) is not None:
+                    total = reported
+                rows = comment_data.get("list")
+                if isinstance(rows, list):
+                    comments = [
+                        self._read_comment(row, include_replies=True)
+                        for row in rows[:limit]
+                        if isinstance(row, dict)
+                    ]
         result = self.result(
             url=url,
             title=title,
@@ -148,6 +176,8 @@ class TapTapParser(BaseParser):
                 item.text for item in contents if isinstance(item, TextContent)
             ),
             contents=contents,
+            comments=comments,
+            comment_count=total,
         )
         if contents:
             if self.cfg.send.render_card:
@@ -156,6 +186,43 @@ class TapTapParser(BaseParser):
                 items = [TextContent(result.header or title), *contents]
             result.send_groups.append(SendGroup(contents=items))
         return result
+
+    def _read_comment(self, row: dict, *, include_replies: bool = False) -> Comment:
+        author = row.get("author")
+        author = author if isinstance(author, dict) else {}
+        contents = row.get("contents")
+        nodes = contents.get("json") if isinstance(contents, dict) else None
+        parts = (
+            list(self._rich_parts([node for node in nodes if isinstance(node, dict)]))
+            if isinstance(nodes, list)
+            else []
+        )
+        pictures = [part.origin for part in parts if isinstance(part, ImageContent)]
+        if isinstance(images := row.get("images"), list):
+            pictures.extend(
+                source
+                for image in images
+                if isinstance(image, dict)
+                and (source := self._image_source(image.get("original_url")))
+                is not None
+            )
+        replies = row.get("child_posts")
+        return Comment(
+            author=str(author.get("name") or ""),
+            avatar=self._image_source(author.get("avatar")),
+            text="".join(part for part in parts if isinstance(part, str)).strip(),
+            pictures=tuple(pictures),
+            timestamp=parse_comment_count(row.get("created_time")),
+            like_count=parse_comment_count(row.get("ups")),
+            reply_count=parse_comment_count(row.get("comments")),
+            replies=tuple(
+                self._read_comment(reply)
+                for reply in replies[:5]
+                if isinstance(reply, dict)
+            )
+            if include_replies and isinstance(replies, list)
+            else (),
+        )
 
     async def _fetch(self, route: str, **params: str) -> dict[str, Any]:
         query = urlencode({**params, "X-UA": _WEB_CLIENT})
@@ -199,14 +266,20 @@ class TapTapParser(BaseParser):
 
     def _rich_parts(self, parts: list[dict[str, Any]]) -> Iterator[str | ImageContent]:
         for part in parts:
-            image = ((part.get("info") or {}).get("img") or {}).get("original_url")
+            if not isinstance(part, dict):
+                continue
+            image = None
+            match part:
+                case {"info": {"img": {"original_url": str(url)}}}:
+                    image = url
             if source := self._image_source(image):
                 yield ImageContent(source)
                 if part.get("type") == "tap_emoji":
                     continue
-            if text := part.get("text"):
+            if isinstance(text := part.get("text"), str) and text:
                 yield text
-            yield from self._rich_parts(part.get("children") or [])
+            if isinstance(children := part.get("children"), list):
+                yield from self._rich_parts(children)
             if part.get("type") == "paragraph":
                 yield "\n"
 

@@ -1,6 +1,7 @@
 """Parse the main post of a public Hupu thread."""
 
 import json
+from hashlib import md5
 from html import unescape
 from re import Match, fullmatch
 from typing import ClassVar
@@ -11,8 +12,22 @@ from bs4 import BeautifulSoup
 from ..config import PluginConfig
 from ..downloaders import AiohttpDownloader, YtDlpDownloader
 from ..exception import ContentUnavailableError
-from ..models import Author, ParseResult, Platform, SendGroup, TextContent, VideoContent
+from ..models import (
+    Author,
+    Comment,
+    ParseResult,
+    Platform,
+    SendGroup,
+    TextContent,
+    VideoContent,
+)
 from ..utils.article import article_contents
+from ..utils.comments import (
+    comment_media_url,
+    fetch_comment_json,
+    html_comment_content,
+    parse_comment_count,
+)
 from ..utils.media_files import generate_file_name
 from ..utils.url import is_trusted_https_url
 from ..utils.webpage import MOBILE_PAGE_HEADERS, fetch_public_page
@@ -149,6 +164,53 @@ class HupuParser(BaseParser):
         title = unescape(thread.get("title") or "")
         author = (thread.get("author") or {}).get("puname")
         created = str(thread.get("createdAt") or "")
+        comments = []
+        limit = self.cfg.rules.max_comments or 0
+        if limit > 0:
+            params = {"fid": "", "tid": thread_id, "order": "score", "page": "1"}
+            query = "&".join(f"{key}={params[key]}" for key in sorted(params))
+            signature = md5(
+                f"{query}HUPU_SALT_AKJfoiwer394Jeiow4u309".encode(),
+                usedforsecurity=False,
+            ).hexdigest()
+            payload = await fetch_comment_json(
+                self.session,
+                "https://bbs.mobileapi.hupu.com/1/7.5.51/threads/getsThreadPostList",
+                params={**params, "sign": signature},
+                headers=MOBILE_PAGE_HEADERS,
+            )
+            match payload:
+                case {"data": {"result": {"list": list(rows)}}}:
+                    for row in rows[:limit]:
+                        match row:
+                            case {"content": str(html), "userName": str(name)}:
+                                text, pictures = html_comment_content(
+                                    html, url, self.MEDIA_DOMAINS, self.downloader
+                                )
+                                if not text and not pictures:
+                                    continue
+                                avatar = comment_media_url(
+                                    row.get("userImg"), self.MEDIA_DOMAINS
+                                )
+                                comments.append(
+                                    Comment(
+                                        author=name,
+                                        text=text,
+                                        pictures=pictures,
+                                        avatar=self.downloader.download(
+                                            avatar, default_suffix=".jpg"
+                                        )
+                                        if avatar
+                                        else None,
+                                        timestamp=parse_comment_count(
+                                            row.get("create_time")
+                                        ),
+                                        like_count=parse_comment_count(
+                                            row.get("light_count")
+                                        ),
+                                        location=str(row.get("location") or ""),
+                                    )
+                                )
         return self.result(
             url=url,
             title=title,
@@ -162,6 +224,7 @@ class HupuParser(BaseParser):
                 item.text for item in contents if isinstance(item, TextContent)
             ),
             contents=contents,
+            comments=comments,
             send_groups=[
                 SendGroup(
                     contents=[TextContent(title), *contents] if title else contents,

@@ -2,6 +2,7 @@
 
 import base64
 from contextlib import aclosing
+from dataclasses import replace
 from pathlib import Path
 
 import botpy.message
@@ -364,9 +365,11 @@ class MessageSender:
         event: AstrMessageEvent,
         result: ParseResult,
     ) -> bool:
-        result = self._apply_video_only(result)
-        if result is None:
+        delivery_result = self._apply_video_only(result)
+        if delivery_result is None:
             return False
+        video_only = delivery_result is not result
+        result = delivery_result
         groups = result.send_groups or [
             SendGroup(contents=list(self._iter_contents(result)))
         ]
@@ -404,6 +407,8 @@ class MessageSender:
                 except Exception:
                     logger.exception("Failed to prepare parser preview card")
             segs.extend(await self._build_segments(result, contents))
+            if video_only:
+                segs = [segment for segment in segs if isinstance(segment, Video)]
             chains: list[list[BaseMessageComponent]] = []
             chain: list[BaseMessageComponent] = []
             has_media = False
@@ -428,7 +433,7 @@ class MessageSender:
                 else:
                     delivery_chains.append((group.forward, chains))
 
-        if not delivery_chains:
+        if not delivery_chains and not video_only:
             if fallback := self._build_text_fallback(result):
                 delivery_chains.append((groups[0].forward, [fallback]))
         if not card_rendered and (comments := result.comments_text):
@@ -484,10 +489,14 @@ class MessageSender:
         videos = [cont for cont in result.contents if isinstance(cont, VideoContent)]
         if not videos:
             return None
-        result.contents = videos
-        result.text = ""
-        result.send_groups = [
-            SendGroup(contents=[video], render_card=False) for video in videos
-        ]
-        result.extra = {**result.extra, "body_image_urls": [], "info": None}
-        return result
+        return replace(
+            result,
+            contents=videos,
+            text="",
+            send_groups=[
+                SendGroup(contents=[video], render_card=False) for video in videos
+            ],
+            extra={**result.extra, "body_image_urls": [], "info": None},
+            comments=[],
+            comment_count=None,
+        )

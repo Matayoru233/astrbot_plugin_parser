@@ -75,6 +75,42 @@ async def test_public_post_preserves_inline_images_and_adds_videos(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 403])
+async def test_post_preview_survives_optional_comment_request(
+    make_parser, http, body_response, status
+):
+    url = CASES["miyoushe"]["image_post"].url
+    post_id = url.rsplit("/", 1)[1]
+    post = {"post_id": post_id, "subject": "Example", "content": "Main post"}
+    http.get.side_effect = [
+        body_response(json.dumps({"retcode": 0, "data": {"post": {"post": post}}}))
+    ]
+    reply = {
+        "reply": {
+            "struct_content": '[{"insert":"Example reply"}]',
+            "created_at": 1700000000,
+        },
+        "user": {"nickname": "Reader"},
+        "stat": {"like_num": 2},
+    }
+    comment_response = body_response(
+        json.dumps(
+            {"retcode": 0, "data": {"list": [reply, reply], "total_reply_num": 2}}
+        )
+    )
+    comment_response.status = status
+    http.request.side_effect = [comment_response]
+    parser = make_parser(MiyousheParser)
+    parser.cfg.rules.max_comments = 1
+    result = await parser.parse(*parser.search_url(url))
+    assert result.text == "Main post"
+    assert [comment.text for comment in result.comments] == (
+        ["Example reply"] if status == 200 else []
+    )
+    assert result.comment_count == (2 if status == 200 else None)
+
+
+@pytest.mark.asyncio
 async def test_rejects_a_response_for_a_different_post(
     make_parser, http, body_response
 ):

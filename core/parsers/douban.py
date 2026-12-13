@@ -12,8 +12,17 @@ from bs4 import BeautifulSoup
 from ..config import PluginConfig
 from ..downloaders import AiohttpDownloader
 from ..exception import ContentUnavailableError, VerificationRequiredError
-from ..models import Author, ImageContent, ParseResult, Platform, SendGroup, TextContent
+from ..models import (
+    Author,
+    Comment,
+    ImageContent,
+    ParseResult,
+    Platform,
+    SendGroup,
+    TextContent,
+)
 from ..utils.article import article_contents
+from ..utils.comments import comment_media_url, fetch_comment_json, parse_comment_count
 from ..utils.url import is_trusted_https_url
 from ..utils.webpage import MOBILE_PAGE_HEADERS, fetch_public_page, read_page_body
 from .base import BaseParser, handle
@@ -222,6 +231,88 @@ class DoubanParser(BaseParser):
                     published = published.replace(tzinfo=timezone(timedelta(hours=8)))
                 timestamp = int(published.timestamp())
 
+        comments = []
+        total = parse_comment_count(topic.get("comments_count"))
+        limit = self.cfg.rules.max_comments or 0
+        if limit > 0:
+            response = await fetch_comment_json(
+                self.session,
+                f"{api_url}/comments",
+                params={"count": str(limit)},
+                headers=MOBILE_PAGE_HEADERS,
+            )
+            reported = parse_comment_count(response.get("total"))
+            if reported is not None:
+                total = reported
+            seen_comments = set()
+            for section in ("popular_comments", "comments"):
+                rows = response.get(section)
+                if not isinstance(rows, list):
+                    continue
+                for row in rows:
+                    match row:
+                        case {
+                            "id": str(comment_id),
+                            "text": str(text),
+                            "author": dict(user),
+                        } if comment_id not in seen_comments:
+                            seen_comments.add(comment_id)
+                        case _:
+                            continue
+                    avatar_url = comment_media_url(
+                        user.get("avatar"), self.IMAGE_DOMAINS
+                    )
+                    pictures = []
+                    if isinstance(photos := row.get("photos"), list):
+                        for photo in photos:
+                            match photo:
+                                case {"image": {"large": {"url": str(source)}}} if (
+                                    image_url := comment_media_url(
+                                        source, self.IMAGE_DOMAINS
+                                    )
+                                ):
+                                    pictures.append(
+                                        self.downloader.download(
+                                            image_url,
+                                            default_suffix=".jpg",
+                                            headers=headers,
+                                        )
+                                    )
+                    if not text.strip() and not pictures:
+                        continue
+                    created_at = None
+                    if isinstance(created := row.get("create_time"), str):
+                        with suppress(ValueError, OSError, OverflowError):
+                            published = datetime.fromisoformat(created)
+                            if published.tzinfo is None:
+                                published = published.replace(
+                                    tzinfo=timezone(timedelta(hours=8))
+                                )
+                            created_at = int(published.timestamp())
+                    ref = row.get("ref_comment")
+                    ref_author = ref.get("author") if isinstance(ref, dict) else None
+                    comments.append(
+                        Comment(
+                            author=str(user.get("name") or ""),
+                            text=text.strip(),
+                            pictures=tuple(pictures),
+                            avatar=self.downloader.download(
+                                avatar_url, default_suffix=".jpg", headers=headers
+                            )
+                            if avatar_url
+                            else None,
+                            timestamp=created_at,
+                            like_count=parse_comment_count(row.get("vote_count")),
+                            location=str(row.get("ip_location") or ""),
+                            reply_to=str(ref_author.get("name") or "")
+                            if isinstance(ref_author, dict)
+                            else "",
+                        )
+                    )
+                    if len(comments) >= limit:
+                        break
+                if len(comments) >= limit:
+                    break
         result = self.result(
             url=url,
             title=title,
@@ -231,6 +322,8 @@ class DoubanParser(BaseParser):
                 item.text for item in contents if isinstance(item, TextContent)
             ),
             contents=contents,
+            comments=comments,
+            comment_count=total,
         )
         if not self.cfg.send.render_card:
             result.send_groups = [

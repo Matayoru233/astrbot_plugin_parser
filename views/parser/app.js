@@ -178,24 +178,115 @@ function renderMedia(index, parent) {
   });
 }
 
-function renderResult(data, fallbackUrl = "") {
-  const panel = makeElement("article", "result");
-  const heading = makeElement("header", "result-heading");
-  if (data.title) heading.append(makeElement("h2", "", data.title));
-  const byline = makeElement("div", "byline");
-  if (data.author?.avatar !== null && data.author?.avatar !== undefined) {
+function appendAvatar(parent, index) {
+  if (Number.isInteger(index)) {
     const avatar = makeElement("img", "avatar");
     avatar.alt = "";
     avatar.hidden = true;
     mediaUpdates.push(() => {
-      const url = mediaUrl(media[data.author.avatar]);
+      const url = mediaUrl(media[index]);
       if (url && avatar.getAttribute("src") !== url) {
         avatar.src = url;
         avatar.hidden = false;
       }
     });
-    byline.append(avatar);
+    avatar.addEventListener("error", () => { avatar.hidden = true; });
+    parent.append(avatar);
   }
+}
+
+function renderComment(comment) {
+  const row = makeElement("li", "comment");
+  const avatar = makeElement("span", "comment-avatar");
+  avatar.setAttribute("aria-hidden", "true");
+  setIcon(avatar, "user-round");
+  appendAvatar(avatar, comment.avatar);
+  const content = makeElement("div", "comment-content");
+  row.append(avatar, content);
+  if (comment.author) content.append(makeElement("strong", "comment-author", comment.author));
+
+  const details = makeElement("div", "comment-details");
+  if (comment.pinned) {
+    const pin = makeElement("span", "comment-detail comment-pinned");
+    setIcon(pin, "pin");
+    pin.append(t("commentPinned"));
+    details.append(pin);
+  }
+  if (Number.isFinite(comment.timestamp)) {
+    const date = new Date(comment.timestamp * 1000);
+    if (!Number.isNaN(date.getTime())) {
+      const time = makeElement("time", "", date.toLocaleString(locale, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }));
+      time.dateTime = date.toISOString();
+      details.append(time);
+    }
+  }
+  const location = comment.location?.trim().replace(/^IP\s*属地\s*[:：]\s*/i, "");
+  if (location) details.append(makeElement("span", "", location));
+  if (comment.author_liked) details.append(makeElement("span", "", t("commentAuthorLiked")));
+  if (comment.like_count > 0) {
+    const likes = makeElement("span", "comment-detail");
+    setIcon(likes, "heart");
+    likes.append(comment.like_count.toLocaleString(locale));
+    likes.dataset.label = "commentLikes";
+    likes.setAttribute("role", "group");
+    details.append(likes);
+  }
+
+  const body = makeElement("p", "copy comment-copy");
+  if (comment.reply_to) {
+    body.append(makeElement("span", "comment-mention", "@" + comment.reply_to + " "));
+  }
+  if (comment.body?.length) {
+    for (const part of comment.body) {
+      if (!Number.isInteger(part.image)) {
+        body.append(part.text);
+        continue;
+      }
+      const sticker = makeElement("img", "comment-sticker");
+      sticker.alt = part.text;
+      sticker.hidden = true;
+      const fallback = makeElement("span", "", part.text);
+      sticker.addEventListener("load", () => {
+        sticker.hidden = false;
+        fallback.hidden = true;
+      });
+      sticker.addEventListener("error", () => {
+        sticker.hidden = true;
+        fallback.hidden = false;
+      });
+      mediaUpdates.push(() => {
+        const url = mediaUrl(media[part.image]);
+        if (url && sticker.getAttribute("src") !== url) sticker.src = url;
+      });
+      body.append(sticker, fallback);
+    }
+  } else if (comment.text) {
+    body.append(comment.text);
+  }
+  if (body.childNodes.length) content.append(body);
+  if (comment.pictures?.length) {
+    const pictures = makeElement("div", "comment-pictures");
+    for (const index of comment.pictures) renderMedia(index, pictures);
+    content.append(pictures);
+  }
+  if (details.childNodes.length) content.append(details);
+  if (comment.replies?.length) {
+    const replies = makeElement("ul", "comments-list comment-replies");
+    for (const reply of comment.replies) replies.append(renderComment(reply));
+    content.append(replies);
+  }
+  return row;
+}
+
+function renderResult(data, fallbackUrl = "") {
+  const panel = makeElement("article", "result");
+  const heading = makeElement("header", "result-heading");
+  if (data.title) heading.append(makeElement("h2", "", data.title));
+  const byline = makeElement("div", "byline");
+  appendAvatar(byline, data.author?.avatar);
   if (data.author?.name) byline.append(makeElement("span", "", data.author.name));
   if (typeof data.timestamp === "number") {
     const date = new Date(data.timestamp * 1000);
@@ -235,6 +326,21 @@ function renderResult(data, fallbackUrl = "") {
     title.dataset.i18n = "repost";
     repost.append(title, renderResult(data.repost));
     panel.append(repost);
+  }
+  if (data.comments?.length) {
+    const section = makeElement("section", "comments");
+    section.setAttribute("aria-label", t("comments"));
+    const commentHeading = makeElement("h3");
+    const label = makeElement("span");
+    label.dataset.i18n = "comments";
+    commentHeading.append(label);
+    if (Number.isInteger(data.comment_count)) {
+      commentHeading.append(makeElement("span", "comment-count", data.comment_count.toLocaleString(locale)));
+    }
+    const list = makeElement("ul", "comments-list");
+    for (const comment of data.comments) list.append(renderComment(comment));
+    section.append(commentHeading, list);
+    panel.append(section);
   }
   return panel;
 }

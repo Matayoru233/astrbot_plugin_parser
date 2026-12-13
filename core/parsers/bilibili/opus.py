@@ -20,6 +20,7 @@ class ImageNode(Struct, tag="ImageNode"):
     """图片描述"""
     width: int | None = None
     height: int | None = None
+    live_url: str | None = None
 
 
 class Author(Struct):
@@ -38,6 +39,7 @@ class Image(Struct):
     url: str
     width: int | None = None
     height: int | None = None
+    live_url: str | None = None
     # size: float
 
 
@@ -86,6 +88,7 @@ class TopImage(Struct):
     url: str
     width: int | None = None
     height: int | None = None
+    live_url: str | None = None
 
 
 class TopAlbum(Struct):
@@ -186,7 +189,10 @@ class OpusItem(Struct):
                         for pic in paragraph.pic.pics:
                             has_image = True
                             yield ImageNode(
-                                url=pic.url, width=pic.width, height=pic.height
+                                url=pic.url,
+                                width=pic.width,
+                                height=pic.height,
+                                live_url=pic.live_url,
                             )
 
         # 图片动态的图片不在正文段落, 而存放在 MODULE_TYPE_TOP 的相簿中
@@ -201,7 +207,12 @@ class OpusItem(Struct):
                 )
                 if album:
                     for pic in album.pics:
-                        yield ImageNode(url=pic.url, width=pic.width, height=pic.height)
+                        yield ImageNode(
+                            url=pic.url,
+                            width=pic.width,
+                            height=pic.height,
+                            live_url=pic.live_url,
+                        )
 
     def _extract_text_from_nodes(self, nodes: list[dict[str, Any]]) -> str:
         """从节点列表中提取文本内容"""

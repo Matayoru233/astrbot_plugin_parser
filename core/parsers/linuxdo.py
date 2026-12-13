@@ -1,4 +1,4 @@
-"""Parse the main post of a Linux DO topic."""
+"""Parse a Linux DO topic and its available replies."""
 
 import json
 from contextlib import suppress
@@ -15,8 +15,9 @@ from ..exception import (
     ParseException,
     VerificationRequiredError,
 )
-from ..models import Author, ParseResult, Platform, SendGroup, TextContent
+from ..models import Author, Comment, ParseResult, Platform, SendGroup, TextContent
 from ..utils.article import article_contents
+from ..utils.comments import html_comment_content, parse_comment_count
 from ..utils.cookie import CookieJar
 from ..utils.url import is_trusted_https_url
 from ..utils.webpage import read_page_body
@@ -74,7 +75,14 @@ class LinuxDoParser(BaseParser):
         ):
             raise ContentUnavailableError("Linux DO 主题不存在或不可分享")
         posts = (topic.get("post_stream") or {}).get("posts") or []
-        post = next((item for item in posts if item.get("post_number") == 1), None)
+        post = next(
+            (
+                item
+                for item in posts
+                if isinstance(item, dict) and item.get("post_number") == 1
+            ),
+            None,
+        )
         if not post or not (body := post.get("cooked")):
             raise ContentUnavailableError("Linux DO 主题未返回主帖正文")
 
@@ -99,6 +107,20 @@ class LinuxDoParser(BaseParser):
         if isinstance(created_at := post.get("created_at"), str):
             with suppress(ValueError):
                 timestamp = int(datetime.fromisoformat(created_at).timestamp())
+        comments = []
+        limit = self.cfg.rules.max_comments or 0
+        if limit > 0:
+            for reply in posts:
+                match reply:
+                    case {"post_number": int(number), "cooked": str(html)} if (
+                        number > 1 and html
+                    ):
+                        comment = self._read_reply(reply, html, url)
+                        if comment is not None:
+                            comments.append(comment)
+                        if len(comments) == limit:
+                            break
+        total = parse_comment_count(topic.get("posts_count"))
         return self.result(
             url=url,
             title=title,
@@ -108,7 +130,31 @@ class LinuxDoParser(BaseParser):
                 item.text for item in contents if isinstance(item, TextContent)
             ),
             contents=contents,
+            comments=comments,
+            comment_count=max(0, total - 1) if total is not None else None,
             send_groups=[
                 SendGroup(contents=[TextContent(title), *contents], render_card=False)
             ],
+        )
+
+    def _read_reply(self, reply: dict, html: str, url: str) -> Comment | None:
+        text, pictures = html_comment_content(
+            html, url, _MEDIA_DOMAINS, self.downloader
+        )
+        if not text and not pictures:
+            return None
+        name = (
+            reply.get("display_username") or reply.get("name") or reply.get("username")
+        )
+        timestamp = None
+        if isinstance(created := reply.get("created_at"), str):
+            with suppress(ValueError, OverflowError, OSError):
+                timestamp = int(datetime.fromisoformat(created).timestamp())
+        return Comment(
+            author=name if isinstance(name, str) else "",
+            text=text,
+            pictures=pictures,
+            timestamp=timestamp,
+            like_count=parse_comment_count(reply.get("reaction_users_count")),
+            reply_count=parse_comment_count(reply.get("reply_count")),
         )

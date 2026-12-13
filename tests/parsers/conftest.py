@@ -40,9 +40,10 @@ def ytdlp_downloader(tmp_path: Path) -> Mock:
 
 @pytest.fixture
 def http() -> Mock:
-    session = Mock(spec_set=["closed", "get", "post"])
+    session = Mock(spec_set=["closed", "get", "post", "request"])
     session.closed = False
     session.get.side_effect = AssertionError("Unexpected GET")
+    session.request.side_effect = AssertionError("Unexpected request")
     session.post.side_effect = AssertionError("Unexpected POST")
     return session
 

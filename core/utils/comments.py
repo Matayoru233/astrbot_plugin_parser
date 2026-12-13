@@ -1,10 +1,67 @@
 """Normalize comment fields from platform responses."""
 
+import json
 import re
 from collections.abc import Collection, Mapping
+from typing import Any
 
-from ..models import StickerContent, TextContent
+from aiohttp import ClientError, ClientSession
+
+from ..downloaders import AiohttpDownloader
+from ..exception import ParseException
+from ..models import ImageContent, MediaSource, StickerContent, TextContent
+from .article import article_contents
 from .url import is_trusted_https_url
+from .webpage import read_page_body
+
+
+async def fetch_comment_json(
+    session: ClientSession, url: str, method: str = "GET", **kwargs: Any
+) -> dict[str, Any]:
+    """Read an optional comment response without following redirects.
+
+    Args:
+        session: The platform's HTTP session.
+        url: The platform's comment endpoint.
+        method: The endpoint's HTTP method.
+        **kwargs: Request parameters, headers, or JSON body.
+
+    Returns:
+        The response object, or an empty mapping if comments are unavailable.
+    """
+    try:
+        async with session.request(
+            method, url, allow_redirects=False, **kwargs
+        ) as response:
+            if response.status != 200:
+                return {}
+            payload = json.loads(await read_page_body(response))
+    except (ClientError, TimeoutError, ValueError, RecursionError, ParseException):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def html_comment_content(
+    html: str, url: str, hosts: tuple[str, ...], downloader: AiohttpDownloader
+) -> tuple[str, tuple[MediaSource, ...]]:
+    """Extract visible comment text and deferred sources for trusted images.
+
+    Args:
+        html: Comment HTML.
+        url: The containing post URL.
+        hosts: Approved image hosts.
+        downloader: Owner of the deferred media requests.
+
+    Returns:
+        Plain text and the images in display order.
+    """
+    contents = article_contents(html, url, hosts, downloader)
+    return (
+        "\n".join(
+            item.text.strip() for item in contents if isinstance(item, TextContent)
+        ),
+        tuple(item.origin for item in contents if isinstance(item, ImageContent)),
+    )
 
 
 def split_comment_body(

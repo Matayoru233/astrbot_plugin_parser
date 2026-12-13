@@ -279,8 +279,7 @@ class Renderer:
     EXTRA_COLOR: ClassVar[Color] = (136, 136, 136)
     REPOST_BG_COLOR: ClassVar[Color] = (247, 247, 247)
     REPOST_BORDER_COLOR: ClassVar[Color] = (230, 230, 230)
-    COMMENTS_BG_COLOR: ClassVar[Color] = (247, 249, 252)
-    COMMENTS_BORDER_COLOR: ClassVar[Color] = (226, 232, 240)
+    COMMENTS_DIVIDER_COLOR: ClassVar[Color] = (235, 239, 244)
     COMMENTS_AUTHOR_COLOR: ClassVar[Color] = (51, 65, 85)
     COMMENTS_META_COLOR: ClassVar[Color] = (89, 105, 125)
     COMMENT_HEART_COLOR: ClassVar[Color] = (110, 110, 110)
@@ -1301,11 +1300,9 @@ class Renderer:
         left = self.PADDING
         right = left + ctx.content_width - 1
         bottom = ctx.y_pos + section.height
-        ctx.draw.rounded_rectangle(
-            (left, ctx.y_pos, right, bottom - 1),
-            radius=14,
-            fill=self.COMMENTS_BG_COLOR,
-            outline=self.COMMENTS_BORDER_COLOR,
+        ctx.draw.line(
+            (left, ctx.y_pos, right, ctx.y_pos),
+            fill=self.COMMENTS_DIVIDER_COLOR,
         )
 
         x = left + self.COMMENTS_PADDING
@@ -1376,7 +1373,7 @@ class Renderer:
                 y += self.COMMENTS_ROW_PADDING
                 ctx.draw.line(
                     (text_x, y, right - self.COMMENTS_PADDING, y),
-                    fill=self.COMMENTS_BORDER_COLOR,
+                    fill=self.COMMENTS_DIVIDER_COLOR,
                 )
                 y += self.COMMENTS_ROW_PADDING
             row_top = y

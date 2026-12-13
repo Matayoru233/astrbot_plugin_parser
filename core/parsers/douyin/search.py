@@ -1,4 +1,4 @@
-"""Douyin video search API access."""
+"""Douyin web API access for video search and comments."""
 
 from __future__ import annotations
 
@@ -17,14 +17,16 @@ from astrbot.api import logger
 
 from ...exception import ParseException
 from ...models import SearchResult
+from ...utils.comments import fetch_comment_json
 from ...utils.cookie import CookieJar
 from .abogus import ABogus
 
 
 class DouyinSearchClient:
-    """Search Douyin videos and normalize the returned items."""
+    """Fetch Douyin search results and public comments."""
 
     SEARCH_API = "https://www.douyin.com/aweme/v1/web/search/item/"
+    COMMENTS_API = "https://www.douyin.com/aweme/v1/web/comment/list/"
     MSTOKEN_API = "https://mssdk.bytedance.com/web/common"
     MSTOKEN_SEED = (
         "9cguMjz4GIfQV50B_D49quM-cEyIvWMwWi0gj1bf"
@@ -240,10 +242,49 @@ class DouyinSearchClient:
 
         return []
 
-    def _build_signed_url(self, params: dict[str, str | int]) -> str:
+    async def fetch_comments(
+        self, work_id: str, *, referer: str, count: int
+    ) -> dict[str, Any]:
+        """Read the first page of comments for a Douyin work.
+
+        Args:
+            work_id: The work's numeric ID.
+            referer: Canonical web URL for the work.
+            count: Number of comments to request.
+
+        Returns:
+            The platform response, or an empty dict if comments are unavailable.
+        """
+        headers = {
+            "User-Agent": self.USER_AGENT,
+            "Referer": referer,
+            "Origin": "https://www.douyin.com",
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+        }
+        if cookie := self.cookiejar.get_cookie_header_for_url(self.COMMENTS_API):
+            headers["Cookie"] = cookie
+        params = {
+            "device_platform": "webapp",
+            "aid": "6383",
+            "channel": "channel_pc_web",
+            "aweme_id": work_id,
+            "cursor": "0",
+            "count": str(count),
+            "item_type": "0",
+        }
+        return await fetch_comment_json(
+            self.session,
+            self._build_signed_url(params, endpoint=self.COMMENTS_API),
+            headers=headers,
+        )
+
+    def _build_signed_url(
+        self, params: dict[str, str | int], *, endpoint: str = SEARCH_API
+    ) -> str:
         query = urlencode(params, doseq=True)
         a_bogus = self._abogus.get_value(query)
-        return f"{self.SEARCH_API}?{query}&a_bogus={quote(a_bogus, safe='')}"
+        return f"{endpoint}?{query}&a_bogus={quote(a_bogus, safe='')}"
 
     async def _resolve_ms_token(self, cookie_map: dict[str, str]) -> str:
         if cookie_token := cookie_map.get("msToken", "").strip():

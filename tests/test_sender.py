@@ -112,6 +112,50 @@ async def test_comments_appear_once_in_chat_delivery(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("video_available", [True, False])
+async def test_xiaoheihe_video_only_does_not_send_comments_or_mutate_preview(
+    make_parser_config, monkeypatch, tmp_path, video_available
+):
+    config = make_parser_config("xiaoheihe", video_only=True)
+    config.send.render_card = True
+    config.send.show_download_fail_tip = True
+    sender = sender_module.MessageSender(config, ParserService(config))
+    card = AsyncMock()
+    monkeypatch.setattr(sender.renderer, "render_card", card)
+    monkeypatch.setattr(
+        sender_module,
+        "transcode_video_audio_to_lc",
+        AsyncMock(side_effect=lambda path: path),
+    )
+    video_path = tmp_path / "post.mp4"
+    if video_available:
+        video_path.write_bytes(b"video")
+    video = VideoContent(MediaSource.from_path(video_path))
+    comment = Comment("Reader", "A comment")
+    result = ParseResult(
+        Platform("xiaoheihe", "Xiaoheihe"),
+        text="Post body",
+        contents=[TextContent("Inline body"), video],
+        comments=[comment],
+        comment_count=1,
+    )
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+
+    assert await sender.send_parse_result(event, result) is video_available
+    if video_available:
+        event.send.assert_awaited_once()
+        (segment,) = event.send.await_args.args[0]
+        assert isinstance(segment, Video)
+    else:
+        event.send.assert_not_awaited()
+    card.assert_not_awaited()
+    assert result.text == "Post body"
+    assert len(result.contents) == 2
+    assert result.comments == [comment]
+    assert result.comment_count == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("show_tip", [True, False])
 async def test_send_keeps_remaining_attachments_after_failures(
     make_parser_config, monkeypatch, tmp_path, show_tip

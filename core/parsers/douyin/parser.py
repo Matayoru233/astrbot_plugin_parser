@@ -16,6 +16,7 @@ from ...exception import ContentUnavailableError
 from ...login.qr import QRLogin
 from ...models import (
     Author,
+    Comment,
     Content,
     ImageContent,
     LivePhotoContent,
@@ -23,6 +24,7 @@ from ...models import (
     SendGroup,
     VideoContent,
 )
+from ...utils.comments import comment_media_url, parse_comment_count
 from ...utils.cookie import CookieJar
 from ...utils.live_photo import combine_live_photos, live_photo
 from ...utils.url import is_trusted_https_url
@@ -459,12 +461,17 @@ class DouyinParser(BaseParser):
             else None,
         )
 
+        comments, comment_count = await self._fetch_comments(
+            work_id or video_data.aweme_id, is_note="/note/" in urlparse(url).path
+        )
         return self.result(
             title=video_data.desc,
             author=author,
             contents=contents,
             send_groups=send_groups,
             timestamp=video_data.create_time,
+            comments=comments,
+            comment_count=comment_count,
         )
 
     @staticmethod
@@ -566,13 +573,103 @@ class DouyinParser(BaseParser):
             else None,
         )
 
+        comments, comment_count = await self._fetch_comments(video_id, is_note=True)
         return self.result(
             title=slides_data.desc,
             author=author,
             contents=contents,
             send_groups=send_groups,
             timestamp=slides_data.create_time,
+            comments=comments,
+            comment_count=comment_count,
         )
+
+    async def _fetch_comments(
+        self, work_id: str | None, *, is_note: bool
+    ) -> tuple[list[Comment], int | None]:
+        limit = self.cfg.rules.max_comments or 0
+        if limit <= 0 or not work_id or not work_id.isdecimal():
+            return [], None
+        kind = "note" if is_note else "video"
+        referer = f"https://www.douyin.com/{kind}/{work_id}"
+        payload = await self.search_client.fetch_comments(
+            work_id, referer=referer, count=limit
+        )
+        rows = payload.get("comments")
+        if payload.get("status_code", 0) != 0 or not isinstance(rows, list):
+            logger.debug("Douyin did not return comment data for work %s", work_id)
+            return [], None
+        media_domains = (
+            "douyinpic.com",
+            "byteimg.com",
+            "douyincdn.com",
+            "pstatp.com",
+            "douyin.com",
+        )
+        media_headers = self._build_media_headers(referer)
+        comments = []
+        for row in rows[:limit]:
+            match row:
+                case {"text": str(text), "user": dict(user)}:
+                    pass
+                case _:
+                    continue
+            pictures = []
+            if isinstance(images := row.get("image_list"), list):
+                for image in images:
+                    match image:
+                        case {"origin_url": {"url_list": list(urls)}}:
+                            source = next(
+                                (
+                                    url
+                                    for candidate in urls
+                                    if (
+                                        url := comment_media_url(
+                                            candidate, media_domains
+                                        )
+                                    )
+                                ),
+                                None,
+                            )
+                            if source:
+                                pictures.append(
+                                    self.downloader.download(
+                                        source,
+                                        default_suffix=".jpg",
+                                        headers=media_headers,
+                                    )
+                                )
+            text = text.replace("[图片表情]", "").strip()
+            if not text and not pictures:
+                continue
+            avatar = None
+            match user.get("avatar_thumb"):
+                case {"url_list": list(urls)}:
+                    avatar = next(
+                        (
+                            url
+                            for candidate in urls
+                            if (url := comment_media_url(candidate, media_domains))
+                        ),
+                        None,
+                    )
+            comments.append(
+                Comment(
+                    author=str(user.get("nickname") or ""),
+                    text=text,
+                    pictures=tuple(pictures),
+                    avatar=self.downloader.download(
+                        avatar, default_suffix=".jpg", headers=media_headers
+                    )
+                    if avatar
+                    else None,
+                    timestamp=parse_comment_count(row.get("create_time")),
+                    like_count=parse_comment_count(row.get("digg_count")),
+                    reply_count=parse_comment_count(row.get("reply_comment_total")),
+                    location=str(row.get("ip_label") or ""),
+                )
+            )
+        return comments, parse_comment_count(payload.get("total"))
 
     async def _gallery_with_clips(
         self, work_id: str | None, gallery: VideoData

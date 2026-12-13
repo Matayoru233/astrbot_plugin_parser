@@ -1,13 +1,14 @@
 """Parse Xiaoheihe posts and game pages."""
 
 import re
+from contextlib import suppress
 from functools import partial
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import urlparse
 
-from aiohttp import ClientSession, ClientTimeout, DummyCookieJar
+from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar
 
 from ...config import PluginConfig
 from ...constants import COMMON_HEADER
@@ -21,6 +22,7 @@ from ...exception import (
 )
 from ...models import (
     Author,
+    Comment,
     Content,
     ImageContent,
     MediaSource,
@@ -29,6 +31,7 @@ from ...models import (
     TextContent,
     VideoContent,
 )
+from ...utils.comments import comment_media_url, parse_comment_count
 from ...utils.live_photo import live_photo
 from ...utils.url import is_trusted_https_url
 from ..base import BaseParser, handle
@@ -202,6 +205,26 @@ class XiaoheiheParser(BaseParser):
         if video_content is not None:
             info_parts.append("正文视频 1 个")
 
+        comments = []
+        comment_count = parse_comment_count(link.get("comment_num"))
+        limit = self.cfg.rules.max_comments or 0
+        if limit > 0:
+            with suppress(ParseException, ClientError, TimeoutError, RecursionError):
+                payload = await self._fetch_post_comments(
+                    str(link.get("linkid") or link_id)
+                )
+                match payload:
+                    case {"comment": {"comments": list(rows)}}:
+                        for group in rows[:limit]:
+                            match group:
+                                case {"comment": [root, *replies]}:
+                                    comment = self._read_comment(root, replies)
+                                    if comment is not None:
+                                        comments.append(comment)
+                match payload:
+                    case {"link": {"stats": {"comment_num": total}}}:
+                        if (reported := parse_comment_count(total)) is not None:
+                            comment_count = reported
         return self.result(
             title=title or "",
             text="" if show_body_text else body_text,
@@ -209,6 +232,8 @@ class XiaoheiheParser(BaseParser):
             author=author,
             contents=contents,
             send_groups=send_groups,
+            comments=comments,
+            comment_count=comment_count,
             extra={
                 "info": "，".join(info_parts) if info_parts else None,
                 "body_image_urls": image_urls,
@@ -216,6 +241,66 @@ class XiaoheiheParser(BaseParser):
                 "has_video": bool(link.get("has_video")),
                 "video_url": link.get("video_url"),
             },
+        )
+
+    async def _fetch_post_comments(self, link_id: str) -> dict[str, Any]:
+        path = "/bbs/app/link/tree/v2"
+        payload = await self._request_post_api(
+            path,
+            params={
+                **guest_query(path, link_id),
+                "page": 1,
+                "limit": 30,
+                "is_first": 1,
+                "owner_only": 0,
+                "hide_cy": 0,
+                "x_client_type": "mobile",
+                "channel": "heybox",
+                "time_zone": "Asia/Shanghai",
+            },
+            headers={**self.headers, "referer": "https://api.maxjia.com/"},
+        )
+        result = payload.get("result")
+        return result if isinstance(result, dict) else {}
+
+    def _read_comment(self, row: object, replies: list | None = None) -> Comment | None:
+        match row:
+            case {"text": str(message), "user": dict(user)}:
+                pass
+            case _:
+                return None
+        pictures = []
+        if isinstance(images := row.get("imgs"), list):
+            for image in images:
+                match image:
+                    case {"url": str(value)} if url := comment_media_url(
+                        value, POST_IMAGE_HOSTS
+                    ):
+                        pictures.append(
+                            self.post_images.download(url, default_suffix=".jpg")
+                        )
+        text = post.clean_text(message)
+        if not text and not pictures and not row.get("is_cy"):
+            return None
+        avatar = comment_media_url(
+            user.get("avatar") or user.get("avatar_url"), POST_IMAGE_HOSTS
+        )
+        return Comment(
+            author=str(user.get("username") or ""),
+            text=text or "插眼" if row.get("is_cy") else text,
+            pictures=tuple(pictures),
+            avatar=self.post_images.download(avatar, default_suffix=".jpg")
+            if avatar
+            else None,
+            timestamp=parse_comment_count(row.get("create_at")),
+            like_count=parse_comment_count(row.get("up")),
+            reply_count=parse_comment_count(row.get("child_num")),
+            location=str(row.get("ip_location") or ""),
+            replies=tuple(
+                comment
+                for child in (replies or [])[:5]
+                if (comment := self._read_comment(child)) is not None
+            ),
         )
 
     async def _parse_game_by_appid(self, appid: str, game_type: str):

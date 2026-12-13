@@ -28,6 +28,7 @@ from data.plugins.astrbot_plugin_parser.core.exception import (
 )
 from data.plugins.astrbot_plugin_parser.core.models import (
     Author,
+    Comment,
     ImageContent,
     LivePhotoContent,
     LoginEvent,
@@ -37,6 +38,7 @@ from data.plugins.astrbot_plugin_parser.core.models import (
     Platform,
     SearchResult,
     SendGroup,
+    StickerContent,
     TextContent,
     VideoContent,
 )
@@ -411,6 +413,64 @@ async def test_parse_refuses_to_publish_media_outside_temp_dir(
     )
     assert unavailable.status_code == 404
     register.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_comment_media_uses_the_job_preview_and_preserves_unavailable_stickers(
+    controller: WebController, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    path = tmp_path / "comment.png"
+    path.write_bytes(b"comment image")
+    avatar_and_picture = MediaSource.from_path(path)
+    missing = MediaSource.from_path(tmp_path / "missing.png")
+    parsed = ParseResult(
+        Platform("bilibili", "Bilibili"),
+        text="Post",
+        comments=[
+            Comment(
+                "Reader",
+                "Hello [smile]",
+                avatar=avatar_and_picture,
+                pictures=(avatar_and_picture,),
+                body=(TextContent("Hello "), StickerContent(missing, "[smile]")),
+                pinned=True,
+                replies=(Comment("Author", "Reply", reply_to="Reader"),),
+            )
+        ],
+        comment_count=42,
+    )
+    monkeypatch.setattr(controller.service, "parse_url", AsyncMock(return_value=parsed))
+    monkeypatch.setattr(
+        web_controller.file_token_service,
+        "register_file",
+        AsyncMock(return_value="preview-token"),
+    )
+    with bind_request({"text": "https://example.org/post"}):
+        response = await controller.parse()
+    key = json.loads(bytes(response.body))["id"]
+    task = controller.jobs[key].task
+    assert task is not None
+    await task
+
+    with bind_request(query=f"id={key}"):
+        response = await controller.result()
+    payload = json.loads(bytes(response.body))
+    assert payload["status"] == "done"
+    result = payload["result"]
+    assert result["text"] == "Post"
+    assert result["items"] == []
+    assert result["comment_count"] == 42
+    (comment,) = result["comments"]
+    assert comment["pinned"] is True
+    assert comment["replies"][0]["reply_to"] == "Reader"
+    assert comment["replies"][0]["text"] == "Reply"
+    assert comment["body"][0] == {"text": "Hello "}
+    sticker = comment["body"][1]
+    assert sticker["text"] == "[smile]"
+    media = payload["media"]
+    assert media[sticker["image"]]["status"] == "failed"
+    for index in (comment["avatar"], *comment["pictures"]):
+        assert media[index]["url"] == "/api/v1/files/tokens/preview-token"
 
 
 @pytest.mark.asyncio

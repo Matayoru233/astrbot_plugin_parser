@@ -80,6 +80,62 @@ async def test_status_keeps_stills_and_merges_live_metadata_by_photo_id(
 
 
 @pytest.mark.asyncio
+async def test_status_comments_use_live_photo_still_and_keep_embedded_reply(
+    make_parser, http, response, body_response, downloader
+):
+    parser = make_parser(WeiBoParser)
+    parser.cfg.rules.max_comments = 1
+    url = CASES["weibo"]["status"].url
+    still = "https://wx1.sinaimg.cn/large/comment.jpg"
+    clip = "https://livephoto.us.sinaimg.cn/comment.mov"
+    http.get.side_effect = [
+        response(
+            {
+                "ok": 1,
+                "data": {
+                    "id": 5234367615996775,
+                    "bid": "TestPost",
+                    "text": "Original post",
+                    "user": {"id": 7, "screen_name": "Author", "profile_image_url": ""},
+                    "created_at": "Thu Oct 02 14:39:33 +0800 2025",
+                },
+            },
+            headers={"Content-Type": "application/json"},
+        )
+    ]
+    http.request.side_effect = [
+        body_response(
+            json.dumps(
+                {
+                    "data": {
+                        "total_number": 3,
+                        "data": [
+                            {
+                                "text": '<b>Hello</b><img alt="[smile]">',
+                                "user": {"screen_name": "Reader"},
+                                "pic_infos": {
+                                    "photo": {"original": {"url": still}, "video": clip}
+                                },
+                                "comments": [
+                                    {"text": "Reply", "user": {"screen_name": "Author"}}
+                                ],
+                            },
+                            {"text": "Truncated"},
+                        ],
+                    }
+                }
+            )
+        )
+    ]
+    result = await parser.parse(*parser.search_url(url))
+    assert result.comment_count == 3
+    (comment,) = result.comments
+    assert (comment.author, comment.text) == ("Reader", "Hello[smile]")
+    assert [reply.text for reply in comment.replies] == ["Reply"]
+    assert [call.args[0] for call in download_calls(downloader, ".jpg")] == [still]
+
+
+@pytest.mark.asyncio
 async def test_status_retains_original_post_and_full_size_image(
     make_parser, http, response, downloader
 ):

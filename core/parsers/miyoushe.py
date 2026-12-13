@@ -11,6 +11,7 @@ from ..downloaders import AiohttpDownloader
 from ..exception import ContentUnavailableError
 from ..models import (
     Author,
+    Comment,
     ImageContent,
     ParseResult,
     Platform,
@@ -18,6 +19,7 @@ from ..models import (
     VideoContent,
 )
 from ..utils.article import article_contents
+from ..utils.comments import comment_media_url, fetch_comment_json, parse_comment_count
 from ..utils.url import is_trusted_https_url
 from ..utils.webpage import MOBILE_PAGE_HEADERS, read_page_body
 from .base import BaseParser, handle
@@ -150,6 +152,37 @@ class MiyousheParser(BaseParser):
                 if is_trusted_https_url(avatar, self.MEDIA_DOMAINS)
                 else None,
             )
+        comments = []
+        stat = detail.get("stat")
+        total = (
+            parse_comment_count(stat.get("reply_num"))
+            if isinstance(stat, dict)
+            else None
+        )
+        limit = self.cfg.rules.max_comments or 0
+        if limit > 0:
+            response = await fetch_comment_json(
+                self.session,
+                "https://bbs-api.miyoushe.com/post/wapi/getPostReplies",
+                params={"post_id": post_id, "is_hot": "true", "size": str(limit)},
+                headers=headers,
+            )
+            match response:
+                case {"retcode": 0, "data": {"list": list(rows)} as data}:
+                    if (
+                        reported := parse_comment_count(data.get("total_reply_num"))
+                    ) is not None:
+                        total = reported
+                    comments = [
+                        comment
+                        for row in rows[:limit]
+                        if (
+                            comment := self._read_comment(
+                                row, headers, include_replies=True
+                            )
+                        )
+                        is not None
+                    ]
         return self.result(
             title=title,
             text="\n".join(
@@ -159,6 +192,60 @@ class MiyousheParser(BaseParser):
             author=author,
             timestamp=post.get("created_at") or None,
             contents=contents,
+            comments=comments,
+            comment_count=total,
+        )
+
+    def _read_comment(
+        self, row: object, headers: dict[str, str], *, include_replies: bool = False
+    ) -> Comment | None:
+        match row:
+            case {"reply": dict(reply), "user": dict(user), "stat": dict(stat)}:
+                pass
+            case _:
+                return None
+        parts = []
+        pictures = []
+        if isinstance(raw := reply.get("struct_content"), str):
+            with suppress(ValueError, RecursionError):
+                if isinstance(nodes := json.loads(raw), list):
+                    for node in nodes:
+                        match node:
+                            case {"insert": str(text)}:
+                                parts.append(text)
+                            case {"insert": {"image": str(image)}} if (
+                                url := comment_media_url(image, self.MEDIA_DOMAINS)
+                            ):
+                                pictures.append(
+                                    self.downloader.download(
+                                        url, default_suffix=".jpg", headers=headers
+                                    )
+                                )
+        text = "".join(parts).strip()
+        if not text and not pictures:
+            return None
+        avatar = comment_media_url(user.get("avatar_url"), self.MEDIA_DOMAINS)
+        replies = row.get("sub_replies")
+        return Comment(
+            author=str(user.get("nickname") or ""),
+            avatar=self.downloader.download(
+                avatar, default_suffix=".jpg", headers=headers
+            )
+            if avatar
+            else None,
+            text=text,
+            pictures=tuple(pictures),
+            timestamp=parse_comment_count(reply.get("created_at")),
+            like_count=parse_comment_count(stat.get("like_num")),
+            reply_count=parse_comment_count(stat.get("sub_num")),
+            location=str(user.get("ip_region") or ""),
+            replies=tuple(
+                result
+                for child in replies[:5]
+                if (result := self._read_comment(child, headers)) is not None
+            )
+            if include_replies and isinstance(replies, list)
+            else (),
         )
 
     @handle(

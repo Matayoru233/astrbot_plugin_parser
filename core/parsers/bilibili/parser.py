@@ -7,7 +7,12 @@ from sys import platform as sys_platform
 from typing import ClassVar
 from urllib.parse import urlparse
 
-from bilibili_api import get_selected_client, request_settings, select_client
+from bilibili_api import (
+    Credential,
+    get_selected_client,
+    request_settings,
+    select_client,
+)
 from bilibili_api.comment import CommentResourceType, OrderType, get_comments_lazy
 from bilibili_api.exceptions import ApiException
 from bilibili_api.opus import Opus
@@ -37,9 +42,11 @@ from ...models import (
     SearchResult,
     SendGroup,
     StickerContent,
+    TextContent,
     VideoContent,
 )
 from ...utils.comments import comment_media_url, parse_comment_count, split_comment_body
+from ...utils.live_photo import live_photo
 from ..base import BaseParser, ParseException, handle
 from .api import BilibiliApiClient
 from .common import VIDEO_BASE_URL, WEB_BASE_URL
@@ -60,6 +67,7 @@ _VIDEO_PAGE_QUERY = (
     r"p=(?P<page_num>[0-9]{1,3})(?=$|[&#\s<>\"'()\[\]，。；！？）】》」』]))?"
 )
 _COMMENT_MEDIA_DOMAINS = ("hdslb.com", "bilibili.com")
+_LIVE_PHOTO_DOMAINS = (*_COMMENT_MEDIA_DOMAINS, "bilivideo.com", "bilivideo.cn")
 
 
 def _is_pcdn_url(url: str) -> bool:
@@ -421,7 +429,11 @@ class BilibiliParser(BaseParser):
             dimensions=dimensions,
         )
 
-        comments, comment_count = await self._fetch_video_comments(video)
+        comments, comment_count = [], None
+        if (self.cfg.rules.max_comments or 0) > 0:
+            comments, comment_count = await self._fetch_comments(
+                video.get_aid(), CommentResourceType.VIDEO, video.credential
+            )
         return self.result(
             url=url,
             title=page_info.title,
@@ -436,26 +448,28 @@ class BilibiliParser(BaseParser):
             extra={"info": ai_summary} if ai_summary else {},
         )
 
-    async def _fetch_video_comments(
-        self, video: Video
+    async def _fetch_comments(
+        self,
+        oid: int,
+        resource_type: CommentResourceType,
+        credential: Credential | None = None,
     ) -> tuple[list[Comment], int | None]:
         limit = self.cfg.rules.max_comments or 0
         if limit <= 0:
             return [], None
 
-        aid = video.get_aid()
         try:
             async with asyncio.timeout(self.cfg.network.common_timeout):
                 payload = await get_comments_lazy(
-                    aid,
-                    CommentResourceType.VIDEO,
+                    oid,
+                    resource_type,
                     order=OrderType.LIKE,
-                    credential=video.credential,
+                    credential=credential or await self.login.credential,
                 )
         except Exception as exc:
             logger.warning(
-                "Bilibili comments request failed for av%s (%s)",
-                aid,
+                "Bilibili comments request failed for resource %s (%s)",
+                oid,
                 type(exc).__name__,
             )
             return [], None
@@ -619,6 +633,9 @@ class BilibiliParser(BaseParser):
 
         contents: list[Content] = []
         extra = {}
+        comments: list[Comment] = []
+        comment_count = None
+        video_resolved = False
         major = dynamic_info.modules.major
         if major and major.type == "MAJOR_TYPE_ARCHIVE" and major.archive:
             if bvid := major.archive.bvid:
@@ -626,6 +643,8 @@ class BilibiliParser(BaseParser):
                     video = await self.parse_video(bvid=bvid)
                     contents.extend(video.video_contents)
                     extra = video.extra
+                    comments, comment_count = video.comments, video.comment_count
+                    video_resolved = True
                 except (ApiException, OSError, ValidationError, ParseException) as exc:
                     logger.warning(
                         f"Could not resolve video {bvid} in a dynamic post: {exc}"
@@ -634,13 +653,17 @@ class BilibiliParser(BaseParser):
         if not contents:
             for image in dynamic_info.images:
                 width, height = image.width, image.height
+                preview = ImageContent(
+                    self.downloader.download(image.url, default_suffix=".jpg"),
+                    dimensions=(width, height)
+                    if width and height and min(width, height) > 0
+                    else None,
+                )
+                clip = comment_media_url(image.live_url, _LIVE_PHOTO_DOMAINS)
                 contents.append(
-                    ImageContent(
-                        self.downloader.download(image.url, default_suffix=".jpg"),
-                        dimensions=(width, height)
-                        if width and height and min(width, height) > 0
-                        else None,
-                    )
+                    live_photo(self.downloader, clip, preview)
+                    if clip is not None
+                    else preview
                 )
 
         repost = None
@@ -659,6 +682,10 @@ class BilibiliParser(BaseParser):
             if media:
                 send_groups.append(SendGroup(contents=media, render_card=True))
 
+        if not video_resolved:
+            comments, comment_count = await self._fetch_post_comments(
+                dynamic_info.basic
+            )
         return self.result(
             url=f"https://t.bilibili.com/{dynamic_info.id_str}",
             title=dynamic_info.title or "",
@@ -669,6 +696,8 @@ class BilibiliParser(BaseParser):
             send_groups=send_groups,
             extra=extra,
             repost=repost,
+            comments=comments,
+            comment_count=comment_count,
         )
 
     async def parse_opus(self, opus_id: int):
@@ -725,25 +754,54 @@ class BilibiliParser(BaseParser):
                     and min(width, height) > 0
                     else None
                 )
-                contents.append(
-                    GraphicsContent(
-                        self.downloader.download(node.url, default_suffix=".jpg"),
-                        text=current_text.strip(),
-                        alt=node.alt or "",
-                        dimensions=dimensions,
+                source = self.downloader.download(node.url, default_suffix=".jpg")
+                clip = comment_media_url(node.live_url, _LIVE_PHOTO_DOMAINS)
+                if clip is not None:
+                    if caption := current_text.strip():
+                        contents.append(TextContent(caption))
+                    contents.append(
+                        live_photo(
+                            self.downloader,
+                            clip,
+                            ImageContent(source, dimensions=dimensions),
+                        )
                     )
-                )
+                else:
+                    contents.append(
+                        GraphicsContent(
+                            source,
+                            text=current_text.strip(),
+                            alt=node.alt or "",
+                            dimensions=dimensions,
+                        )
+                    )
                 current_text = ""
             elif isinstance(node, TextNode):
                 current_text += node.text
+        item = opus_info.get("item")
+        basic = item.get("basic") if isinstance(item, dict) else None
+        comments, comment_count = await self._fetch_post_comments(basic)
         return self.result(
             title=opus_data.title or "",
             author=author,
             timestamp=opus_data.timestamp,
             contents=contents,
             text=current_text.strip(),
+            comments=comments,
+            comment_count=comment_count,
             # Keep text and images in their parsed order.
         )
+
+    async def _fetch_post_comments(
+        self, basic: object
+    ) -> tuple[list[Comment], int | None]:
+        if not isinstance(basic, dict):
+            return [], None
+        oid = parse_comment_count(basic.get("rid_str"))
+        kind = parse_comment_count(basic.get("comment_type"))
+        if oid and kind in (1, 11, 12, 17):
+            return await self._fetch_comments(oid, CommentResourceType(kind))
+        return [], None
 
     async def parse_live(self, room_id: int):
         """解析直播信息

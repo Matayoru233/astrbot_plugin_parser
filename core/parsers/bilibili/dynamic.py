@@ -40,7 +40,7 @@ class OpusImage(Struct):
     height: int | None = None
     # size: float
     # aigc: dict[str, Any] | None = None
-    # live_url: str | None = None
+    live_url: str | None = None
 
 
 class OpusSummary(Struct):

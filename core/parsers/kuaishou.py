@@ -2,6 +2,7 @@ import re
 from random import choice
 from typing import ClassVar, TypeAlias
 from urllib.parse import urljoin
+from uuid import uuid4
 
 import msgspec
 from msgspec import Struct, field
@@ -9,7 +10,8 @@ from msgspec import Struct, field
 from ..config import PluginConfig
 from ..constants import IOS_HEADER
 from ..downloaders import AiohttpDownloader
-from ..models import Author, ImageContent, ParseResult, Platform, VideoContent
+from ..models import Author, Comment, ImageContent, ParseResult, Platform, VideoContent
+from ..utils.comments import comment_media_url, fetch_comment_json, parse_comment_count
 from ..utils.cookie import CookieJar
 from ..utils.redirect import resolve_redirect
 from ..utils.url import is_trusted_https_url
@@ -28,6 +30,7 @@ class KuaiShouParser(BaseParser):
         self.ios_headers = {**IOS_HEADER, "Referer": "https://v.kuaishou.com/"}
         self.mycfg = config.parser.kuaishou
         self.cookiejar = CookieJar(config, self.mycfg, domain="kuaishou.com")
+        self._comment_device_id = f"web_{uuid4().hex}"
         self.downloader = AiohttpDownloader(
             config, headers=self.ios_headers, proxy=self.proxy
         )
@@ -119,6 +122,31 @@ class KuaiShouParser(BaseParser):
             else None,
         )
 
+        comments = []
+        total = None
+        limit = self.cfg.rules.max_comments or 0
+        if (
+            limit > 0
+            and photo.photo_id
+            and re.fullmatch(r"[A-Za-z0-9]+", photo.photo_id)
+        ):
+            endpoint = "https://kph8gvfz.m.chenzhongtech.com/rest/wd/photo/comment/list"
+            payload = await fetch_comment_json(
+                self.session,
+                endpoint,
+                "POST",
+                json={"photoId": photo.photo_id, "count": limit},
+                headers=self._page_headers(endpoint),
+                cookies={"did": self._comment_device_id},
+            )
+            if isinstance(rows := payload.get("rootComments"), list):
+                total = parse_comment_count(payload.get("commentCount"))
+                children = payload.get("subCommentsMap")
+                comments = [
+                    comment
+                    for row in rows[:limit]
+                    if (comment := self._read_comment(row, children)) is not None
+                ]
         return self.result(
             url=f"{self.PHOTO_URL}{photo.photo_id}"
             if photo.photo_id and re.fullmatch(r"[A-Za-z0-9]+", photo.photo_id)
@@ -127,6 +155,44 @@ class KuaiShouParser(BaseParser):
             author=author,
             contents=contents,
             timestamp=photo.timestamp // 1000,
+            comments=comments,
+            comment_count=total,
+        )
+
+    def _read_comment(self, row: object, children: object = None) -> Comment | None:
+        match row:
+            case {"content": str(text), "author_name": str(name)} if text.strip():
+                pass
+            case _:
+                return None
+        avatar = comment_media_url(
+            row.get("headurl"),
+            (*self.PAGE_DOMAINS, "kwai.net", "yximgs.com", "kwimgs.com"),
+        )
+        timestamp = parse_comment_count(row.get("timestamp"))
+        group = (
+            children.get(str(row.get("comment_id")))
+            if isinstance(children, dict)
+            else None
+        )
+        replies = group.get("subComments") if isinstance(group, dict) else None
+        return Comment(
+            author=name,
+            text=text.strip(),
+            avatar=self.downloader.download(avatar, default_suffix=".jpg")
+            if avatar
+            else None,
+            timestamp=timestamp // 1000 if timestamp is not None else None,
+            like_count=parse_comment_count(row.get("likedCount")),
+            reply_count=parse_comment_count(row.get("subCommentCount")),
+            location=str(row.get("authorArea") or ""),
+            replies=tuple(
+                comment
+                for child in replies[:5]
+                if (comment := self._read_comment(child)) is not None
+            )
+            if isinstance(replies, list)
+            else (),
         )
 
     def _page_headers(self, url: str) -> dict[str, str]:

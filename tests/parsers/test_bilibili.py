@@ -570,17 +570,40 @@ async def test_video_dynamic_uses_lazy_video_and_keeps_post_metadata(
 
 
 @pytest.mark.asyncio
-async def test_article_dynamic_reuses_opus_content_order(make_parser, monkeypatch):
+@pytest.mark.parametrize(
+    ("clip_url", "live"),
+    [
+        (None, False),
+        ("https://i0.hdslb.com/bfs/new_dyn/live.mp4", True),
+        ("https://example.invalid/live.mp4", False),
+    ],
+)
+async def test_article_dynamic_reuses_opus_content_order(
+    make_parser, monkeypatch, clip_url, live
+):
     parser = make_parser(
         BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
     )
+    parser.cfg.rules.max_comments = 1
+    fetch_comments = AsyncMock(
+        return_value={
+            "replies": [
+                {
+                    "rpid": 2,
+                    "member": {"uname": "Reader"},
+                    "content": {"message": "A comment"},
+                }
+            ]
+        }
+    )
+    monkeypatch.setattr(bilibili_module, "get_comments_lazy", fetch_comments)
     monkeypatch.setattr(Dynamic, "is_article", AsyncMock(return_value=True))
     get_info = AsyncMock(
         return_value={
             "item": {
                 "id_str": "123",
                 "type": 0,
-                "basic": {"title": "Article"},
+                "basic": {"title": "Article", "rid_str": "456", "comment_type": 12},
                 "modules": [
                     {
                         "module_type": "MODULE_TYPE_AUTHOR",
@@ -616,6 +639,7 @@ async def test_article_dynamic_reuses_opus_content_order(make_parser, monkeypatc
                                                 "url": "https://cdn.example/article.jpg",
                                                 "width": 640,
                                                 "height": 480,
+                                                "live_url": clip_url,
                                             }
                                         ],
                                     },
@@ -645,7 +669,16 @@ async def test_article_dynamic_reuses_opus_content_order(make_parser, monkeypatc
     assert result.title == "Article"
     assert result.url == "https://t.bilibili.com/123"
     assert result.text == "After the image"
-    (image,) = result.graphics_contents
-    assert image.text == "Before the image"
-    assert image.dimensions == (640, 480)
+    if live:
+        (photo,) = result.live_photo_contents
+        assert photo.url == clip_url
+        assert photo.preview and photo.preview.dimensions == (640, 480)
+        assert isinstance(result.contents[0], TextContent)
+        assert result.contents[0].text == "Before the image"
+    else:
+        (image,) = result.graphics_contents
+        assert image.text == "Before the image"
+        assert image.dimensions == (640, 480)
+    assert [comment.text for comment in result.comments] == ["A comment"]
+    assert fetch_comments.await_args.args == (456, CommentResourceType.ARTICLE)
     get_info.assert_awaited_once()

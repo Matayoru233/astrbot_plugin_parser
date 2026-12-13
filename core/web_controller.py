@@ -35,6 +35,7 @@ from .exception import (
 )
 from .models import (
     AudioContent,
+    Comment,
     FileContent,
     GraphicsContent,
     ImageContent,
@@ -406,6 +407,34 @@ class WebController:
                 media_by_source.setdefault(item.content.origin, []).append(item)
             return index
 
+        def serialize_comment(comment: Comment) -> dict:
+            body = []
+            for part in comment.body:
+                if isinstance(part, StickerContent):
+                    sticker = add_media(WebMedia("image", part.source.origin))
+                    body.append({"text": part.fallback_text, "image": sticker})
+                else:
+                    body.append({"text": part.text})
+            return {
+                "author": comment.author,
+                "text": comment.text,
+                "timestamp": comment.timestamp,
+                "like_count": comment.like_count,
+                "avatar": add_media(WebMedia("image", comment.avatar.origin))
+                if comment.avatar is not None
+                else None,
+                "pictures": [
+                    add_media(WebMedia("image", picture.origin))
+                    for picture in comment.pictures
+                ],
+                "body": body,
+                "replies": [serialize_comment(reply) for reply in comment.replies],
+                "location": comment.location,
+                "reply_to": comment.reply_to,
+                "pinned": comment.pinned,
+                "author_liked": comment.author_liked,
+            }
+
         async def serialize(result: ParseResult) -> dict:
             replacements: dict[int, WebMedia] = {}
             for group in result.send_groups:
@@ -503,6 +532,8 @@ class WebController:
                 "url": result.url,
                 "items": indexes,
                 "repost": await serialize(result.repost) if result.repost else None,
+                "comments": [serialize_comment(comment) for comment in result.comments],
+                "comment_count": result.comment_count,
             }
 
         try:

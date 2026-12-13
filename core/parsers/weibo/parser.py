@@ -1,4 +1,6 @@
 from asyncio import gather
+from contextlib import suppress
+from email.utils import parsedate_to_datetime
 from html import unescape
 from re import Match, sub
 from time import time
@@ -16,12 +18,14 @@ from ...exception import ContentUnavailableError
 from ...login.qr import QRLogin
 from ...models import (
     Author,
+    Comment,
     Content,
     GraphicsContent,
     ImageContent,
     ParseResult,
     VideoContent,
 )
+from ...utils.comments import comment_media_url, fetch_comment_json, parse_comment_count
 from ...utils.cookie import CookieJar
 from ...utils.live_photo import live_photo
 from ...utils.url import is_trusted_https_url
@@ -191,7 +195,7 @@ class WeiBoParser(BaseParser):
 
         end_text = "\n\n".join(text_buffer)
 
-        return self.result(
+        result = self.result(
             url=data.url,
             title=data.title or "",
             author=author,
@@ -199,6 +203,10 @@ class WeiBoParser(BaseParser):
             text=end_text,
             contents=contents,
         )
+        await self._add_comments(
+            result, "https://card.weibo.com/article/m/aj/comment", {"id": _id}
+        )
+        return result
 
     async def parse_fid(self, fid: str):
         """
@@ -278,13 +286,26 @@ class WeiBoParser(BaseParser):
         # 时间戳
         timestamp = data.get("real_date")
 
-        return self.result(
+        result = self.result(
             title=title,
             text=text,
             author=author,
             contents=contents,
             timestamp=timestamp,
         )
+        result.comment_count = parse_comment_count(data.get("comments_count"))
+        if mid := parse_comment_count(fid.rsplit(":", 1)[-1]):
+            await self._add_comments(
+                result,
+                f"{WEB_BASE_URL}/ajax/statuses/buildComments",
+                {
+                    "id": str(mid),
+                    "count": "20",
+                    "expand_text": "1",
+                    "is_show_bulletin": "2",
+                },
+            )
+        return result
 
     async def parse_weibo_id(self, weibo_id: str):
         """Fetch a post from Weibo's mobile status API.
@@ -357,7 +378,100 @@ class WeiBoParser(BaseParser):
         else:
             details = None
             await gather(*pending_text)
-        return self._with_chat_text(self.build_weibo_data(weibo_data, details))
+        result = self._with_chat_text(self.build_weibo_data(weibo_data, details))
+        result.comment_count = parse_comment_count(weibo_data.comments_count)
+        if mid := parse_comment_count(weibo_data.id or weibo_id):
+            await self._add_comments(
+                result, f"{self.MOBILE_BASE_URL}/comments/hotflow", {"mid": str(mid)}
+            )
+        return result
+
+    async def _add_comments(
+        self, result: ParseResult, endpoint: str, params: dict[str, str]
+    ) -> None:
+        limit = self.cfg.rules.max_comments or 0
+        if limit <= 0:
+            return
+        headers = {**self.headers, "accept": "application/json"}
+        if endpoint == f"{self.MOBILE_BASE_URL}/comments/hotflow":
+            headers["referer"] = f"{self.MOBILE_BASE_URL}/detail/{params['mid']}"
+        if cookie := self.cookiejar.get_cookie_header_for_url(endpoint):
+            headers["Cookie"] = cookie
+        payload = await fetch_comment_json(
+            self.session, endpoint, params=params, headers=headers
+        )
+        data = payload.get("data")
+        if isinstance(data, dict):
+            total = parse_comment_count(data.get("total_number", data.get("total")))
+            if total is not None:
+                result.comment_count = total
+            data = data.get("data", data.get("comments"))
+        if isinstance(data, list):
+            result.comments = [
+                comment
+                for row in data[:limit]
+                if (comment := self._read_comment(row, include_replies=True))
+                is not None
+            ]
+
+    def _read_comment(
+        self, row: object, *, include_replies: bool = False
+    ) -> Comment | None:
+        if not isinstance(row, dict):
+            return None
+        html = row.get("text_raw") or row.get("text")
+        if not isinstance(html, str):
+            return None
+        user = row.get("user", row.get("user_info"))
+        user = user if isinstance(user, dict) else {}
+        soup = BeautifulSoup(html, "html.parser")
+        for tag in soup.select("script, style, template"):
+            tag.decompose()
+        for image in soup.find_all("img"):
+            image.replace_with(str(image.get("alt") or ""))
+        for line_break in soup.find_all("br"):
+            line_break.replace_with("\n")
+        message = soup.get_text().strip()
+        pictures = []
+        if isinstance(photos := row.get("pic_infos"), dict):
+            for photo in photos.values():
+                match photo:
+                    case {"original": {"url": str(source)}} if url := comment_media_url(
+                        source, self.LIVE_MEDIA_DOMAINS
+                    ):
+                        pictures.append(
+                            self.downloader.download(url, default_suffix=".jpg")
+                        )
+        if not message and not pictures:
+            return None
+        avatar = comment_media_url(
+            user.get("profile_image_url"), self.LIVE_MEDIA_DOMAINS
+        )
+        timestamp = parse_comment_count(row.get("created_at_unix"))
+        if timestamp is None and isinstance(created := row.get("created_at"), str):
+            with suppress(ValueError, TypeError, OSError, OverflowError):
+                timestamp = int(parsedate_to_datetime(created).timestamp())
+        replies = row.get("comments")
+        return Comment(
+            author=str(user.get("screen_name") or ""),
+            text=message,
+            avatar=self.downloader.download(avatar, default_suffix=".jpg")
+            if avatar
+            else None,
+            pictures=tuple(pictures),
+            timestamp=timestamp,
+            like_count=parse_comment_count(
+                row.get("like_count", row.get("like_counts"))
+            ),
+            reply_count=parse_comment_count(row.get("total_number")),
+            replies=tuple(
+                comment
+                for child in replies[:5]
+                if (comment := self._read_comment(child)) is not None
+            )
+            if include_replies and isinstance(replies, list)
+            else (),
+        )
 
     async def _extend_status_text(
         self, data: "WeiboData", headers: dict[str, str]
@@ -677,6 +791,7 @@ class WeiboData(Struct):
 
     status_title: str | None = None
     id: str | int | None = None
+    comments_count: int | str | None = None
     isLongText: bool = False
     pics: list[Pic] | None = None
     pic_infos: dict[str, Pic] | None = None

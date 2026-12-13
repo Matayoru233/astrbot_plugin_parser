@@ -2,7 +2,7 @@
 
 import json
 from unittest.mock import AsyncMock
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from aiohttp import ClientError
@@ -19,6 +19,65 @@ from data.plugins.astrbot_plugin_parser.core.parsers.douyin import (
 )
 from data.plugins.astrbot_plugin_parser.core.utils import live_photo as live_photo_utils
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
+
+
+@pytest.mark.asyncio
+async def test_slides_parse_comments_from_signed_web_request(
+    make_parser, http, response, body_response
+):
+    parser = make_parser(DouyinParser, cookies="sessionid=test")
+    parser.cfg.rules.max_comments = 1
+    http.get.side_effect = [
+        response(
+            {
+                "aweme_details": [
+                    {
+                        "desc": "Photo carousel",
+                        "create_time": 1700000000,
+                        "author": {"nickname": "Alice"},
+                    }
+                ],
+            }
+        ),
+    ]
+    http.request.side_effect = [
+        body_response(
+            json.dumps(
+                {
+                    "status_code": 0,
+                    "comments": [
+                        {"text": "A comment", "user": {"nickname": "Reader"}},
+                        {
+                            "text": "Past the configured limit",
+                            "user": {"nickname": "Other"},
+                        },
+                    ],
+                    "total": 12,
+                }
+            )
+        ),
+    ]
+    url = CASES["douyin"]["slides"].url
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.title == "Photo carousel"
+    assert [(comment.author, comment.text) for comment in result.comments] == [
+        ("Reader", "A comment")
+    ]
+    assert result.comment_count == 12
+    method, request_url = http.request.call_args.args
+    parsed = urlsplit(request_url)
+    assert method == "GET"
+    assert parsed.netloc == "www.douyin.com"
+    assert parsed.path == "/aweme/v1/web/comment/list/"
+    query = parse_qs(parsed.query)
+    work_id = url.rstrip("/").rsplit("/", 1)[-1]
+    assert query["aweme_id"] == [work_id]
+    assert query["count"] == ["1"]
+    assert query.get("a_bogus")
+    headers = http.request.call_args.kwargs["headers"]
+    assert headers["Referer"] == f"https://www.douyin.com/note/{work_id}"
+    assert headers["Cookie"] == "sessionid=test"
 
 
 @pytest.mark.asyncio
