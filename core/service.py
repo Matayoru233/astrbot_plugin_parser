@@ -61,6 +61,7 @@ class ParserService:
             set()
         )
         self._cookie_checks: dict[str, tuple[bytes, str]] = {}
+        self._instances: dict[str, BaseParser] = {}
         self._parsers: dict[str, BaseParser] = {}
         self._media_slots = asyncio.Semaphore(8)
         self._media_tasks: set[asyncio.Task[MediaUpdate]] = set()
@@ -72,42 +73,85 @@ class ParserService:
             return
 
         enabled = set(self._config.parser.enabled_platforms())
-        parser_map: dict[str, BaseParser] = {}
-        key_patterns: list[tuple[str, re.Pattern[str]]] = []
-        login_flows: dict[str, tuple[Platform, LoginFlow]] = {}
-        parsers: dict[str, BaseParser] = {}
+        instances: dict[str, BaseParser] = {}
         async with AsyncExitStack() as resources:
             for cls in BaseParser.get_all_subclass():
                 if cls.platform.name not in enabled:
                     continue
-
                 parser = cls(self._config)
-                parsers[parser.platform.name] = parser
+                instances[parser.platform.name] = parser
                 resources.push_async_callback(parser.close_session)
-                if parser.login_flow is not None:
-                    login_flows[parser.platform.name] = (
-                        parser.platform,
-                        parser.login_flow,
-                    )
-
-                # Later registrations retain precedence for shared keywords.
-                for keyword, pattern in cls._key_patterns:
-                    parser_map[keyword] = parser
-                    key_patterns.append((keyword, pattern))
-
-            key_patterns.sort(key=lambda entry: -len(entry[0]))
-            self._parser_map = parser_map
-            self._key_patterns = key_patterns
-            self._login_flows = login_flows
-            self._parsers = {
-                name: parsers[name]
-                for name in self._config.parser.enabled_platforms()
-                if name in parsers
-            }
+            self._instances = instances
+            self._refresh_parser_routes()
             self._resources = resources.pop_all()
+
+    def _refresh_parser_routes(self) -> None:
+        self._parsers = {
+            name: self._instances[name]
+            for name in self._config.parser.enabled_platforms()
+            if name in self._instances
+        }
+        parser_map: dict[str, BaseParser] = {}
+        key_patterns: list[tuple[str, re.Pattern[str]]] = []
+        login_flows: dict[str, tuple[Platform, LoginFlow]] = {}
+        for cls in BaseParser.get_all_subclass():
+            name = cls.platform.name
+            parser = self._parsers.get(name)
+            if parser is None:
+                continue
+            if parser.login_flow is not None:
+                login_flows[name] = self._login_flows.get(name) or (
+                    parser.platform,
+                    parser.login_flow,
+                )
+            # Later registrations retain precedence for shared keywords.
+            for keyword, pattern in cls._key_patterns:
+                parser_map[keyword] = parser
+                key_patterns.append((keyword, pattern))
+
+        key_patterns.sort(key=lambda entry: -len(entry[0]))
+        self._parser_map = parser_map
+        self._key_patterns = key_patterns
+        self._login_flows = login_flows
+
+    def set_platform_enabled(
+        self, parser_type: type[BaseParser], enabled: bool
+    ) -> None:
+        """Persist and apply a platform switch to the live service.
+
+        Args:
+            parser_type: Registered parser class with an existing config entry.
+            enabled: Whether to register its parsing, search, and login routes.
+
+        Raises:
+            RuntimeError: The parser service is unavailable.
+            OSError: The configuration could not be saved.
+        """
+        resources = self._resources
+        if resources is None:
+            raise RuntimeError("Parser service is unavailable")
+
+        name = parser_type.platform.name
+        item = getattr(self._config.parser, name)
+        if enabled and name not in self._instances:
+            parser = parser_type(self._config)
+            resources.push_async_callback(parser.close_session)
+            self._instances[name] = parser
+
+        previous = item.enable
+        if previous is not enabled:
+            item.enable = enabled
+            try:
+                self._config.save_config()
+            except OSError:
+                item.enable = previous
+                raise
+        # Retain the instance so work already using its session can finish.
+        self._refresh_parser_routes()
 
     async def terminate(self) -> None:
         """Cancel media loads and close the parsers' resources."""
+        resources, self._resources = self._resources, None
         self._login_flows.clear()
         tasks = (*self._media_tasks, *self._login_tasks)
         for task in tasks:
@@ -119,11 +163,11 @@ class ParserService:
             return_exceptions=True,
         )
 
-        resources, self._resources = self._resources, None
         self._parser_map.clear()
         self._key_patterns.clear()
         self._cookie_checks.clear()
         self._parsers.clear()
+        self._instances.clear()
         if resources is not None:
             await resources.aclose()
 
@@ -479,6 +523,7 @@ class ParserService:
         if platform_name in self._active_logins:
             yield LoginEvent(LoginStatus.BUSY)
             return
+        previous_cookies = self._config.get_cookies(platform_name)
         updates = login_flow()
         self._active_logins[platform_name] = updates
         try:
@@ -497,20 +542,24 @@ class ParserService:
                         return
                     if isinstance(update, LoginCredential):
                         try:
-                            self._config.set_cookies(platform_name, update.cookies)
+                            saved = self._config.set_cookies(
+                                platform_name, update.cookies, expected=previous_cookies
+                            )
                         except OSError as exc:
                             logger.warning(
                                 "Could not save %s login (%s)",
                                 platform_name,
                                 type(exc).__name__,
                             )
-                            yield LoginEvent(LoginStatus.SAVE_FAILED)
-                        else:
+                            saved = False
+                        if saved:
                             self._cookie_checks[platform_name] = (
                                 hashlib.sha256(update.cookies.encode()).digest(),
                                 "valid",
                             )
-                            yield LoginEvent(LoginStatus.SUCCESS)
+                        yield LoginEvent(
+                            LoginStatus.SUCCESS if saved else LoginStatus.SAVE_FAILED
+                        )
                         return
                     yield update
         finally:

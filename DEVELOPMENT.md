@@ -276,6 +276,10 @@ async with self.session.get(url, headers=headers) as response:
 
 B 站和小黑盒等使用自定义登录流程的平台可直接绑定回调。登录生成器用 `LoginEvent` 报告二维码和扫码状态，确认登录后产出 `LoginCredential`，由 `ParserService` 写回插件配置。可选的 `self.check_login` 接收当前 Cookie，返回 `True` 表示验证成功，`False` 表示凭据无效，`None` 表示暂时无法确认。 [B 站登录实现](core/parsers/bilibili/login.py) · [登录服务](core/service.py)
 
+「平台管理」通过 `GET /platforms?include_disabled=1` 获取平台状态，通过 `POST /platforms/config` 保存 `platform` 和 `enabled` 或 `cookies`。切换启用状态时，服务即时更新解析、搜索和扫码入口。接口只返回平台能力和凭据状态。 [Web 控制器](core/web_controller.py)
+
+视图文案统一维护在 `.astrbot-plugin/i18n` 的 `views.parser` 下。修改文案后重载插件，WebUI 即可读取新的翻译。
+
 解析时用 `PluginConfig.get_cookies(platform)` 读取配置。平台刷新凭据时，通过 `PluginConfig.set_cookies(platform, cookies, expected=previous)` 保存，确保刷新期间扫码换号后仍使用新账号。下载器所需的 Netscape 文件可由 `CookieJar.cookie_file` 从当前配置生成。 [配置接口](core/config.py) · [CookieJar](core/utils/cookie.py)
 
 ## 插件 API

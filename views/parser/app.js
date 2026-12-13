@@ -1,5 +1,5 @@
 import { setIcon } from "./icons.js";
-import { localizeLogin } from "./login.js";
+import { setupPlatformManagement } from "./platform-management.js";
 import { setupSamples } from "./samples.js";
 import { action, bridge, byId, makeElement, safeUrl, t, translate } from "./ui.js";
 
@@ -321,7 +321,8 @@ async function parseInput(text, platform) {
 
 async function searchInput() {
   const keyword = input.value.trim();
-  if (busy || !keyword || !selectedPlatform?.supports_search) return;
+  const platform = selectedPlatform;
+  if (busy || !keyword || !platform?.supports_search) return;
   busy = true;
   samples.setBusy(true);
   updateInputActions();
@@ -332,9 +333,10 @@ async function searchInput() {
   platformSearchResults.replaceChildren(makeElement("p", "status", t("searching")));
   try {
     const items = await bridge.apiPost("search", {
-      platform: selectedPlatform.name,
+      platform: platform.name,
       keyword,
     });
+    if (selectedPlatform !== platform) return;
     searchKeyword = keyword;
     resultContent.replaceChildren();
     platformSearchResults.replaceChildren();
@@ -361,14 +363,15 @@ async function searchInput() {
         platformSearchResults.hidden = true;
         input.value = item.url;
         showingSearchCandidates = false;
-        homeButton.title = t("backToCandidates", locale?.startsWith("zh") ? "返回候选列表" : "Back to search results");
+        homeButton.title = t("backToCandidates");
         homeButton.setAttribute("aria-label", homeButton.title);
         updateInputActions();
-        parseInput(item.url, selectedPlatform.name);
+        parseInput(item.url, platform.name);
       });
       platformSearchResults.append(button);
     }
   } catch (error) {
+    if (selectedPlatform !== platform) return;
     platformSearchResults.replaceChildren(
       makeElement("p", "status", t(error?.message === "unsupported" ? "unsupported" : "searchFailed")),
     );
@@ -385,7 +388,7 @@ homeButton.addEventListener("click", () => {
     platformSearchResults.hidden = false;
     resultContent.replaceChildren();
     input.value = searchKeyword;
-    homeButton.title = t("home", locale?.startsWith("zh") ? "主页" : "Home");
+    homeButton.title = t("home");
     homeButton.setAttribute("aria-label", homeButton.title);
   } else if (!busy) {
     showingSearchCandidates = false;
@@ -421,8 +424,17 @@ const samples = setupSamples((text, platform) => {
   return parseInput(text, platform);
 }, (platform) => {
   selectedPlatform = platform;
+  searchKeyword = "";
+  showingSearchCandidates = false;
   platformSearchResults.hidden = true;
   updateInputActions();
+});
+
+const localizePlatformManagement = setupPlatformManagement(async () => {
+  await samples.load();
+  if (!busy && !resultData && (!statusKey || statusKey === "noPlatforms")) {
+    updateStatus(samples.platform ? null : "noPlatforms");
+  }
 });
 
 input.addEventListener("compositionstart", () => { isComposing = true; });
@@ -454,14 +466,14 @@ bridge.onContext((context) => {
   translate();
   if (statusKey) status.textContent = t(statusKey);
   homeButton.title = searchKeyword && !showingSearchCandidates
-    ? t("backToCandidates", locale.startsWith("zh") ? "返回候选列表" : "Back to search results")
-    : t("home", locale.startsWith("zh") ? "主页" : "Home");
+    ? t("backToCandidates")
+    : t("home");
   homeButton.setAttribute("aria-label", homeButton.title);
   if (resultData) {
     showResult();
     for (const update of mediaUpdates) update();
   }
-  localizeLogin();
+  localizePlatformManagement();
   samples.localize();
   updateInputActions();
 });
