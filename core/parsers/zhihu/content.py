@@ -94,7 +94,7 @@ def extract_content(
         [
             block.value
             for block in body_blocks
-            if isinstance(block, BodyBlock) and block.kind == "text"
+            if isinstance(block, BodyBlock) and block.kind in {"text", "quote"}
         ]
     )
     return Body(body_text, body_blocks)
@@ -221,10 +221,9 @@ def _append_ordered_body_node(
         return
 
     if name == "blockquote":
-        _append_text_block(
-            text_blocks,
-            _format_blockquote_text(_node_text(node, keep_newlines=True)),
-        )
+        if quote := _format_blockquote_text(_node_text(node, keep_newlines=True)):
+            _flush_body_text_blocks(body_blocks, text_blocks)
+            body_blocks.append(BodyBlock("quote", quote))
         return
 
     if name in {"ul", "ol"}:
@@ -833,7 +832,7 @@ def html_to_text(html_text: str) -> str:
             [
                 block.value
                 for block in blocks
-                if isinstance(block, BodyBlock) and block.kind == "text"
+                if isinstance(block, BodyBlock) and block.kind in {"text", "quote"}
             ]
         )
     )

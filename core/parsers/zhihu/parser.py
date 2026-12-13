@@ -14,6 +14,7 @@ from ...models import (
     ImageContent,
     ParseResult,
     Platform,
+    QuoteContent,
     SendGroup,
     TextContent,
     VideoContent,
@@ -419,7 +420,13 @@ class ZhihuParser(BaseParser):
                     )
                 )
             elif block.value.strip():
-                contents.append(TextContent(block.value.strip()))
+                if block.kind == "quote":
+                    quote = "\n".join(
+                        line[1:].removeprefix(" ") for line in block.value.splitlines()
+                    )
+                    contents.append(QuoteContent(quote))
+                else:
+                    contents.append(TextContent(block.value.strip()))
 
         primary: list[Content] = []
         videos: list[VideoContent] = []
@@ -446,6 +453,8 @@ class ZhihuParser(BaseParser):
                 videos.append(content)
             elif send_text and isinstance(content, TextContent):
                 pending.append(content.text)
+            elif send_text and isinstance(content, QuoteContent):
+                pending.append(content.plain_text)
         flush_text()
 
         groups = []

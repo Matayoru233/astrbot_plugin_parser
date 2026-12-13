@@ -12,8 +12,8 @@ from data.plugins.astrbot_plugin_parser.core.exception import (
     VerificationRequiredError,
 )
 from data.plugins.astrbot_plugin_parser.core.models import (
-    DynamicContent,
     ImageContent,
+    LivePhotoContent,
     LoginStatus,
     TextContent,
 )
@@ -77,7 +77,7 @@ async def test_post_preserves_inline_image_order(
     before, image, after = result.contents
     assert isinstance(before, TextContent) and before.text == "Before"
     if live:
-        assert isinstance(image, DynamicContent)
+        assert isinstance(image, LivePhotoContent)
         assert image.url == clip
         assert isinstance(image.preview, ImageContent)
     else:

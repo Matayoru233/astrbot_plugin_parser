@@ -141,7 +141,7 @@ class Question:
 
 @dataclass(frozen=True, slots=True)
 class BodyBlock:
-    kind: Literal["text", "image"]
+    kind: Literal["text", "image", "quote"]
     value: str
     alt: str = ""
     dimensions: tuple[int, int] | None = None

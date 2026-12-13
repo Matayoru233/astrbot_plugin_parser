@@ -7,15 +7,88 @@ from PIL import Image
 
 from data.plugins.astrbot_plugin_parser.core.models import (
     Author,
-    DynamicContent,
+    Comment,
     GraphicsContent,
     ImageContent,
+    LivePhotoContent,
     MediaSource,
     ParseResult,
     Platform,
+    StickerContent,
+    TextContent,
     VideoContent,
 )
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
+
+
+@pytest.mark.asyncio
+async def test_comment_card_uses_total_and_draws_inline_sticker_and_reply_picture(
+    make_parser_config, plugin_dir: Path, tmp_path: Path
+):
+    config = make_parser_config("bilibili")
+    config.font_path = plugin_dir / "resources" / "HYSongYunLangHeiW-1.ttf"
+    config.video_button_path = plugin_dir / "resources" / "media_button.png"
+    config.logo_dir = plugin_dir / "views" / "parser" / "logos"
+    renderer = ParserService(config).renderer
+    renderer.load_resources()
+
+    sticker_path = tmp_path / "sticker.png"
+    picture_path = tmp_path / "picture.png"
+    sticker_color = (200, 25, 75)
+    picture_color = (35, 150, 110)
+    with Image.new("RGB", (30, 30), sticker_color) as sticker:
+        sticker.save(sticker_path)
+    with Image.new("RGB", (200, 140), picture_color) as picture:
+        picture.save(picture_path)
+
+    result = ParseResult(
+        Platform("bilibili", "Bilibili"),
+        comment_count=104,
+        comments=[
+            Comment(
+                "Alice",
+                "Before [wave] after",
+                body=(
+                    TextContent("Before "),
+                    StickerContent(MediaSource.from_path(sticker_path), "[wave]"),
+                    TextContent(" after"),
+                ),
+                replies=(
+                    Comment(
+                        "Bob",
+                        "",
+                        like_count=0,
+                        pictures=(MediaSource.from_path(picture_path),),
+                        location="IP 属地: ",
+                    ),
+                ),
+                reply_count=4,
+                location="IP属地：四川",
+                author_liked=True,
+            )
+        ],
+    )
+    section = await renderer._calculate_comments_section(result, 750)
+    assert section.title == "评论 104"
+    root, reply = section.rows
+    assert not root.is_reply and reply.is_reply
+    assert root.details == ["四川 UP主赞过 4条回复"]
+    assert reply.details == [""] and reply.likes == "0"
+    assert [part for _, part in root.body_lines[0] if isinstance(part, str)] == [
+        "Before ",
+        " after",
+    ]
+
+    path = await renderer.render_card(result)
+    assert path is not None
+    with Image.open(path) as image:
+        pixels = image.tobytes()
+        assert (
+            0 <= pixels.find(bytes(sticker_color)) < pixels.find(bytes(picture_color))
+        )
+        assert pixels.rfind(bytes(renderer.COMMENT_HEART_COLOR)) > pixels.find(
+            bytes(picture_color)
+        )
 
 
 @pytest.mark.asyncio
@@ -53,6 +126,12 @@ async def test_render_card_draws_local_media_and_nested_repost(
             with Image.new("RGB", (180, 100), (25, 165, 67)) as photo:
                 photo.save(photo_path)
             result.contents.insert(0, ImageContent(MediaSource.from_path(photo_path)))
+            graphic_path = tmp_path / "graphic.png"
+            with Image.new("RGB", (180, 100), (20, 100, 205)) as graphic:
+                graphic.save(graphic_path)
+            result.contents.append(
+                GraphicsContent(MediaSource.from_path(graphic_path), text="Caption")
+            )
     elif layout == "grid":
         result.contents.extend(
             [
@@ -63,7 +142,7 @@ async def test_render_card_draws_local_media_and_nested_repost(
         )
     elif layout == "live-photo":
         result.contents.append(
-            DynamicContent(
+            LivePhotoContent(
                 MediaSource.from_path(tmp_path / "unloaded.mp4"),
                 preview=ImageContent(source),
             )
@@ -82,6 +161,7 @@ async def test_render_card_draws_local_media_and_nested_repost(
         assert colors is not None
         assert any(color == media_color for _, color in colors)
         if layout == "mixed":
+            assert any(color == (20, 100, 205) for _, color in colors)
             pixels = image.load()
             assert pixels is not None
             rows = (

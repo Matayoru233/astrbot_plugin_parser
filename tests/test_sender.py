@@ -1,17 +1,20 @@
 """Test how chat delivery handles individual attachment failures."""
 
+from dataclasses import replace
 from typing import cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from PIL import Image as PILImage
 
 from astrbot.core.message.components import Image, Nodes, Plain, Video
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from data.plugins.astrbot_plugin_parser.core import sender as sender_module
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.models import (
-    DynamicContent,
+    Comment,
     ImageContent,
+    LivePhotoContent,
     MediaSource,
     ParseResult,
     Platform,
@@ -20,6 +23,92 @@ from data.plugins.astrbot_plugin_parser.core.models import (
     VideoContent,
 )
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["card", "text", "failed-card", "media"])
+async def test_comments_appear_once_in_chat_delivery(
+    make_parser_config, plugin_dir, monkeypatch, tmp_path, delivery
+):
+    config = make_parser_config("bilibili")
+    config.send.render_card = delivery in {"card", "failed-card"}
+    config.font_path = plugin_dir / "resources" / "HYSongYunLangHeiW-1.ttf"
+    config.video_button_path = plugin_dir / "resources" / "media_button.png"
+    config.logo_dir = plugin_dir / "views" / "parser" / "logos"
+    sender = sender_module.MessageSender(config, ParserService(config))
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    card_paths = []
+    media_path = tmp_path / "media.png"
+    media_path.write_bytes(b"media")
+    avatar_path = tmp_path / "avatar.png"
+    avatar_color = (89, 30, 211)
+    with PILImage.new("RGB", (60, 60), avatar_color) as avatar:
+        avatar.save(avatar_path)
+    load_avatar = AsyncMock(return_value=avatar_path)
+    unavailable_avatar = AsyncMock(side_effect=OSError("Avatar download failed"))
+    result = ParseResult(
+        Platform("bilibili", "Bilibili"),
+        text="Post body",
+        comments=[
+            Comment("Bob", "First reply", like_count=3, avatar=MediaSource(load_avatar))
+        ],
+        contents=[ImageContent(MediaSource.from_path(media_path))]
+        if delivery == "media"
+        else [],
+    )
+    baseline = None
+    if delivery == "card":
+        result.comments.append(
+            Comment("Alice", "Second reply", avatar=MediaSource(unavailable_avatar))
+        )
+        sender.renderer.load_resources()
+        baseline = await sender.renderer.render_card(replace(result, comments=[]))
+        render = sender.renderer.render_card
+
+        async def record_path(post):
+            path = await render(post)
+            card_paths.append(path)
+            return path
+
+        monkeypatch.setattr(sender.renderer, "render_card", record_path)
+    elif delivery == "failed-card":
+        monkeypatch.setattr(
+            sender.renderer, "render_card", AsyncMock(return_value=None)
+        )
+
+    assert await sender.send_parse_result(event, result)
+
+    chains = [call.args[0] for call in event.send.await_args_list]
+    if delivery == "card":
+        [[card]] = chains
+        assert isinstance(card, Image)
+        [card_path] = card_paths
+        assert baseline is not None
+        assert card_path is not None
+        with PILImage.open(baseline) as before, PILImage.open(card_path) as after:
+            assert after.height > before.height
+            x = sender.renderer.PADDING + sender.renderer.COMMENTS_PADDING
+            avatar_strip = after.crop(
+                (x, 0, x + sender.renderer.COMMENT_AVATAR_SIZE, after.height)
+            )
+            colors = avatar_strip.getcolors(
+                maxcolors=avatar_strip.width * avatar_strip.height
+            )
+            assert colors is not None
+            palette = {color for _, color in colors}
+            assert {avatar_color, (200, 200, 200)} <= palette
+        load_avatar.assert_awaited_once()
+        unavailable_avatar.assert_awaited_once()
+    elif delivery == "media":
+        [[image], [comments]] = chains
+        assert isinstance(image, Image) and image.file == media_path.as_uri()
+        assert comments.text == "评论\nBob（3 赞）：First reply"
+    else:
+        [[post, comments]] = chains
+        assert post.text.endswith("Post body")
+        assert comments.text == "\n\n评论\nBob（3 赞）：First reply"
+    if delivery != "card":
+        load_avatar.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -85,8 +174,9 @@ async def test_send_keeps_remaining_attachments_after_failures(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("also_sent", [False, True], ids=["fallback", "no-duplicate"])
-async def test_live_photo_sends_still_once_on_clip_failure(
-    make_parser_config, tmp_path, also_sent
+@pytest.mark.parametrize("animation", [False, True], ids=["live-photo", "animation"])
+async def test_media_sends_still_once_on_clip_failure(
+    make_parser_config, tmp_path, also_sent, animation
 ):
     config = make_parser_config("douyin")
     config.send.show_download_fail_tip = True
@@ -95,7 +185,12 @@ async def test_live_photo_sends_still_once_on_clip_failure(
     still_path.write_bytes(b"still")
     still = ImageContent(MediaSource.from_path(still_path))
     broken = AsyncMock(side_effect=ParseException("clip unavailable"))
-    clip = DynamicContent(MediaSource(broken), preview=still)
+    source = MediaSource(broken)
+    clip = (
+        VideoContent(source, cover=still, animated=True)
+        if animation
+        else LivePhotoContent(source, preview=still)
+    )
     result = ParseResult(
         Platform("douyin", "Douyin"),
         contents=[clip],
@@ -133,7 +228,9 @@ async def test_send_combined_live_photos_with_split_fallback(
     else:
         combined_path.write_bytes(b"x" * (20 if combined_state == "too-large" else 5))
         merged = MediaSource.from_path(combined_path)
-    clips = [DynamicContent(MediaSource.from_path(path)) for path in split_paths]
+    clips: list = [
+        LivePhotoContent(MediaSource.from_path(path)) for path in split_paths
+    ]
     result = ParseResult(
         Platform("test", "Test"),
         contents=clips,

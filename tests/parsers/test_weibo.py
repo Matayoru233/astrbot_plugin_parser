@@ -7,8 +7,8 @@ import pytest
 
 from data.plugins.astrbot_plugin_parser.core.exception import ContentUnavailableError
 from data.plugins.astrbot_plugin_parser.core.models import (
-    DynamicContent,
     ImageContent,
+    LivePhotoContent,
     TextContent,
     VideoContent,
 )
@@ -69,7 +69,7 @@ async def test_status_keeps_stills_and_merges_live_metadata_by_photo_id(
     still, item = result.contents
     assert isinstance(still, ImageContent)
     if mode != "static-fallback":
-        assert isinstance(item, DynamicContent) and item.url == clip
+        assert isinstance(item, LivePhotoContent) and item.url == clip
         assert isinstance(item.preview, ImageContent)
     else:
         assert isinstance(item, ImageContent)

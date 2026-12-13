@@ -90,6 +90,8 @@ _✨ 万能解析 ✨_
 
 首次初始化默认启用 B 站、抖音、快手、小红书、小黑盒、微博、知乎、微信公众号和 GitHub。其他平台可在 AstrBot 插件设置的「解析器」列表中按需启用，保存后重新加载插件。
 
+在「解析规则」里将「评论展示数量」设为 `3`，聊天解析 B 站视频和小红书笔记时会附带最多 3 条一级评论。默认 `0` 为关闭。小红书评论来自页面自带的数据，实际显示数量取决于分享页返回的评论。
+
 ## ⌨️ 使用说明
 
 ### 命令表
@@ -168,6 +170,7 @@ _✨ 万能解析 ✨_
 ## 🎉 致谢
 
 - 本项目初始版本改自 [nonebot-plugin-parser](https://github.com/fllesser/nonebot-plugin-parser) 插件，如果想支持 parser 生态，可以给原仓库点个Star!
+- 同样感谢 Parser 生态中的 [nonebot-plugin-parser-lite](https://github.com/sokoko-org/nonebot-plugin-parser-lite) ，共同丰富了解析生态。
 
 ## ⚠️ 注意事项
 

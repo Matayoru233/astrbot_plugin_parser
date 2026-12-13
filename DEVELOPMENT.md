@@ -69,7 +69,7 @@ astrbot_plugin_parser/
 
 ## 实况照片
 
-解析器可用 `live_photo()` 配对短片和静态预览。需要合并时，可将原始短片和可选配乐交给 `combine_live_photos()`，再把返回值放入 `SendGroup.combined_video`。在解析结果和发送组中保留同一批短片对象，聊天和 WebUI 就能在合成失败或超限时回退到分段。 [实况照片工具](core/utils/live_photo.py) · [发送组模型](core/models/result.py)
+解析器可用 `live_photo()` 配对短片和静态预览并构造 `LivePhotoContent`。需要合并时，可将原始短片和可选配乐交给 `combine_live_photos()`，再把返回值放入 `SendGroup.combined_video`。在解析结果和发送组中保留同一批实况照片对象，聊天和 WebUI 就能在合成失败或超限时回退到分段。以视频编码的动图使用 `VideoContent(animated=True)`，发送失败时可回退到封面。 [实况照片工具](core/utils/live_photo.py) · [发送组模型](core/models/result.py)
 
 ## 新增平台
 
@@ -265,6 +265,8 @@ async with self.session.get(url, headers=headers) as response:
 ### 内容顺序与发送
 
 - 常规结果只填 `contents`。需要指定内容次序时，提供有序的 `send_groups`，发送器会按顺序合并内容。 [知乎内容顺序示例](core/parsers/zhihu/parser.py)
+
+- 文章引用、正文链接和投票分别使用 `QuoteContent`、`LinkContent` 和 `PollContent`。公开服务通过 `ContentItem.text` 返回这些内容的文本表示。评论的 `body` 可按顺序混排 `TextContent` 和 `StickerContent`，贴图加载失败时显示原占位文本。 [内容模型](core/models/content.py) · [公开服务适配](core/public_api.py)
 
 - 发送组可通过 `render_card` 和 `forward` 显式覆盖信息卡渲染和合并转发。字段为 `None` 时使用发送配置中的信息卡开关和 aiocqhttp 合并转发阈值。会话开关、命令文案、渲染和实际发送由调用层处理。 [发送实现](core/sender.py)
 

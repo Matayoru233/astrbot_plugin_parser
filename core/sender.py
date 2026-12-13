@@ -35,13 +35,17 @@ from .exception import (
 )
 from .models import (
     AudioContent,
-    DynamicContent,
     FileContent,
     GraphicsContent,
     ImageContent,
+    LinkContent,
+    LivePhotoContent,
     MediaSource,
     ParseResult,
+    PollContent,
+    QuoteContent,
     SendGroup,
+    StickerContent,
     TextContent,
     VideoContent,
 )
@@ -180,27 +184,17 @@ class MessageSender:
         self,
         result: ParseResult,
         contents,
-        *,
-        render_card: bool,
     ) -> list[BaseMessageComponent]:
         """Build chat segments in send order, skipping failed attachments.
 
         Args:
             result: Parsed content containing the media sources.
             contents: The parser's ordered content.
-            render_card: Whether to prepend the result preview card.
 
         Returns:
             The prepared chat segments, including optional failure notices.
         """
         segs: list[BaseMessageComponent] = []
-
-        if render_card:
-            try:
-                if image_path := await self.renderer.render_card(result):
-                    segs.append(self._image_from_path(image_path))
-            except Exception:
-                logger.exception("Failed to prepare parser preview card")
 
         sources = (content for content in contents if isinstance(content, MediaSource))
         async with aclosing(
@@ -214,20 +208,31 @@ class MessageSender:
                 if cont.text:
                     segs.append(Plain(cont.text))
                 continue
+            if isinstance(cont, (LinkContent, PollContent, QuoteContent)):
+                segs.append(Plain(cont.plain_text))
+                continue
+            if isinstance(cont, StickerContent):
+                segs.append(Plain(cont.fallback_text))
+                continue
             if not isinstance(cont, MediaSource):
                 continue
 
             update = loaded[cont.origin]
             path = update.path
-            if isinstance(cont, DynamicContent) and cont.preview is not None:
+            preview = None
+            if isinstance(cont, LivePhotoContent):
+                preview = cont.preview
+            elif isinstance(cont, VideoContent) and cont.animated:
+                preview = cont.cover
+            if preview is not None:
                 if path is not None and path.is_file():
                     try:
                         path = await transcode_video_audio_to_lc(path)
                         segs.append(self._video_from_path(path))
                         continue
                     except Exception:
-                        logger.exception("Failed to prepare live photo clip %s", path)
-                preview = cont.preview.origin
+                        logger.exception("Failed to prepare animated clip %s", path)
+                preview = preview.origin
                 if preview in sent_images:
                     continue
                 if preview in loaded:
@@ -244,7 +249,7 @@ class MessageSender:
                         continue
                     except Exception:
                         logger.exception(
-                            "Failed to prepare live photo still %s", fallback
+                            "Failed to prepare animated clip preview %s", fallback
                         )
                 path = None
             if path is None:
@@ -277,7 +282,7 @@ class MessageSender:
                             segs.append(Plain(cont.text))
                         if cont.alt:
                             segs.append(Plain(cont.alt))
-                    case VideoContent() | DynamicContent():
+                    case VideoContent() | LivePhotoContent():
                         path = await transcode_video_audio_to_lc(path)
                         segs.append(self._video_from_path(path))
                     case AudioContent():
@@ -363,6 +368,7 @@ class MessageSender:
             SendGroup(contents=list(self._iter_contents(result)))
         ]
         delivery_chains: list[tuple[bool | None, list[list[BaseMessageComponent]]]] = []
+        card_rendered = False
         for index, group in enumerate(groups):
             render_card = (
                 group.render_card
@@ -383,10 +389,18 @@ class MessageSender:
                     contents = [
                         item
                         for item in contents
-                        if not isinstance(item, DynamicContent)
+                        if not isinstance(item, LivePhotoContent)
                     ]
                     contents.append(group.combined_video)
-            segs = await self._build_segments(result, contents, render_card=render_card)
+            segs: list[BaseMessageComponent] = []
+            if render_card:
+                try:
+                    if image_path := await self.renderer.render_card(result):
+                        segs.append(self._image_from_path(image_path))
+                        card_rendered = True
+                except Exception:
+                    logger.exception("Failed to prepare parser preview card")
+            segs.extend(await self._build_segments(result, contents))
             chains: list[list[BaseMessageComponent]] = []
             chain: list[BaseMessageComponent] = []
             has_media = False
@@ -414,6 +428,13 @@ class MessageSender:
         if not delivery_chains:
             if fallback := self._build_text_fallback(result):
                 delivery_chains.append((groups[0].forward, [fallback]))
+        if not card_rendered and (comments := result.comments_text):
+            if delivery_chains and all(
+                isinstance(segment, Plain) for segment in delivery_chains[-1][1][-1]
+            ):
+                delivery_chains[-1][1][-1].append(Plain(f"\n\n{comments}"))
+            else:
+                delivery_chains.append((False, [[Plain(comments)]]))
         if not delivery_chains:
             logger.warning("Parser result is empty. Skipping send.")
             return False

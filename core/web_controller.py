@@ -35,13 +35,17 @@ from .exception import (
 )
 from .models import (
     AudioContent,
-    DynamicContent,
     FileContent,
     GraphicsContent,
     ImageContent,
+    LinkContent,
+    LivePhotoContent,
     LoginStatus,
     MediaSource,
     ParseResult,
+    PollContent,
+    QuoteContent,
+    StickerContent,
     TextContent,
     VideoContent,
 )
@@ -52,7 +56,7 @@ _PARSE_JOB_TIMEOUT = 180
 
 _MEDIA_TYPES = {
     AudioContent: "audio",
-    DynamicContent: "video",
+    LivePhotoContent: "video",
     FileContent: "file",
     GraphicsContent: "image",
     ImageContent: "image",
@@ -352,7 +356,7 @@ class WebController:
                     replacements.update(
                         (id(clip), item)
                         for clip in group.contents
-                        if isinstance(clip, DynamicContent)
+                        if isinstance(clip, LivePhotoContent)
                     )
 
             author = None
@@ -382,13 +386,39 @@ class WebController:
                 if isinstance(content, TextContent):
                     indexes.append(add_media(WebMedia("text", content, status="ready")))
                     continue
+                if isinstance(
+                    content, (LinkContent, PollContent, QuoteContent, StickerContent)
+                ):
+                    text = (
+                        content.fallback_text
+                        if isinstance(content, StickerContent)
+                        else content.plain_text
+                    )
+                    if isinstance(content, LinkContent) and content.preview is not None:
+                        indexes.append(
+                            add_media(
+                                WebMedia(
+                                    "image", GraphicsContent(content.preview, text=text)
+                                )
+                            )
+                        )
+                    else:
+                        indexes.append(
+                            add_media(
+                                WebMedia("text", TextContent(text), status="ready")
+                            )
+                        )
+                    continue
                 if not isinstance(content, MediaSource):
                     continue
                 item = WebMedia(_MEDIA_TYPES.get(type(content), "file"), content)
                 if isinstance(content, (VideoContent, AudioContent)):
                     if content.cover is not None:
                         item.cover = add_media(WebMedia("image", content.cover.origin))
-                if isinstance(content, DynamicContent) and content.preview is not None:
+                if (
+                    isinstance(content, LivePhotoContent)
+                    and content.preview is not None
+                ):
                     item.cover = add_media(WebMedia("image", content.preview))
                 indexes.append(add_media(item))
 

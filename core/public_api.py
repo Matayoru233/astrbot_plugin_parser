@@ -15,12 +15,16 @@ from ..service_protocol import (
 from .exception import DownloadLimitException, ParseException
 from .models import (
     AudioContent,
-    DynamicContent,
     FileContent,
     GraphicsContent,
     ImageContent,
+    LinkContent,
+    LivePhotoContent,
     MediaSource,
     ParseResult,
+    PollContent,
+    QuoteContent,
+    StickerContent,
     TextContent,
     VideoContent,
 )
@@ -28,7 +32,7 @@ from .service import ParserService
 
 _MEDIA_KINDS: dict[type[MediaSource], MediaKind] = {
     AudioContent: "audio",
-    DynamicContent: "dynamic",
+    LivePhotoContent: "dynamic",
     FileContent: "file",
     GraphicsContent: "graphics",
     ImageContent: "image",
@@ -149,11 +153,33 @@ class MediaParserImpl(MediaParser):
             if isinstance(content, TextContent):
                 contents.append({"kind": "text", "text": content.text})
                 continue
+            if isinstance(
+                content, (LinkContent, PollContent, QuoteContent, StickerContent)
+            ):
+                text = (
+                    content.fallback_text
+                    if isinstance(content, StickerContent)
+                    else content.plain_text
+                )
+                if isinstance(content, LinkContent) and content.preview is not None:
+                    contents.append(
+                        {
+                            "kind": "graphics",
+                            "text": text,
+                            "media": media_asset(content.preview),
+                        }
+                    )
+                else:
+                    contents.append({"kind": "text", "text": text})
+                continue
             if not isinstance(content, MediaSource):
                 continue
 
+            kind = _MEDIA_KINDS.get(type(content), "file")
+            if isinstance(content, VideoContent) and content.animated:
+                kind = "dynamic"
             item: ContentItem = {
-                "kind": _MEDIA_KINDS.get(type(content), "file"),
+                "kind": kind,
                 "media": media_asset(content),
             }
             if isinstance(content, FileContent):
@@ -163,7 +189,7 @@ class MediaParserImpl(MediaParser):
             if isinstance(content, (AudioContent, VideoContent)):
                 if content.cover is not None:
                     item["cover"] = media_asset(content.cover)
-            if isinstance(content, DynamicContent) and content.preview is not None:
+            if isinstance(content, LivePhotoContent) and content.preview is not None:
                 item["cover"] = media_asset(content.preview)
             contents.append(item)
 

@@ -9,10 +9,12 @@ from typing import Any, TypedDict
 from .content import (
     AudioContent,
     Content,
-    DynamicContent,
     FileContent,
     GraphicsContent,
     ImageContent,
+    LinkContent,
+    LivePhotoContent,
+    StickerContent,
     TextContent,
     VideoContent,
 )
@@ -70,6 +72,25 @@ class SendGroup:
     """Optional video to use in place of this group's live photo clips."""
 
 
+@dataclass(frozen=True, slots=True)
+class Comment:
+    """A comment or a reply attached to a parsed post."""
+
+    author: str
+    text: str
+    timestamp: int | None = None
+    like_count: int | None = None
+    avatar: MediaSource | None = None
+    pictures: tuple[MediaSource, ...] = ()
+    body: tuple[TextContent | StickerContent, ...] = ()
+    replies: tuple["Comment", ...] = ()
+    reply_count: int | None = None
+    location: str = ""
+    reply_to: str = ""
+    pinned: bool = False
+    author_liked: bool = False
+
+
 @dataclass(repr=False, slots=True)
 class ParseResult:
     """完整的解析结果"""
@@ -96,6 +117,10 @@ class ParseResult:
     """转发的内容"""
     render_image: Path | None = None
     """渲染图片"""
+    comments: list[Comment] = field(default_factory=list)
+    """Top-level comments in display order."""
+    comment_count: int | None = None
+    """Total comment count reported by the platform."""
 
     def iter_media_sources(self) -> Iterator[MediaSource]:
         """Yield sources from the post, its attachments, and any repost."""
@@ -108,6 +133,12 @@ class ParseResult:
                 *(group.contents for group in result.send_groups),
             ):
                 for content in contents:
+                    if isinstance(content, StickerContent):
+                        yield content.source.origin
+                    elif (
+                        isinstance(content, LinkContent) and content.preview is not None
+                    ):
+                        yield content.preview.origin
                     if not isinstance(content, MediaSource):
                         continue
                     if (
@@ -116,7 +147,7 @@ class ParseResult:
                     ):
                         yield content.cover.origin
                     if (
-                        isinstance(content, DynamicContent)
+                        isinstance(content, LivePhotoContent)
                         and content.preview is not None
                     ):
                         yield content.preview.origin
@@ -146,6 +177,20 @@ class ParseResult:
         return self.extra.get("info")
 
     @property
+    def comments_text(self) -> str:
+        """Format the comments for card and text delivery."""
+        if not self.comments:
+            return ""
+        lines = [
+            f"评论 {self.comment_count:,}" if self.comment_count is not None else "评论"
+        ]
+        for comment in self.comments:
+            likes = f"（{comment.like_count} 赞）" if comment.like_count else ""
+            body = comment.text or "[图片]"
+            lines.append(f"{comment.author}{likes}：{body}")
+        return "\n".join(lines)
+
+    @property
     def video_contents(self) -> list[VideoContent]:
         return [cont for cont in self.contents if isinstance(cont, VideoContent)]
 
@@ -162,8 +207,9 @@ class ParseResult:
         return [cont for cont in self.contents if isinstance(cont, FileContent)]
 
     @property
-    def dynamic_contents(self) -> list[DynamicContent]:
-        return [cont for cont in self.contents if isinstance(cont, DynamicContent)]
+    def live_photo_contents(self) -> list[LivePhotoContent]:
+        """Return the live photos in the parsed result."""
+        return [cont for cont in self.contents if isinstance(cont, LivePhotoContent)]
 
     @property
     def graphics_contents(self) -> list[GraphicsContent]:
@@ -204,5 +250,7 @@ class ParseResultKwargs(TypedDict, total=False):
     timestamp: int | None
     url: str | None
     author: Author | None
+    comments: list[Comment]
+    comment_count: int | None
     extra: dict[str, Any]
     repost: ParseResult | None

@@ -1,7 +1,7 @@
 """Parse public X posts through FxTwitter."""
 
 from contextlib import suppress
-from datetime import datetime
+from datetime import UTC, datetime
 from re import Match
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
@@ -14,12 +14,15 @@ from ..exception import ParseException
 from ..models import (
     Author,
     Content,
-    DynamicContent,
     ImageContent,
+    LinkContent,
     ParseResult,
     Platform,
+    PollContent,
+    PollOption,
     VideoContent,
 )
+from ..utils.comments import parse_comment_count
 from ..utils.url import is_trusted_https_url
 from .base import BaseParser, handle
 
@@ -131,13 +134,82 @@ class XParser(BaseParser):
                 repost = self._build_post(quote, quote_url)
 
         text = post.get("text")
+        contents = self._parse_media(post.get("media"))
+        contents.extend(self._parse_links(post.get("raw_text")))
+        if poll := self._parse_poll(post.get("poll")):
+            contents.append(poll)
         return self.result(
             text=text.strip() if isinstance(text, str) else "",
             author=author,
             timestamp=timestamp,
             url=url,
-            contents=self._parse_media(post.get("media")),
+            contents=contents,
             repost=repost,
+        )
+
+    @staticmethod
+    def _parse_links(raw_text: object) -> list[LinkContent]:
+        if not isinstance(raw_text, dict) or not isinstance(
+            facets := raw_text.get("facets"), list
+        ):
+            return []
+        links = []
+        seen: set[str] = set()
+        for facet in facets:
+            if not isinstance(facet, dict) or facet.get("type") != "url":
+                continue
+            url = facet.get("replacement") or facet.get("original")
+            if (
+                not isinstance(url, str)
+                or url in seen
+                or any(char.isspace() or char == "\\" for char in url)
+            ):
+                continue
+            with suppress(ValueError):
+                parts = urlsplit(url)
+                if (
+                    parts.scheme in {"http", "https"}
+                    and parts.hostname
+                    and parts.username is None
+                    and parts.password is None
+                ):
+                    title = facet.get("display")
+                    links.append(
+                        LinkContent(
+                            url,
+                            title if isinstance(title, str) and title != url else "",
+                        )
+                    )
+                    seen.add(url)
+        return links
+
+    @staticmethod
+    def _parse_poll(payload: object) -> PollContent | None:
+        if not isinstance(payload, dict) or not isinstance(
+            choices := payload.get("choices"), list
+        ):
+            return None
+        options = tuple(
+            PollOption(label.strip(), parse_comment_count(choice.get("count")))
+            for choice in choices
+            if isinstance(choice, dict)
+            and isinstance(label := choice.get("label"), str)
+            and label.strip()
+        )
+        if len(options) < 2:
+            return None
+        ends_at = payload.get("ends_at")
+        closed = payload.get("time_left_en") == "Final results"
+        if isinstance(ends_at, str):
+            with suppress(ValueError):
+                end = datetime.fromisoformat(ends_at)
+                closed = closed or (end.tzinfo is not None and end <= datetime.now(UTC))
+        return PollContent(
+            options,
+            total_votes=parse_comment_count(payload.get("total_votes")),
+            total_voters=parse_comment_count(payload.get("total_voters")),
+            closed=closed,
+            close_at=ends_at if isinstance(ends_at, str) and ends_at else None,
         )
 
     def _parse_media(self, media: object) -> list[Content]:
@@ -167,20 +239,18 @@ class XParser(BaseParser):
                         preview = ImageContent(
                             self.downloader.download(thumbnail, default_suffix=".jpg")
                         )
-                    if kind == "gif":
-                        contents.append(DynamicContent(source, preview=preview))
-                    else:
-                        duration = entry.get("duration")
-                        contents.append(
-                            VideoContent(
-                                source,
-                                cover=preview,
-                                duration=duration
-                                if isinstance(duration, (float, int))
-                                else 0.0,
-                                format="mp4",
-                            )
+                    duration = entry.get("duration")
+                    contents.append(
+                        VideoContent(
+                            source,
+                            cover=preview,
+                            duration=duration
+                            if kind == "video" and isinstance(duration, (float, int))
+                            else 0.0,
+                            format="mp4",
+                            animated=kind == "gif",
                         )
+                    )
         return contents
 
     @staticmethod

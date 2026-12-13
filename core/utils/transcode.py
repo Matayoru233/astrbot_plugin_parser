@@ -35,6 +35,7 @@ async def concatenate_clips(sources: list[Path], output: Path) -> None:
 
     filters = []
     inputs = []
+    canvas: tuple[int, int] | None = None
     for index, source in enumerate(sources):
         stdout, _, code = await run(
             "ffprobe",
@@ -53,10 +54,13 @@ async def concatenate_clips(sources: list[Path], output: Path) -> None:
             stream for stream in metadata["streams"] if stream["codec_type"] == "video"
         )
         duration = video.get("duration") or metadata["format"]["duration"]
-        if index == 0:
+        if canvas is None:
             scale = min(1, 1280 / max(video["width"], video["height"]))
-            width = max(2, int(video["width"] * scale) // 2 * 2)
-            height = max(2, int(video["height"] * scale) // 2 * 2)
+            canvas = (
+                max(2, int(video["width"] * scale) // 2 * 2),
+                max(2, int(video["height"] * scale) // 2 * 2),
+            )
+        width, height = canvas
         inputs.extend(("-i", str(source)))
         filters.append(
             f"[{index}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease:"

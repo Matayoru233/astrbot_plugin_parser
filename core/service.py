@@ -20,14 +20,18 @@ from .models import (
     FileContent,
     GraphicsContent,
     ImageContent,
+    LinkContent,
     LoginEvent,
     LoginStatus,
     MediaSource,
     MediaUpdate,
     ParseResult,
     Platform,
+    PollContent,
+    QuoteContent,
     SearchBatch,
     SearchResult,
+    StickerContent,
     TextContent,
     VideoContent,
 )
@@ -257,6 +261,10 @@ class ParserService:
                     add(content.alt)
                 elif isinstance(content, TextContent):
                     add(content.text)
+                elif isinstance(content, (LinkContent, PollContent, QuoteContent)):
+                    add(content.plain_text)
+                elif isinstance(content, StickerContent):
+                    add(content.fallback_text)
 
         add(result.platform.name)
         add(result.url)

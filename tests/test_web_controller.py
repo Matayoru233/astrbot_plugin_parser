@@ -26,8 +26,8 @@ from data.plugins.astrbot_plugin_parser.core.exception import (
 )
 from data.plugins.astrbot_plugin_parser.core.models import (
     Author,
-    DynamicContent,
     ImageContent,
+    LivePhotoContent,
     LoginEvent,
     LoginStatus,
     MediaSource,
@@ -180,7 +180,7 @@ async def test_parse_prefers_combined_live_photo_video(
     cover = ImageContent(MediaSource.from_path(cover_path))
     still = ImageContent(MediaSource.from_path(still_path))
     clips = [
-        DynamicContent(MediaSource(AsyncMock(return_value=path)), preview=cover)
+        LivePhotoContent(MediaSource(AsyncMock(return_value=path)), preview=cover)
         for path in split_paths
     ]
     video = VideoContent(MediaSource.from_path(combined_path), cover=cover)

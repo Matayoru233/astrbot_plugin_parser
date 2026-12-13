@@ -3,10 +3,15 @@
 from .content import (
     AudioContent,
     Content,
-    DynamicContent,
     FileContent,
     GraphicsContent,
     ImageContent,
+    LinkContent,
+    LivePhotoContent,
+    PollContent,
+    PollOption,
+    QuoteContent,
+    StickerContent,
     TextContent,
     VideoContent,
 )
@@ -14,6 +19,7 @@ from .login import LoginEvent, LoginStatus
 from .media import MediaSource, MediaUpdate
 from .result import (
     Author,
+    Comment,
     ParseResult,
     ParseResultKwargs,
     Platform,
@@ -24,11 +30,13 @@ from .search import SearchBatch, SearchResult
 __all__ = [
     "AudioContent",
     "Author",
+    "Comment",
     "Content",
-    "DynamicContent",
     "FileContent",
     "GraphicsContent",
     "ImageContent",
+    "LinkContent",
+    "LivePhotoContent",
     "LoginEvent",
     "LoginStatus",
     "MediaSource",
@@ -36,9 +44,13 @@ __all__ = [
     "ParseResult",
     "ParseResultKwargs",
     "Platform",
+    "PollContent",
+    "PollOption",
+    "QuoteContent",
     "SendGroup",
     "SearchBatch",
     "TextContent",
+    "StickerContent",
     "VideoContent",
     "SearchResult",
 ]

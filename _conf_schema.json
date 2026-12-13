@@ -68,6 +68,17 @@
                     "step": 1
                 },
                 "default": 15
+            },
+            "max_comments": {
+                "description": "评论展示数量",
+                "hint": "支持 B 站视频和小红书笔记，最多展示指定数量的一级评论。设为 0 关闭，建议开启时设为 3",
+                "type": "int",
+                "slider": {
+                    "min": 0,
+                    "max": 10,
+                    "step": 1
+                },
+                "default": 0
             }
         }
     },

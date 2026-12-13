@@ -11,7 +11,7 @@ from uuid import uuid4
 from astrbot.api import logger
 
 from ..exception import ParseException
-from ..models import DynamicContent, ImageContent, MediaSource, VideoContent
+from ..models import ImageContent, LivePhotoContent, MediaSource, VideoContent
 from .transcode import concatenate_clips, write_mp4_with_aac_lc
 
 if TYPE_CHECKING:
@@ -27,7 +27,7 @@ def live_photo(
     backup_urls: tuple[str, ...] = (),
     background_audio: MediaSource | None = None,
     background_start: float = 0,
-) -> DynamicContent:
+) -> LivePhotoContent:
     """Build a deferred live photo with a playable clip and optional still.
 
     Args:
@@ -99,7 +99,7 @@ def live_photo(
         finally:
             partial.unlink(missing_ok=True)
 
-    return DynamicContent(
+    return LivePhotoContent(
         MediaSource.from_url(url, load_with_music), preview=preview, format="mp4"
     )
 

@@ -1,7 +1,6 @@
-"""Define content components for parse results."""
+"""解析结果中的内容组件"""
 
 from dataclasses import dataclass
-from pathlib import Path
 
 from .media import MediaSource
 
@@ -21,6 +20,96 @@ class TextContent(Content):
 
     def __repr__(self) -> str:
         return f"TextContent(text={self.text})"
+
+
+@dataclass(frozen=True, slots=True)
+class StickerContent(Content):
+    """行内贴图"""
+
+    source: MediaSource
+    """贴图的媒体来源"""
+    fallback_text: str
+    """贴图无法显示时使用的文字"""
+
+
+@dataclass(slots=True)
+class QuoteContent(Content):
+    """引用块"""
+
+    text: str
+    """引用正文"""
+
+    @property
+    def plain_text(self) -> str:
+        """Return the quotation with plain-text quote markers."""
+        return "\n".join(
+            f"> {line}" if line else ">" for line in self.text.splitlines()
+        )
+
+
+@dataclass(slots=True)
+class LinkContent(Content):
+    """嵌入链接及其元数据"""
+
+    url: str
+    """链接地址"""
+    title: str = ""
+    """链接标题"""
+    description: str = ""
+    """链接摘要"""
+    preview: MediaSource | None = None
+    """预览图的媒体来源"""
+
+    @property
+    def plain_text(self) -> str:
+        """Return the link information for text-only output."""
+        return "\n".join(
+            part for part in (self.title, self.description, self.url) if part
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PollOption:
+    """投票选项"""
+
+    text: str
+    """选项文字"""
+    votes: int | None = None
+    """选项票数，未知时为空"""
+
+
+@dataclass(slots=True)
+class PollContent(Content):
+    """投票及其选项"""
+
+    options: tuple[PollOption, ...]
+    """按展示顺序排列的投票选项"""
+    total_votes: int | None = None
+    """总票数，未知时为空"""
+    total_voters: int | None = None
+    """参与人数，未知时为空"""
+    closed: bool = False
+    """投票是否已结束"""
+    close_at: str | None = None
+    """平台返回的投票截止时间"""
+
+    @property
+    def plain_text(self) -> str:
+        """Return the choices and published results in display order."""
+        lines = ["投票已结束" if self.closed else "投票"]
+        lines.extend(
+            f"{option.text}  {option.votes:,}票"
+            if option.votes is not None
+            else option.text
+            for option in self.options
+        )
+        if self.total_votes is not None:
+            lines.append(f"共 {self.total_votes:,} 票")
+        if self.total_voters is not None:
+            lines.append(f"{self.total_voters:,} 人参与")
+        if self.close_at and not self.closed:
+            lines.append(f"截止 {self.close_at}")
+        return "\n".join(lines)
 
 
 @dataclass(slots=True)
@@ -81,6 +170,8 @@ class VideoContent(Content, MediaSource):
     """视频大小，单位为字节，未知时为 0"""
     format: str = ""
     """加载后的视频格式，小写且不带点，未知时为空"""
+    animated: bool = False
+    """是否为动图，发送失败时可回退到静态封面"""
 
 
 @dataclass(slots=True)
@@ -96,19 +187,17 @@ class FileContent(Content, MediaSource):
 
 
 @dataclass(slots=True)
-class DynamicContent(Content, MediaSource):
-    """可配有静态预览图的动态片段"""
+class LivePhotoContent(Content, MediaSource):
+    """实况照片及其预览图"""
 
     source: MediaSource
-    """动态片段的媒体来源"""
+    """实况照片中视频片段的媒体来源"""
     preview: ImageContent | None = None
-    """与动态片段对应的静态预览图"""
-    gif_path: Path | None = None
-    """可选的本地 GIF 文件路径"""
+    """实况照片的静态预览图"""
     size: int = 0
-    """动态片段大小，单位为字节，未知时为 0"""
+    """视频片段大小，单位为字节，未知时为 0"""
     format: str = ""
-    """加载后的动态片段格式，小写且不带点，未知时为空"""
+    """加载后的视频片段格式，小写且不带点，未知时为空"""
 
 
 @dataclass(slots=True)
