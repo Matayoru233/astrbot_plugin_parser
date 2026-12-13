@@ -1,20 +1,32 @@
 """Download media over HTTP using aiohttp."""
 
+import socket
 from asyncio import ensure_future, gather, timeout
 from functools import partial
+from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import aiofiles
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import (
+    AddrInfoType,
+    ClientError,
+    ClientHandlerType,
+    ClientRequest,
+    ClientResponse,
+    ClientSession,
+    ClientTimeout,
+    TCPConnector,
+)
 from tqdm.asyncio import tqdm
 
 from ..config import PluginConfig
 from ..constants import COMMON_HEADER
-from ..exception import SizeLimitException, ZeroSizeException
+from ..exception import RedirectException, SizeLimitException, ZeroSizeException
 from ..models import MediaSource
 from ..utils.media_files import generate_file_name
 from ..utils.transcode import merge_av
+from ..utils.url import is_trusted_https_url
 from .base import BaseDownloader
 from .common import defer_media, download_http
 
@@ -27,6 +39,9 @@ class AiohttpDownloader(BaseDownloader):
         headers: Default request headers.
         proxy: Proxy URL, or None to connect directly.
         timeout: Override for callers that manage a separate download deadline.
+        trusted_hosts: HTTPS hosts allowed for media requests and redirects.
+            Direct connections also require public addresses. A configured proxy
+            resolves media hosts on behalf of the downloader.
     """
 
     def __init__(
@@ -36,10 +51,12 @@ class AiohttpDownloader(BaseDownloader):
         headers: dict[str, str] | None = None,
         proxy: str | None = None,
         timeout: ClientTimeout | None = None,
+        trusted_hosts: tuple[str, ...] = (),
     ) -> None:
         self.cfg = config
         self.default_headers = (COMMON_HEADER if headers is None else headers).copy()
         self.proxy = proxy or None
+        self._trusted_hosts = trusted_hosts
         self._timeout = (
             timeout
             if timeout is not None
@@ -54,8 +71,31 @@ class AiohttpDownloader(BaseDownloader):
             self._client = ClientSession(
                 proxy=self.proxy,
                 timeout=self._timeout,
+                connector=TCPConnector(socket_factory=self._public_socket)
+                if self._trusted_hosts and self.proxy is None
+                else None,
+                middlewares=(self._check_media_host,) if self._trusted_hosts else (),
             )
         return self._client
+
+    @staticmethod
+    def _public_socket(addr_info: AddrInfoType) -> socket.socket:
+        family, kind, protocol, _, address = addr_info
+        ip = ip_address(address[0])
+        if isinstance(ip, IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if not ip.is_global or ip.is_multicast or ip.is_reserved:
+            raise OSError("Media host resolved to a non-public address")
+        return socket.socket(family, kind, protocol)
+
+    async def _check_media_host(
+        self, request: ClientRequest, handler: ClientHandlerType
+    ) -> ClientResponse:
+        if request.url.raw_host not in self._trusted_hosts or not is_trusted_https_url(
+            str(request.url), self._trusted_hosts
+        ):
+            raise RedirectException()
+        return await handler(request)
 
     async def close(self) -> None:
         """Close the session if a download opened it."""

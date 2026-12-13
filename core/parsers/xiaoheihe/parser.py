@@ -28,7 +28,7 @@ from ...models import (
 from ...utils.live_photo import live_photo
 from ..base import BaseParser, handle
 from . import game, post
-from .constants import API_BASE_URL, V4_DATA, V4_EP
+from .constants import API_BASE_URL, POST_IMAGE_HOSTS, V4_DATA, V4_EP
 from .guest_signature import guest_query
 from .login import XiaoheiheLogin
 from .signature import sign_path
@@ -58,6 +58,13 @@ class XiaoheiheParser(BaseParser):
             config, headers=self.headers, proxy=self.proxy
         )
         self._resources.push_async_callback(self.downloader.close)
+        self.post_images = AiohttpDownloader(
+            config,
+            headers=self.headers,
+            proxy=self.proxy,
+            trusted_hosts=POST_IMAGE_HOSTS,
+        )
+        self._resources.push_async_callback(self.post_images.close)
         self.ytdlp = YtDlpDownloader(
             config, headers=self.headers, proxy=self.proxy or None
         )
@@ -156,10 +163,10 @@ class XiaoheiheParser(BaseParser):
         for segment in segments:
             if segment.kind == "image":
                 preview = ImageContent(
-                    self.downloader.download(segment.value, default_suffix=".jpg")
+                    self.post_images.download(segment.value, default_suffix=".jpg")
                 )
                 contents.append(
-                    live_photo(self.downloader, segment.clip_url, preview)
+                    live_photo(self.post_images, segment.clip_url, preview)
                     if segment.clip_url
                     else preview
                 )
@@ -408,7 +415,10 @@ class XiaoheiheParser(BaseParser):
                 params={**guest_query(path, video_id), "x_client_type": "mobile"},
                 headers=self.headers,
             )
-            link["video_url"] = video.get("video_url")
+            nested = video.get("result")
+            link["video_url"] = video.get("video_url") or (
+                nested.get("video_url") if isinstance(nested, dict) else None
+            )
         return {**link, "text": link.get("content"), "user": link.get("poster")}
 
     async def _request_post_api(
@@ -459,15 +469,15 @@ class XiaoheiheParser(BaseParser):
         name = post.clean_text(str(user.get("username") or user.get("nickname") or ""))
         if not name:
             return None
-        avatar = str(user.get("avatar") or "") or None
+        avatar = str(user.get("avatar") or "")
         desc_parts: list[str] = []
         desc = post.clean_text(str(link.get("description") or ""))
         if desc:
             desc_parts.append(desc)
         return Author(
             name,
-            avatar=self.downloader.download(avatar, default_suffix=".jpg")
-            if avatar
+            avatar=self.post_images.download(avatar, default_suffix=".jpg")
+            if post.is_image_url(avatar)
             else None,
             description=" · ".join(desc_parts),
         )

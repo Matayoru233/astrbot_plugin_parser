@@ -1,11 +1,19 @@
 """Exercise HTTP downloads against a local server."""
 
 import asyncio
+import socket
 import ssl
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-from aiohttp import ClientConnectorCertificateError, web
+from aiohttp import (
+    ClientConnectorCertificateError,
+    ClientConnectorError,
+    ClientRequest,
+    web,
+)
 from aiohttp.client_reqrep import ConnectionKey
+from aiohttp.resolver import DefaultResolver
 
 from data.plugins.astrbot_plugin_parser.core.downloaders import (
     AiohttpDownloader,
@@ -13,8 +21,68 @@ from data.plugins.astrbot_plugin_parser.core.downloaders import (
 )
 from data.plugins.astrbot_plugin_parser.core.exception import (
     DownloadException,
+    RedirectException,
     SizeLimitException,
 )
+
+
+@pytest.mark.asyncio
+async def test_trusted_download_rejects_redirect_outside_allowlist(
+    monkeypatch, make_parser_config
+):
+    host = "media.example.invalid"
+    config = make_parser_config("xiaoheihe")
+    downloader = AiohttpDownloader(config, trusted_hosts=(host,))
+    redirect = Mock(
+        status=302,
+        headers={"Location": "https://other.example.invalid/photo.jpg"},
+        start=AsyncMock(),
+        _raw_cookie_headers=(),
+    )
+    send = AsyncMock(return_value=redirect)
+    monkeypatch.setattr(ClientRequest, "send", send)
+    monkeypatch.setattr(
+        downloader.client.connector, "connect", AsyncMock(return_value=Mock())
+    )
+
+    try:
+        with pytest.raises(RedirectException):
+            await downloader.download(f"https://{host}/photo.jpg")
+        send.assert_awaited_once()
+    finally:
+        await downloader.close()
+
+
+@pytest.mark.asyncio
+async def test_trusted_download_rejects_non_public_dns(monkeypatch, make_parser_config):
+    host = "media.example.invalid"
+
+    async def resolve(_resolver, hostname, port, family):
+        assert hostname == host
+        return [
+            {
+                "hostname": hostname,
+                "host": "127.0.0.1",
+                "port": port,
+                "family": socket.AF_INET,
+                "proto": socket.IPPROTO_TCP,
+                "flags": 0,
+            },
+        ]
+
+    config = make_parser_config("xiaoheihe")
+    config.network.download_retry_times = 0
+    monkeypatch.setattr(DefaultResolver, "resolve", resolve)
+    downloader = AiohttpDownloader(config, trusted_hosts=(host,))
+
+    try:
+        with pytest.raises(DownloadException) as exc_info:
+            await downloader.download(f"https://{host}/photo.jpg")
+        cause = exc_info.value.__cause__
+        assert isinstance(cause, ClientConnectorError)
+        assert "non-public address" in str(cause.os_error)
+    finally:
+        await downloader.close()
 
 
 @pytest.mark.asyncio

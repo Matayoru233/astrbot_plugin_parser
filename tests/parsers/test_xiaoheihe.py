@@ -20,6 +20,9 @@ from data.plugins.astrbot_plugin_parser.core.models import (
 )
 from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe import XiaoheiheParser
 from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe import login as qr_login
+from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe.post import (
+    parse_body_segments,
+)
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
@@ -94,6 +97,18 @@ async def test_post_preserves_inline_image_order(
     http.post.assert_not_called()
 
 
+def test_post_body_images_require_https_cdn():
+    safe = "https://imgheybox.max-c.com/bbs/photo.jpg"
+    unsafe = "https://media.example.invalid/bbs/photo.jpg"
+    blocks = [
+        {"type": "img", "url": unsafe},
+        {"type": "img", "url": safe.replace("https:", "http:")},
+        {"type": "html", "text": f'<img src="{unsafe}"><img src="{safe}">'},
+    ]
+
+    assert [segment.value for segment in parse_body_segments(blocks)] == [safe]
+
+
 @pytest.mark.asyncio
 async def test_shared_session_does_not_keep_response_cookies(make_parser_config):
     parser = XiaoheiheParser(make_parser_config("xiaoheihe"))
@@ -109,7 +124,10 @@ async def test_shared_session_does_not_keep_response_cookies(make_parser_config)
 
 
 @pytest.mark.asyncio
-async def test_guest_post_resolves_live_photo_and_video(make_parser, http, response):
+@pytest.mark.parametrize("wrapped", [False, True], ids=["top-level", "wrapped"])
+async def test_guest_post_resolves_live_photo_and_video(
+    make_parser, http, response, downloader, wrapped
+):
     parser = make_parser(XiaoheiheParser, show_body_text=True)
     clip_url = "https://imgheybox.max-c.com/live/photo/video.mov"
     video_url = "https://videoheybox.max-c.com/post.mp4"
@@ -136,7 +154,11 @@ async def test_guest_post_resolves_live_photo_and_video(make_parser, http, respo
                 },
             }
         ),
-        response({"status": "ok", "video_url": video_url}),
+        response(
+            {"status": "ok", "result": {"video_url": video_url}}
+            if wrapped
+            else {"status": "ok", "video_url": video_url}
+        ),
     ]
     url = CASES["xiaoheihe"]["post_share"].url
 
@@ -150,14 +172,20 @@ async def test_guest_post_resolves_live_photo_and_video(make_parser, http, respo
     assert isinstance(after, TextContent) and after.text == "After"
     assert result.send_groups[1].contents == [video]
     assert result.extra["video_url"] == video_url
+    assert (video_url,) in [call.args for call in download_calls(downloader, ".mp4")]
     assert [call.args[0] for call in http.get.call_args_list] == [
         "https://api.xiaoheihe.cn/bbs/app/link/web/view",
         "https://api.xiaoheihe.cn/bbs/app/api/video/info",
     ]
-    assert http.get.call_args.kwargs["params"]["link_id"] == "12345"
-    for call in http.get.call_args_list:
+    view_request, video_request = http.get.call_args_list
+    assert (
+        view_request.kwargs["params"]["link_id"]
+        == parse_qs(urlsplit(url).query)["link_id"][0]
+    )
+    assert video_request.kwargs["params"]["link_id"] == "12345"
+    for call in (view_request, video_request):
         assert not call.kwargs.get("cookies")
-        assert "cookie" not in call.kwargs["headers"]
+        assert all(name.casefold() != "cookie" for name in call.kwargs["headers"])
     http.post.assert_not_called()
 
 

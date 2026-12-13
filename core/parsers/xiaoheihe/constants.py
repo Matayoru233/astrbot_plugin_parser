@@ -1,6 +1,7 @@
 """Define Xiaoheihe API and device profile constants."""
 
 API_BASE_URL = "https://api.xiaoheihe.cn"
+POST_IMAGE_HOSTS = ("imgheybox.max-c.com", "imgheybox1.max-c.com", "cdn.max-c.com")
 
 V4_EP = (
     "V1ZCERzVgMWrKv+VcTl5QmS9JuPWLOQ8A0mACeTyYXtTbiguOrHhwaqnagZ6zdAgF"
