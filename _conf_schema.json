@@ -386,7 +386,7 @@
                     },
                     "cookies": {
                         "description": "Cookies",
-                        "hint": "手填包含 pkey 和 heybox_id 的 Cookie，或扫码后自动保存。",
+                        "hint": "留空时以游客身份解析公开帖子。也可手填包含 pkey 和 heybox_id 的 Cookie，或扫码后自动保存。",
                         "type": "text",
                         "default": ""
                     },

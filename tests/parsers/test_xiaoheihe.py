@@ -1,4 +1,4 @@
-"""Test Xiaoheihe post layout and QR login."""
+"""Test Xiaoheihe post layout, guest access, and QR login."""
 
 import json
 from http.cookies import SimpleCookie
@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from yarl import URL
 
 from data.plugins.astrbot_plugin_parser.core.exception import (
     ContentUnavailableError,
@@ -19,6 +20,9 @@ from data.plugins.astrbot_plugin_parser.core.models import (
 )
 from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe import XiaoheiheParser
 from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe import login as qr_login
+from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe.post import (
+    parse_body_segments,
+)
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
 
@@ -90,6 +94,122 @@ async def test_post_preserves_inline_image_order(
     assert request["params"]["link_id"] == post_id
     assert request["params"]["device_id"] == "test-device"
     assert request["cookies"] == {"x_xhh_tokenid": "Btest-device"}
+    http.post.assert_not_called()
+
+
+def test_post_body_images_require_https_cdn():
+    safe = "https://imgheybox.max-c.com/bbs/photo.jpg"
+    unsafe = "https://media.example.invalid/bbs/photo.jpg"
+    blocks = [
+        {"type": "img", "url": unsafe},
+        {"type": "img", "url": safe.replace("https:", "http:")},
+        {"type": "html", "text": f'<img src="{unsafe}"><img src="{safe}">'},
+    ]
+
+    assert [segment.value for segment in parse_body_segments(blocks)] == [safe]
+
+
+@pytest.mark.asyncio
+async def test_shared_session_does_not_keep_response_cookies(make_parser_config):
+    parser = XiaoheiheParser(make_parser_config("xiaoheihe"))
+    url = URL("https://api.xiaoheihe.cn/bbs/app/link/tree")
+    try:
+        session = parser.session
+        session.cookie_jar.update_cookies({"pkey": "account"}, response_url=url)
+
+        assert parser.session is session
+        assert not parser.session.cookie_jar.filter_cookies(url)
+    finally:
+        await parser.close_session()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrapped", [False, True], ids=["top-level", "wrapped"])
+async def test_guest_post_resolves_live_photo_and_video(
+    make_parser, http, response, downloader, wrapped
+):
+    parser = make_parser(XiaoheiheParser, show_body_text=True)
+    clip_url = "https://imgheybox.max-c.com/live/photo/video.mov"
+    video_url = "https://videoheybox.max-c.com/post.mp4"
+    http.get.side_effect = [
+        response(
+            {
+                "status": "ok",
+                "result": {
+                    "link": {
+                        "linkid": 12345,
+                        "title": "Guest post",
+                        "poster": {"username": "Alice"},
+                        "has_video": 1,
+                        "content": [
+                            {"type": "html", "text": "<p>Before</p>"},
+                            {
+                                "type": "img",
+                                "url": "https://imgheybox1.max-c.com/live/photo.webp",
+                                "live_url": clip_url,
+                            },
+                            {"type": "text", "text": "After"},
+                        ],
+                    }
+                },
+            }
+        ),
+        response(
+            {"status": "ok", "result": {"video_url": video_url}}
+            if wrapped
+            else {"status": "ok", "video_url": video_url}
+        ),
+    ]
+    url = CASES["xiaoheihe"]["post_share"].url
+
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.title == "Guest post"
+    assert result.author and result.author.name == "Alice"
+    before, photo, after, video = result.contents
+    assert isinstance(before, TextContent) and before.text == "Before"
+    assert isinstance(photo, LivePhotoContent) and photo.url == clip_url
+    assert isinstance(after, TextContent) and after.text == "After"
+    assert result.send_groups[1].contents == [video]
+    assert result.extra["video_url"] == video_url
+    assert (video_url,) in [call.args for call in download_calls(downloader, ".mp4")]
+    assert [call.args[0] for call in http.get.call_args_list] == [
+        "https://api.xiaoheihe.cn/bbs/app/link/web/view",
+        "https://api.xiaoheihe.cn/bbs/app/api/video/info",
+    ]
+    view_request, video_request = http.get.call_args_list
+    assert (
+        view_request.kwargs["params"]["link_id"]
+        == parse_qs(urlsplit(url).query)["link_id"][0]
+    )
+    assert video_request.kwargs["params"]["link_id"] == "12345"
+    for call in (view_request, video_request):
+        assert not call.kwargs.get("cookies")
+        assert all(name.casefold() != "cookie" for name in call.kwargs["headers"])
+    http.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "error"),
+    [
+        (
+            {"status": "failed", "msg": "作者已设置为私密内容，不可查看"},
+            ContentUnavailableError,
+        ),
+        ({"status": "show_captcha"}, VerificationRequiredError),
+    ],
+)
+async def test_guest_post_stops_when_access_is_denied(
+    make_parser, http, response, payload, error
+):
+    parser = make_parser(XiaoheiheParser)
+    http.get.side_effect = [response(payload)]
+
+    with pytest.raises(error):
+        await parser.parse(*parser.search_url(CASES["xiaoheihe"]["post"].url))
+
+    http.get.assert_called_once()
     http.post.assert_not_called()
 
 

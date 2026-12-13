@@ -4,8 +4,10 @@ import html
 import json
 import re
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from ...utils.url import is_trusted_https_url
+from .constants import POST_IMAGE_HOSTS
 
 
 @dataclass(slots=True)
@@ -23,23 +25,24 @@ def parse_body_segments(
     """Parse the post body into ordered text and image segments.
 
     Args:
-        raw_text: Raw body payload, usually a JSON string.
+        raw_text: Body blocks or their string representation.
         use_original_image: Whether to remove image resizing parameters.
 
     Returns:
         Text and image segments in the order they appear in the post.
     """
-    if not isinstance(raw_text, str) or not raw_text.strip():
+    if isinstance(raw_text, str):
+        try:
+            blocks = json.loads(raw_text)
+        except json.JSONDecodeError:
+            blocks = None
+        if not isinstance(blocks, list):
+            cleaned = clean_text(raw_text)
+            return [BodySegment("text", cleaned)] if cleaned else []
+    elif isinstance(raw_text, list):
+        blocks = raw_text
+    else:
         return []
-    try:
-        blocks = json.loads(raw_text)
-    except json.JSONDecodeError:
-        cleaned = clean_text(raw_text)
-        return [BodySegment("text", cleaned)] if cleaned else []
-
-    if not isinstance(blocks, list):
-        cleaned = clean_text(raw_text)
-        return [BodySegment("text", cleaned)] if cleaned else []
 
     segments: list[BodySegment] = []
     seen_images: set[str] = set()
@@ -70,7 +73,7 @@ def parse_body_segments(
                 _normalize_image_url(
                     str(block.get("url") or "").strip(), use_original_image
                 ),
-                clip_url if is_trusted_https_url(clip_url, ("max-c.com",)) else "",
+                clip_url if is_image_url(clip_url) else "",
             )
             continue
 
@@ -111,15 +114,28 @@ def _parse_html_block_segments(
     return segments
 
 
+def is_image_url(url: str) -> bool:
+    """Check whether a post image or live clip uses a known HTTPS CDN.
+
+    Args:
+        url: Media URL returned by the post API.
+
+    Returns:
+        Whether the URL is allowed for post media downloads.
+    """
+    return (
+        is_trusted_https_url(url, POST_IMAGE_HOSTS)
+        and urlsplit(url).hostname in POST_IMAGE_HOSTS
+    )
+
+
 def _normalize_image_url(url: str, use_original_image: bool) -> str:
     if not url:
         return ""
     url = html.unescape(url)
-    if not url.startswith("http"):
+    if not is_image_url(url):
         return ""
-    if "/bbs/" not in url and not (
-        "/live/" in url and is_trusted_https_url(url, ("max-c.com",))
-    ):
+    if "/bbs/" not in url and "/live/" not in url:
         return ""
     # Drop the CDN resize and compression parameters to retrieve the original.
     if "imageMogr2" in url and use_original_image:

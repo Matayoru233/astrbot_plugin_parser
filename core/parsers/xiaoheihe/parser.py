@@ -5,6 +5,8 @@ from http.cookies import CookieError, SimpleCookie
 from typing import Any, ClassVar
 from urllib.parse import urlparse
 
+from aiohttp import ClientSession, ClientTimeout, DummyCookieJar
+
 from ...config import PluginConfig
 from ...constants import COMMON_HEADER
 from ...downloaders import AiohttpDownloader, YtDlpDownloader
@@ -26,7 +28,8 @@ from ...models import (
 from ...utils.live_photo import live_photo
 from ..base import BaseParser, handle
 from . import game, post
-from .constants import API_BASE_URL, V4_DATA, V4_EP
+from .constants import API_BASE_URL, POST_IMAGE_HOSTS, V4_DATA, V4_EP
+from .guest_signature import guest_query
 from .login import XiaoheiheLogin
 from .signature import sign_path
 
@@ -55,9 +58,27 @@ class XiaoheiheParser(BaseParser):
             config, headers=self.headers, proxy=self.proxy
         )
         self._resources.push_async_callback(self.downloader.close)
+        self.post_images = AiohttpDownloader(
+            config,
+            headers=self.headers,
+            proxy=self.proxy,
+            trusted_hosts=POST_IMAGE_HOSTS,
+        )
+        self._resources.push_async_callback(self.post_images.close)
         self.ytdlp = YtDlpDownloader(
             config, headers=self.headers, proxy=self.proxy or None
         )
+
+    @property
+    def session(self) -> ClientSession:
+        """Reuse the parsing session without storing response cookies."""
+        if self._session is None or self._session.closed:
+            self._session = ClientSession(
+                proxy=self.proxy,
+                timeout=ClientTimeout(total=self.cfg.network.common_timeout),
+                cookie_jar=DummyCookieJar(),
+            )
+        return self._session
 
     @property
     def _cookie_headers(self) -> dict[str, str]:
@@ -109,11 +130,13 @@ class XiaoheiheParser(BaseParser):
 
     async def _parse_bbs_by_link_id(self, link_id: str):
         cookie_headers = self._cookie_headers
-        request_ctx = await self._build_request_context(
-            cookie_headers.get("cookie", "")
-        )
-        payload = await self._fetch_link_tree(link_id, request_ctx, cookie_headers)
-        link = self._extract_link(payload)
+        if cookie_headers:
+            request_ctx = await self._build_request_context(cookie_headers["cookie"])
+            link = await self._fetch_link_tree(link_id, request_ctx, cookie_headers)
+            source_kind = "xiaoheihe_link_tree"
+        else:
+            link = await self._fetch_guest_link(link_id)
+            source_kind = "xiaoheihe_web_view"
 
         title = post.clean_text(str(link.get("title") or "")) or None
         final_url = f"{self.BASE_URL}/app/bbs/link/{link_id}"
@@ -140,10 +163,10 @@ class XiaoheiheParser(BaseParser):
         for segment in segments:
             if segment.kind == "image":
                 preview = ImageContent(
-                    self.downloader.download(segment.value, default_suffix=".jpg")
+                    self.post_images.download(segment.value, default_suffix=".jpg")
                 )
                 contents.append(
-                    live_photo(self.downloader, segment.clip_url, preview)
+                    live_photo(self.post_images, segment.clip_url, preview)
                     if segment.clip_url
                     else preview
                 )
@@ -180,7 +203,7 @@ class XiaoheiheParser(BaseParser):
             extra={
                 "info": "，".join(info_parts) if info_parts else None,
                 "body_image_urls": image_urls,
-                "source_kind": "xiaoheihe_link_tree",
+                "source_kind": source_kind,
                 "has_video": bool(link.get("has_video")),
                 "video_url": link.get("video_url"),
             },
@@ -350,7 +373,7 @@ class XiaoheiheParser(BaseParser):
     async def _fetch_link_tree(
         self, link_id: str, request_ctx: dict[str, str], cookie_headers: dict[str, str]
     ) -> dict[str, Any]:
-        sig = sign_path("/bbs/app/link/tree")
+        path = "/bbs/app/link/tree"
         params = {
             "os_type": "web",
             "app": "heybox",
@@ -365,24 +388,62 @@ class XiaoheiheParser(BaseParser):
             "device_id": request_ctx.get("device_id", ""),
             "link_id": link_id,
             "owner_only": "1",
-            **sig,
+            **sign_path(path),
         }
 
-        async with self.session.get(
-            f"{API_BASE_URL}/bbs/app/link/tree",
+        payload = await self._request_post_api(
+            path,
             params=params,
             cookies={"x_xhh_tokenid": request_ctx["x_xhh_tokenid"]},
             headers={**self.headers, **cookie_headers},
-            allow_redirects=not cookie_headers,
+        )
+        return self._extract_link(payload.get("result"))
+
+    async def _fetch_guest_link(self, link_id: str) -> dict[str, Any]:
+        path = "/bbs/app/link/web/view"
+        payload = await self._request_post_api(
+            path,
+            params={**guest_query(path, link_id), "return_json": 1},
+            headers=self.headers,
+        )
+        link = self._extract_link(payload.get("result"))
+        if link.get("has_video") and not link.get("video_url"):
+            path = "/bbs/app/api/video/info"
+            video_id = str(link.get("linkid") or link_id)
+            video = await self._request_post_api(
+                path,
+                params={**guest_query(path, video_id), "x_client_type": "mobile"},
+                headers=self.headers,
+            )
+            nested = video.get("result")
+            link["video_url"] = video.get("video_url") or (
+                nested.get("video_url") if isinstance(nested, dict) else None
+            )
+        return {**link, "text": link.get("content"), "user": link.get("poster")}
+
+    async def _request_post_api(
+        self,
+        path: str,
+        *,
+        params: dict[str, str | int],
+        headers: dict[str, str],
+        cookies: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        async with self.session.get(
+            f"{API_BASE_URL}{path}",
+            params=params,
+            cookies=cookies,
+            headers=headers,
+            allow_redirects=False,
         ) as response:
             if response.status == 401:
                 raise LoginRequiredError("Xiaoheihe requires valid Cookie credentials")
             try:
                 payload = await response.json(content_type=None)
             except ValueError as exc:
-                raise ParseException("小黑盒 link/tree 接口返回非 JSON") from exc
+                raise ParseException(f"小黑盒 {path} 接口返回非 JSON") from exc
         if not isinstance(payload, dict):
-            raise ParseException("小黑盒 link/tree 接口返回的数据格式无效")
+            raise ParseException(f"小黑盒 {path} 接口返回的数据格式无效")
         status = payload.get("status")
         if status == "show_captcha":
             raise VerificationRequiredError("小黑盒要求完成验证码验证后才能访问帖子")
@@ -390,16 +451,15 @@ class XiaoheiheParser(BaseParser):
             message = payload.get("msg")
             if isinstance(message, str) and "私密内容" in message:
                 raise ContentUnavailableError(message)
-            raise ParseException(f"小黑盒 link/tree 请求失败: {status}")
-        result = payload.get("result")
-        if not isinstance(result, dict):
-            raise ParseException("小黑盒 link/tree 结果为空")
-        return result
+            raise ParseException(f"小黑盒 {path} 请求失败: {status}")
+        return payload
 
-    def _extract_link(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _extract_link(self, payload: object) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ParseException("小黑盒帖子结果为空")
         link = payload.get("link")
         if not isinstance(link, dict):
-            raise ParseException("小黑盒 link/tree 缺少 link 节点")
+            raise ParseException("小黑盒帖子结果缺少 link 节点")
         return link
 
     def _build_author(self, link: dict[str, Any]):
@@ -409,15 +469,15 @@ class XiaoheiheParser(BaseParser):
         name = post.clean_text(str(user.get("username") or user.get("nickname") or ""))
         if not name:
             return None
-        avatar = str(user.get("avatar") or "") or None
+        avatar = str(user.get("avatar") or "")
         desc_parts: list[str] = []
         desc = post.clean_text(str(link.get("description") or ""))
         if desc:
             desc_parts.append(desc)
         return Author(
             name,
-            avatar=self.downloader.download(avatar, default_suffix=".jpg")
-            if avatar
+            avatar=self.post_images.download(avatar, default_suffix=".jpg")
+            if post.is_image_url(avatar)
             else None,
             description=" · ".join(desc_parts),
         )
