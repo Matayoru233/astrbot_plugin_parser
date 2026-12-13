@@ -410,7 +410,7 @@
                     },
                     "video_send_mode": {
                         "description": "视频发送模式",
-                        "hint": "仅影响小黑盒视频：不发送视频、只发送第一个视频、发送全部视频。",
+                        "hint": "控制发送几个视频：none 不发送视频、first 只发送第一个、all 发送全部。社区帖子最多只有一个视频，因此 first 与 all 效果相同。",
                         "type": "string",
                         "default": "first",
                         "options": [
@@ -418,6 +418,12 @@
                             "first",
                             "all"
                         ]
+                    },
+                    "video_only": {
+                        "description": "只发送视频",
+                        "hint": "开启后仅在发送到聊天时保留视频，丢弃正文、图片、实况照片和预览卡片；WebUI/公共 API 预览仍返回完整内容。没有可发送的视频时不发送任何内容。视频数量仍由“视频发送模式”决定。",
+                        "type": "bool",
+                        "default": false
                     }
                 }
             },
