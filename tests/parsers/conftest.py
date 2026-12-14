@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from inspect import iscoroutinefunction
 from pathlib import Path
 from sys import modules
 from types import SimpleNamespace
@@ -24,9 +25,26 @@ from data.plugins.astrbot_plugin_parser.core.parsers import BaseParser
 Parser = TypeVar("Parser", bound=BaseParser)
 
 
+def _sync_deferred(mock: Mock, cls: type) -> None:
+    """把 @defer_media 包装的方法换回同步 Mock。
+
+    @defer_media 包装后的方法是同步函数、直接返回 MediaSource，
+    但 Python 3.13 的 Mock(spec=...) 会把包装下的协程原函数识别成异步，
+    生成 AsyncMock，parser 拿到的就变成协程。
+    """
+    for name in dir(cls):
+        if name.startswith("_") or not callable(getattr(cls, name, None)):
+            continue
+        if iscoroutinefunction(getattr(cls, name)):
+            continue
+        if isinstance(getattr(mock, name, None), AsyncMock):
+            setattr(mock, name, Mock())
+
+
 @pytest.fixture
 def downloader(tmp_path: Path) -> Mock:
     mock = Mock(spec=AiohttpDownloader)
+    _sync_deferred(mock, AiohttpDownloader)
     mock.download.return_value = MediaSource.from_path(tmp_path / "media")
     return mock
 
@@ -34,6 +52,7 @@ def downloader(tmp_path: Path) -> Mock:
 @pytest.fixture
 def ytdlp_downloader(tmp_path: Path) -> Mock:
     mock = Mock(spec=YtDlpDownloader)
+    _sync_deferred(mock, YtDlpDownloader)
     mock.download.return_value = MediaSource.from_path(tmp_path / "video.mp4")
     return mock
 
