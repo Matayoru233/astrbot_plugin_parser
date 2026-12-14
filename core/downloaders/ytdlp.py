@@ -78,6 +78,8 @@ class YtDlpDownloader(BaseDownloader):
     ) -> None:
         self.cfg = config
         self.temp_dir = self.cfg.temp_dir
+        # yt-dlp drives platform media players that need the session cookie, so
+        # its headers are passed through unchanged.
         self.default_headers = (COMMON_HEADER if headers is None else headers).copy()
         # An empty proxy disables yt-dlp's automatic proxy discovery.
         self.proxy = proxy or ""

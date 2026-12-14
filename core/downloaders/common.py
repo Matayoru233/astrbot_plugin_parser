@@ -1,7 +1,7 @@
 """Provide deferred media sources and shared HTTP download logic."""
 
 from asyncio import Lock, sleep, to_thread
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from functools import partial, wraps
 from inspect import signature
 from mimetypes import guess_type
@@ -13,11 +13,40 @@ from weakref import WeakValueDictionary
 
 from astrbot.api import logger
 
-from ..exception import DownloadException, ZeroSizeException
+from ..exception import DownloadException, HttpStatusError, ZeroSizeException
 from ..models import MediaSource
 from ..utils.media_files import detect_file_suffix, generate_file_name
 
 _cache_locks: WeakValueDictionary[Path, Lock] = WeakValueDictionary()
+
+_SENSITIVE_HEADERS = frozenset(
+    {"cookie", "set-cookie", "authorization", "proxy-authorization"}
+)
+
+
+def sanitize_download_headers(
+    headers: Mapping[str, str], *, allow_sensitive: bool = False
+) -> dict[str, str]:
+    """Strip account credentials before a header set is used for media.
+
+    A media host never needs the account session, and a third-party host that
+    receives a Cookie or Authorization header can replay it. Callers that talk to
+    a platform API rather than a media host can pass ``allow_sensitive=True``.
+
+    Args:
+        headers: Headers to copy.
+        allow_sensitive: Keep Cookie and Authorization headers.
+
+    Returns:
+        A new dict without the credential headers.
+    """
+    if allow_sensitive:
+        return dict(headers)
+    return {
+        name: value
+        for name, value in headers.items()
+        if name.lower() not in _SENSITIVE_HEADERS
+    }
 
 
 def defer_media(*, direct_url: bool = False):
@@ -125,6 +154,10 @@ async def download_http(
                     if not backup_urls:
                         raise
                     last_error = exc
+                except HttpStatusError as exc:
+                    # The URL was rejected; try the mirrors in this round and do not
+                    # repeat the same rejected request in later rounds.
+                    last_error = exc
                 except retryable_errors as exc:
                     last_error = exc
                 finally:
@@ -139,6 +172,8 @@ async def download_http(
                         urlsplit(candidate).hostname,
                         type(last_error).__name__,
                     )
+            if isinstance(last_error, HttpStatusError):
+                break
             if attempt < retries:
                 await sleep(1 + attempt)
         raise DownloadException("媒体下载失败") from last_error

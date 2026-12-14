@@ -11,7 +11,7 @@ from ..config import PluginConfig
 from ..exception import SizeLimitException
 from ..models import MediaSource
 from .base import BaseDownloader
-from .common import download_http
+from .common import download_http, sanitize_download_headers
 
 
 class CurlCffiDownloader(BaseDownloader):
@@ -34,7 +34,10 @@ class CurlCffiDownloader(BaseDownloader):
         impersonate: BrowserTypeLiteral = "chrome",
     ) -> None:
         self.cfg = config
-        self.default_headers = headers.copy() if headers is not None else None
+        # Account credentials must never travel with a media request.
+        self.default_headers = (
+            sanitize_download_headers(headers) if headers is not None else None
+        )
         self.proxy = proxy or None
         self.impersonate: BrowserTypeLiteral = impersonate
         self._client: AsyncSession[Response] | None = None
