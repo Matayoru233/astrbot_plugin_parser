@@ -234,6 +234,15 @@ class Renderer:
         load_media: Resolve a parsed media source to a usable local file.
     """
 
+    CARD_MARGIN = 28
+    """卡片外留白，用于容纳阴影。"""
+
+    CARD_RADIUS = 24
+    """卡片圆角半径。"""
+
+    CARD_BACKDROP: ClassVar[Color] = (243, 244, 246)
+    """卡片外围底色。"""
+
     PADDING = 25
     AVATAR_SIZE = 80
     AVATAR_TEXT_GAP = 15
@@ -650,6 +659,32 @@ class Renderer:
         await self._draw_sections(ctx, sections)
         return image
 
+    @classmethod
+    def _apply_card_style(cls, image: PILImage) -> PILImage:
+        """给卡片加圆角与柔和投影，保持 fork 版本的观感。"""
+        w, h = image.size
+        margin, radius = cls.CARD_MARGIN, cls.CARD_RADIUS
+        canvas_w, canvas_h = w + margin * 2, h + margin * 2
+
+        canvas = Image.new("RGBA", (canvas_w, canvas_h), (*cls.CARD_BACKDROP, 255))
+        shadow = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+        ImageDraw.Draw(shadow).rounded_rectangle(
+            [margin, margin + 6, margin + w, margin + h + 6],
+            radius=radius,
+            fill=(0, 0, 0, 60),
+        )
+        shadow = shadow.filter(ImageFilter.GaussianBlur(10))
+        canvas = Image.alpha_composite(canvas, shadow)
+
+        card = image.convert("RGBA")
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            [0, 0, w - 1, h - 1], radius=radius, fill=255
+        )
+        card.putalpha(mask)
+        canvas.paste(card, (margin, margin), card)
+        return canvas.convert("RGB")
+
     async def render_card(self, result: ParseResult) -> Path | None:
         """Render a parsed result as a PNG card in the temporary directory.
 
@@ -673,6 +708,23 @@ class Renderer:
                 f"Failed to render card for result={result}",
             )
             return None
+
+    async def render_card_styled(self, result: ParseResult) -> Path | None:
+        """Render a card and apply the fork's rounded frame for chat delivery."""
+        path = await self.render_card(result)
+        if path is None:
+            return None
+        try:
+            with Image.open(path) as image:
+                styled = self._apply_card_style(image.convert("RGB"))
+            out = path.with_suffix(".jpg")
+            await asyncio.to_thread(
+                styled.save, out, format="JPEG", quality=88, optimize=True
+            )
+            return out
+        except Exception:
+            logger.exception("Failed to apply card style, using the plain card")
+            return path
 
     @suppress_exception
     def _load_and_resize_cover(
