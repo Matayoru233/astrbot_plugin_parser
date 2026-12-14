@@ -333,9 +333,10 @@ async def test_send_prepends_configured_card(make_parser_config, monkeypatch, tm
     assert await sender.send_parse_result(event, result)
 
     chains = [call.args[0] for call in event.send.call_args_list]
+    # Card is its own message; text and media follow in separate chains.
     assert [[type(segment) for segment in chain] for chain in chains] == [
-        [Image, Plain],
-        [Video],
+        [Image],
+        [Plain, Video],
     ]
 
 
@@ -366,7 +367,8 @@ async def test_group_render_override_controls_result_card(
     chains = [call.args[0] for call in event.send.call_args_list]
     assert [[type(segment) for segment in chain] for chain in chains] == [
         [Plain],
-        [Image, Plain],
+        [Image],
+        [Plain],
         [Plain],
     ]
     render.assert_awaited_once_with(result)
@@ -510,7 +512,7 @@ async def test_forward_overrides_and_threshold_across_groups(
 
 
 @pytest.mark.asyncio
-async def test_card_and_video_at_forward_threshold_use_nodes(
+async def test_card_stays_outside_forward_nodes(
     make_parser_config, monkeypatch, tmp_path
 ):
     class AioEvent:
@@ -550,11 +552,12 @@ async def test_card_and_video_at_forward_threshold_use_nodes(
 
     assert await sender.send_parse_result(cast(AstrMessageEvent, event), result)
 
-    event.send.assert_awaited_once()
-    [nodes] = event.send.call_args.args[0]
-    assert isinstance(nodes, Nodes)
-    assert [node.name for node in nodes.nodes] == ["Test", "Test"]
-    assert [node.content[0].__class__ for node in nodes.nodes] == [Image, Video]
+    # The card must be sent first as its own message; the single video is below
+    # the forward threshold and stays a plain message instead of a Nodes batch.
+    assert event.send.await_count == 2
+    card_chain, video_chain = [c.args[0] for c in event.send.await_args_list]
+    assert [type(segment) for segment in card_chain] == [Image]
+    assert [type(segment) for segment in video_chain] == [Video]
 
 
 @pytest.mark.asyncio

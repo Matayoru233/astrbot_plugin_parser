@@ -458,7 +458,9 @@ class MessageSender:
         groups = result.send_groups or [
             SendGroup(contents=list(self._iter_contents(result)))
         ]
-        delivery_chains: list[tuple[bool | None, list[list[BaseMessageComponent]]]] = []
+        delivery_chains: list[
+            tuple[bool | None, list[list[BaseMessageComponent]], bool]
+        ] = []
         card_rendered = False
         for index, group in enumerate(groups):
             # A group may carry its own card content, such as the original and the
@@ -487,14 +489,24 @@ class MessageSender:
                     ]
                     contents.append(group.combined_video)
             segs: list[BaseMessageComponent] = []
+            card_image = None
             if render_card:
                 try:
-                    if image_path := await self.renderer.render_card_styled(card_result):
-                        segs.append(self._image_from_path(image_path))
-                        card_rendered = True
+                    card_image = await self.renderer.render_card_styled(card_result)
                 except Exception:
                     logger.exception("Failed to prepare parser preview card")
-            segs.extend(self._result_text_segments(card_result, group, index, render_card))
+            if card_image is not None:
+                # The card goes out as its own message in group order. It must not
+                # enter merged forward nodes, or it disappears inside the batch.
+                delivery_chains.append(
+                    (False, [[self._image_from_path(card_image)]], False)
+                )
+                card_rendered = True
+            segs.extend(
+                self._result_text_segments(
+                    card_result, group, index, card_rendered
+                )
+            )
             segs.extend(await self._build_segments(result, contents))
             if video_only:
                 segs = [segment for segment in segs if isinstance(segment, Video)]
@@ -517,30 +529,37 @@ class MessageSender:
                     group.forward is None
                     and delivery_chains
                     and delivery_chains[-1][0] is None
+                    and delivery_chains[-1][2]
                 ):
                     delivery_chains[-1][1].extend(chains)
                 else:
-                    delivery_chains.append((group.forward, chains))
+                    delivery_chains.append((group.forward, chains, True))
 
         if not delivery_chains and not video_only:
             if fallback := self._build_text_fallback(result):
-                delivery_chains.append((groups[0].forward, [fallback]))
+                delivery_chains.append((groups[0].forward, [fallback], True))
         if not card_rendered and (comments := result.comments_text):
-            if delivery_chains and all(
-                isinstance(segment, Plain) for segment in delivery_chains[-1][1][-1]
+            if (
+                delivery_chains
+                and delivery_chains[-1][2]
+                and all(
+                    isinstance(segment, Plain)
+                    for segment in delivery_chains[-1][1][-1]
+                )
             ):
                 delivery_chains[-1][1][-1].append(Plain(f"\n\n{comments}"))
             else:
-                delivery_chains.append((False, [[Plain(comments)]]))
+                delivery_chains.append((False, [[Plain(comments)]], True))
         if not delivery_chains:
             logger.warning("Parser result is empty. Skipping send.")
             return False
 
         all_sent = True
-        for forward, chains in delivery_chains:
-            chains = self._merge_chains_if_needed(
-                event, chains, forward, node_name=result.platform.display_name
-            )
+        for forward, chains, mergeable in delivery_chains:
+            if mergeable:
+                chains = self._merge_chains_if_needed(
+                    event, chains, forward, node_name=result.platform.display_name
+                )
             for chain in chains:
                 try:
                     await event.send(event.chain_result(chain))
