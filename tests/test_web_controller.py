@@ -680,3 +680,69 @@ async def test_login_stream_encodes_qr_and_closes_flow(
         'data: {"status":"failed"}\n\n' if fails else 'data: {"status": "success"}\n\n',
     ]
     assert closed.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [("128", "128"), ("flac", "320"), (None, "320")],
+    ids=["chosen", "unknown-falls-back", "no-choice"],
+)
+async def test_parse_music_link_rebuilds_with_the_chosen_quality(
+    controller: WebController,
+    monkeypatch: pytest.MonkeyPatch,
+    requested,
+    expected,
+):
+    platform = Platform("ncm", "网易云")
+    monkeypatch.setattr(controller.service, "enabled_platforms", lambda: [platform])
+    calls: list[str] = []
+
+    async def rebuild(quality: str) -> ParseResult:
+        calls.append(quality)
+        return ParseResult(
+            platform, title="Song", text=f"专辑：A\n音质：{quality}"
+        )
+
+    prompt = ParseResult(
+        platform,
+        url="https://music.163.com/#/song?id=1",
+        extra={
+            "quality_prompt": {
+                "title": "Song",
+                "options": [("128", "标准 128k"), ("320", "高品质 320k")],
+                "default": "320",
+                "rebuild": rebuild,
+            }
+        },
+    )
+    parse = AsyncMock(return_value=prompt)
+    monkeypatch.setattr(controller.service, "parse_url", parse)
+
+    payload = {"text": "https://music.163.com/song?id=1"}
+    if requested is not None:
+        payload["quality"] = requested
+    with bind_request(payload):
+        response = await controller.parse()
+    key = json.loads(bytes(response.body))["id"]
+    await controller.jobs[key].task
+
+    assert calls == [expected]
+    result = controller.jobs[key].result
+    assert result["quality"] == {
+        "options": [
+            {"key": "128", "label": "标准 128k"},
+            {"key": "320", "label": "高品质 320k"},
+        ],
+        "selected": expected,
+    }
+    assert result["text"] == f"专辑：A\n音质：{expected}"
+
+
+@pytest.mark.asyncio
+async def test_parse_rejects_a_bad_quality_value(controller: WebController):
+    with bind_request({"text": "url", "quality": "not a quality!"}):
+        response = await controller.parse()
+
+    assert response.status_code == 400
+    assert json.loads(bytes(response.body))["message"] == "invalidInput"

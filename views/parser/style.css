@@ -645,3 +645,21 @@ dialog::backdrop { background: rgb(0 0 0 / .55); }
 @media (prefers-reduced-motion: reduce) {
   .platform-picker { scroll-behavior: auto; }
 }
+
+.quality-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 14px;
+  color: var(--muted, #6b7280);
+}
+
+.quality-select {
+  padding: 4px 8px;
+  border: 1px solid var(--border, #d1d5db);
+  border-radius: 6px;
+  background: var(--surface, #fff);
+  color: inherit;
+  font: inherit;
+}
