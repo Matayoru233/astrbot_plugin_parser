@@ -20,7 +20,8 @@ from astrbot.core.star.filter.command import GreedyStr
 from astrbot.core.utils.session_waiter import SessionController, session_waiter
 
 from .core.config import PluginConfig
-from .core.models import LoginStatus
+from .core.models import LoginStatus, ParseResult
+from .core.quality_prompt import QualityChoice, QualityPromptManager
 from .core.renderer import SearchCandidateRenderer
 from .core.sender import MessageSender
 from .core.service import ParserService
@@ -42,6 +43,9 @@ class ParserPlugin(Star):
         self.service = ParserService(self.cfg)
         self.sender = MessageSender(self.cfg, self.service)
         self.search_renderer = SearchCandidateRenderer(self.cfg)
+        self.quality_prompts = QualityPromptManager(
+            timeout=float(self.cfg.send.quality_prompt_timeout or 30)
+        )
         self.arbiter = EmojiLikeArbiter()
         self.web_controller = WebController(context, self.cfg, self.service)
 
@@ -58,6 +62,7 @@ class ParserPlugin(Star):
     async def terminate(self) -> None:
         """Stop the parser service when AstrBot unloads the plugin."""
         await self.web_controller.close()
+        self.quality_prompts.cancel_all()
         await self.service.terminate()
 
     async def _compete(self, event: AiocqhttpMessageEvent) -> bool:
@@ -74,6 +79,76 @@ class ParserPlugin(Star):
                 self_id=int(raw["self_id"]),
             ),
         )
+
+    async def _send_or_prompt(
+        self, event: AstrMessageEvent, result: ParseResult
+    ) -> bool:
+        """Send a parsed result, or ask for the audio quality first."""
+        prompt = (result.extra or {}).get("quality_prompt")
+        if prompt:
+            await self._ask_quality(event, event.unified_msg_origin, prompt)
+            return True
+        return await self.sender.send_parse_result(event, result)
+
+    async def _ask_quality(
+        self, event: AstrMessageEvent, umo: str, prompt: dict
+    ) -> None:
+        """Send the quality menu and hold this parse until the user picks one."""
+        options: list[tuple[str, str]] = prompt["options"]
+        default: str = prompt["default"]
+        default_label = dict(options).get(default, options[0][1])
+        wait = int(self.quality_prompts.timeout)
+        lines = [
+            f"🎵 {prompt['title']}",
+            f"请选择音质（{wait} 秒内回复数字或关键词）：",
+        ]
+        lines.extend(
+            f"{index}. {label}" for index, (_, label) in enumerate(options, 1)
+        )
+        lines.append(f"不回复将按默认「{default_label}」发送")
+        try:
+            await event.send(event.chain_result([Plain("\n".join(lines))]))
+        except Exception as exc:  # noqa: BLE001 - 发不出提示就别挂起
+            logger.warning(f"[音质选择] 发送选择提示失败: {exc}")
+            return
+        self.quality_prompts.register(
+            QualityChoice(
+                umo=umo,
+                sender_id=str(event.get_sender_id()),
+                title=prompt["title"],
+                options=options,
+                default=default,
+                rebuild=prompt["rebuild"],
+                event=event,
+                send=self.sender.send_parse_result,
+            )
+        )
+
+    async def _handle_quality_reply(
+        self, event: AstrMessageEvent, umo: str
+    ) -> bool:
+        """Handle a quality choice reply; True means the message was consumed."""
+        sender_id = str(event.get_sender_id())
+        if not self.quality_prompts.get(umo, sender_id):
+            return False
+        quality = self.quality_prompts.match_reply(
+            umo, sender_id, event.message_str
+        )
+        if not quality:
+            # Not a choice: let the message through and keep the timeout fallback.
+            return False
+        try:
+            result = await self.quality_prompts.choose(umo, sender_id, quality)
+        except Exception as exc:  # noqa: BLE001 - 回复错误不应中断消息流
+            logger.warning(f"[音质选择] 按 {quality} 重新解析失败: {exc}")
+            await event.send(
+                event.plain_result(f"解析失败：{exc}")
+            )
+            return True
+        if result is None:
+            return False
+        await self.sender.send_parse_result(event, result)
+        return True
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("开启解析")
@@ -342,6 +417,8 @@ class ParserPlugin(Star):
             session_id in rules.blacklist
         ):
             return
+        if await self._handle_quality_reply(event, session_id):
+            return
 
         chain = event.get_messages()
         if not chain:
@@ -448,7 +525,7 @@ class ParserPlugin(Star):
         parse_kwargs = {
             "before_parse": before_parse,
             "channel_card": channel_card,
-            "send_result": partial(self.sender.send_parse_result, event),
+            "send_result": partial(self._send_or_prompt, event),
         }
         if search_card is not None:
             parse_kwargs["search_card"] = search_card
