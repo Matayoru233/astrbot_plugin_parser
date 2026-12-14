@@ -65,6 +65,18 @@ class ZeroSizeException(DownloadException):
         super().__init__("媒体大小为 0, 取消下载")
 
 
+class HttpStatusError(DownloadException):
+    """The server rejected the media request with a 4xx status.
+
+    A rejected request does not succeed on a retry, so this error is not part of
+    the retryable set of any downloader.
+    """
+
+    def __init__(self, status: int, reason: str = ""):
+        super().__init__(f"媒体请求被拒绝: HTTP {status} {reason}".strip())
+        self.status = status
+
+
 class RedirectException(DownloadException):
     """下载重定向异常"""
 

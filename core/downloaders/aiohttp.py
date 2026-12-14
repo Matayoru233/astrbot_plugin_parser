@@ -22,13 +22,22 @@ from tqdm.asyncio import tqdm
 
 from ..config import PluginConfig
 from ..constants import COMMON_HEADER
-from ..exception import RedirectException, SizeLimitException, ZeroSizeException
+from ..exception import (
+    HttpStatusError,
+    RedirectException,
+    SizeLimitException,
+    ZeroSizeException,
+)
 from ..models import MediaSource
 from ..utils.media_files import generate_file_name
 from ..utils.transcode import merge_av
 from ..utils.url import is_trusted_https_url
 from .base import BaseDownloader
-from .common import defer_media, download_http
+from .common import defer_media, download_http, sanitize_download_headers
+
+
+_RETRYABLE_4XX = frozenset({408, 425, 429})
+"""4xx statuses that can change on a retry: timeout, too early, rate limited."""
 
 
 class AiohttpDownloader(BaseDownloader):
@@ -54,7 +63,10 @@ class AiohttpDownloader(BaseDownloader):
         trusted_hosts: tuple[str, ...] = (),
     ) -> None:
         self.cfg = config
-        self.default_headers = (COMMON_HEADER if headers is None else headers).copy()
+        # Account credentials must never travel with a media request.
+        self.default_headers = sanitize_download_headers(
+            COMMON_HEADER if headers is None else headers
+        )
         self.proxy = proxy or None
         self._trusted_hosts = trusted_hosts
         self._timeout = (
@@ -162,6 +174,10 @@ class AiohttpDownloader(BaseDownloader):
         async with self.client.get(
             url, headers=headers, allow_redirects=True
         ) as response:
+            if 400 <= response.status < 500 and response.status not in _RETRYABLE_4XX:
+                # A rejected request will not succeed on a retry, so fail fast
+                # instead of sending the same request again.
+                raise HttpStatusError(response.status, response.reason)
             response.raise_for_status()
             content_length = (
                 response.content_length
