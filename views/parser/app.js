@@ -314,6 +314,22 @@ function renderResult(data, fallbackUrl = "") {
   if (byline.childNodes.length) heading.append(byline);
 
   panel.append(heading);
+  if (data.quality?.options?.length) {
+    // Music links: the parser asks for a quality first, so offer it here.
+    const picker = makeElement("label", "quality-picker", t("qualityLabel", "音质"));
+    const select = makeElement("select", "quality-select");
+    for (const option of data.quality.options) {
+      const item = makeElement("option", "", option.label);
+      item.value = option.key;
+      if (option.key === data.quality.selected) item.selected = true;
+      select.append(item);
+    }
+    select.addEventListener("change", () => {
+      if (!busy) parseInput(inputText, resultData?.platform?.name, select.value);
+    });
+    picker.append(select);
+    panel.append(picker);
+  }
   if (data.text && !data.items.some((index) => media[index].text === data.text)) {
     panel.append(makeElement("p", "copy", data.text));
   }
@@ -383,7 +399,7 @@ function runDefaultAction() {
   if (action === "parse") return parseInput(input.value);
 }
 
-async function parseInput(text, platform) {
+async function parseInput(text, platform, quality) {
   if (busy || !text.trim()) return;
   busy = true;
   samples.setBusy(true);
@@ -397,6 +413,7 @@ async function parseInput(text, platform) {
   try {
     const payload = { text: inputText };
     if (platform) payload.platform = platform;
+    if (quality) payload.quality = quality;
     const { id } = await bridge.apiPost("parse", payload);
     currentJob = id;
     while (true) {

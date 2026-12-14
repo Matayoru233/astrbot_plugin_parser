@@ -317,6 +317,13 @@ class WebController:
             or platform not in {item.name for item in self.service.enabled_platforms()}
         ):
             return error_response("unsupported", status_code=400)
+        quality = payload.get("quality")
+        if quality is not None and (
+            not isinstance(quality, str)
+            or not quality.isalnum()
+            or len(quality) > 16
+        ):
+            return error_response("invalidInput", status_code=400)
 
         now = monotonic()
         self.jobs = {
@@ -333,7 +340,9 @@ class WebController:
         key = uuid4().hex
         job = ParseJob(owner=request.username)
         self.jobs[key] = job
-        job.task = asyncio.create_task(self._parse_job(job, text.strip(), platform))
+        job.task = asyncio.create_task(
+            self._parse_job(job, text.strip(), platform, quality)
+        )
         return json_response({"id": key})
 
     async def samples(self):
@@ -396,7 +405,11 @@ class WebController:
         return file_response(item.path, filename=item.name or item.path.name)
 
     async def _parse_job(
-        self, job: ParseJob, text: str, platform: str | None = None
+        self,
+        job: ParseJob,
+        text: str,
+        platform: str | None = None,
+        quality: str | None = None,
     ) -> None:
         media_by_source: dict[MediaSource, list[WebMedia]] = {}
 
@@ -539,7 +552,23 @@ class WebController:
         try:
             async with asyncio.timeout(_PARSE_JOB_TIMEOUT):
                 result = await self.service.parse_url(text, platform_name=platform)
+                # Music parsers hand back a quality menu first; the WebUI picks one
+                # and asks again, so the first pass must not download any audio.
+                prompt = (result.extra or {}).get("quality_prompt")
+                chosen = None
+                if prompt:
+                    keys = [key for key, _ in prompt["options"]]
+                    chosen = quality if quality in keys else prompt["default"]
+                    result = await prompt["rebuild"](chosen)
                 job.result = await serialize(result)
+                if prompt:
+                    job.result["quality"] = {
+                        "options": [
+                            {"key": key, "label": label}
+                            for key, label in prompt["options"]
+                        ],
+                        "selected": chosen,
+                    }
                 if media_by_source:
                     job.status = "media"
                     async with aclosing(
