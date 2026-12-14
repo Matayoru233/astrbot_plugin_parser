@@ -96,7 +96,10 @@ class DouyinParser(BaseParser):
         headers["Referer"] = "https://www.douyin.com/"
         return ImageContent(
             self.downloader.download(
-                result.thumbnail, default_suffix=".jpg", headers=headers
+                result.thumbnail,
+                default_suffix=".jpg",
+                headers=headers,
+                backup_urls=result.thumbnail_fallbacks,
             )
         )
 
