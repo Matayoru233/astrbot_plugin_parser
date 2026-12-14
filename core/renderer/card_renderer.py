@@ -16,7 +16,7 @@ from typing import ClassVar, ParamSpec, TypeVar
 import aiofiles
 from apilmoji import Apilmoji, EmojiCDNSource
 from apilmoji.core import get_font_height
-from apilmoji.helper import NodeType, parse_lines
+from apilmoji.helper import UNICODE_EMOJI_SET, NodeType, parse_lines
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from astrbot.api import logger
@@ -160,6 +160,8 @@ class CoverSectionData(SectionData):
 @dataclass(eq=False, frozen=True, slots=True)
 class TextSectionData(SectionData):
     lines: list[str]
+    continued: tuple[bool, ...] | None = None
+    """Per line: True when it is a soft wrap of the line before it."""
 
 
 @dataclass(eq=False, frozen=True, slots=True)
@@ -275,6 +277,8 @@ class Renderer:
 
     BG_COLOR: ClassVar[Color] = (255, 255, 255)
     TEXT_COLOR: ClassVar[Color] = (51, 51, 51)
+    LINK_COLOR: ClassVar[Color] = (29, 155, 240)
+    """#标签、@提及、链接的高亮色（取自 Twitter 主色）"""
     HEADER_COLOR: ClassVar[Color] = (0, 122, 255)
     EXTRA_COLOR: ClassVar[Color] = (136, 136, 136)
     REPOST_BG_COLOR: ClassVar[Color] = (247, 247, 247)
@@ -286,6 +290,31 @@ class Renderer:
 
     _EMOJIS = "parser_emojis"
 
+    _HIGHLIGHT_PATTERN: ClassVar[re.Pattern[str]] = re.compile(
+        # URL：只允许 ASCII 合法字符，避免把紧随链接后的中文或全角标点一并染蓝；
+        # 句末常见的英文标点（.,;:!?）如果后面不再跟 URL 字符也应排除在链接外。
+        r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*[A-Za-z0-9\-_~/#\[\]@$&*+=%]"
+        r"|https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+"
+        # 话题标签：覆盖各平台写法——
+        #   #话题 / #话题#（微博、网易云）/ #话题[话题]#（小红书）
+        r"|#[^\s#。，、；：！？（）()【】\[\]《》<>\"“”]+(?:\[话题\])?#?"
+        # 提及：允许 emoji、_、.、-、' 等，直到遇到空白或标点
+        r"|@[^\s@#。，、；：！？（）()【】\[\]《》<>\"“”]+"
+    )
+    """需要高亮的片段：链接、话题标签、提及"""
+
+    FALLBACK_FONT_PATHS: ClassVar[tuple[Path, ...]] = (
+        Path("C:/Windows/Fonts/ARIALUNI.TTF"),
+        Path("C:/Windows/Fonts/arialuni.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"),
+        Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+    )
+    """Fallback fonts for glyphs the bundled font lacks (Windows, Linux, macOS)."""
+
+    _fallback_fonts: ClassVar[dict[int, ImageFont.FreeTypeFont]] = {}
+    _fallback_cmap: ClassVar[dict[int, str]] = {}
+
     def __init__(
         self,
         config: PluginConfig,
@@ -293,6 +322,7 @@ class Renderer:
     ):
         self.cfg = config
         self._load_media = load_media
+        self._main_cmap: dict[int, str] = {}
         self.EMOJI_SOURCE = EmojiCDNSource(
             base_url=self.cfg.emoji_cdn,
             style=self.cfg.emoji_style,
@@ -309,6 +339,8 @@ class Renderer:
         font_path = self.cfg.font_path
         self.fontset = FontSet.new(font_path.read_bytes())
         logger.debug(f"Loaded font {font_path.name}")
+        # Glyph map for fallback: a character missing here goes to another font.
+        self._main_cmap = self._read_cmap(font_path)
 
     def _load_video_button(self) -> None:
         with Image.open(self.cfg.video_button_path) as img:
@@ -333,17 +365,262 @@ class Renderer:
         lines: list[str],
         font: FontInfo,
         fill: Color,
+        *,
+        highlight: bool = False,
+        continued: tuple[bool, ...] | None = None,
     ) -> int:
-        await Apilmoji.text(
-            ctx.image,
-            xy,
-            lines,
-            font.font,
-            fill=fill,
-            line_height=font.line_height,
-            source=self.EMOJI_SOURCE,
-        )
+        """Draw text; with ``highlight`` links, #tags and @mentions get the link color.
+
+        ``continued`` marks soft wraps, so a link split by wrapping stays colored on
+        every line of the same paragraph.
+        """
+        groups = None
+        if highlight and any(self._HIGHLIGHT_PATTERN.search(line) for line in lines):
+            groups = self._color_groups(lines, continued, fill)
+        if groups is None and not self._needs_fallback(lines):
+            await Apilmoji.text(
+                ctx.image,
+                xy,
+                lines,
+                font.font,
+                fill=fill,
+                line_height=font.line_height,
+                source=self.EMOJI_SOURCE,
+            )
+        else:
+            await self._draw_lines(ctx.image, xy, lines, font, fill, groups)
         return font.line_height * len(lines)
+
+    async def _draw_lines(
+        self,
+        image: PILImage,
+        xy: tuple[int, int],
+        lines: list[str],
+        font: FontInfo,
+        fill: Color,
+        groups: list[list[Color]] | None = None,
+    ) -> None:
+        """Draw lines cell by cell.
+
+        A cell is a run with one color and one font, so links keep their color and
+        a character missing from the main font goes to the fallback font. Text and
+        emoji cells go through Apilmoji; the cursor advance copies the Apilmoji
+        rule: text uses the font width and an emoji takes one font size.
+        """
+        x, y = xy
+        for index, line in enumerate(lines):
+            colors = (
+                groups[index]
+                if groups is not None and index < len(groups)
+                else [fill] * len(line)
+            )
+            cursor = x
+            for text, target, color in self._font_cells(line, colors, font):
+                if target is font.font:
+                    await Apilmoji.text(
+                        image,
+                        (cursor, y),
+                        [text],
+                        font.font,
+                        fill=color,
+                        line_height=font.line_height,
+                        source=self.EMOJI_SOURCE,
+                    )
+                    cursor += self._segment_width(text, font)
+                else:
+                    ImageDraw.Draw(image).text(
+                        (cursor, y), text, font=target, fill=color
+                    )
+                    cursor += int(target.getlength(text))
+            y += font.line_height
+
+    def _font_cells(
+        self, line: str, colors: list[Color], font: FontInfo
+    ) -> list[tuple[str, ImageFont.FreeTypeFont, Color]]:
+        """Split one line into (text, font, color) cells.
+
+        Emoji stay on the main font so Apilmoji draws them. A character the main
+        font lacks goes to the fallback font; if no font has it, it is skipped,
+        because a box glyph is worse than a gap.
+        """
+        cells: list[tuple[str, ImageFont.FreeTypeFont, Color]] = []
+        fallback: ImageFont.FreeTypeFont | None = None
+        offset = 0
+        for node in parse_lines([line])[0]:
+            content = node.content
+            if node.type is NodeType.EMOJI:
+                color = colors[offset] if offset < len(colors) else self.TEXT_COLOR
+                cells.append((content, font.font, color))
+                offset += len(content)
+                continue
+            for char in content:
+                color = colors[offset] if offset < len(colors) else self.TEXT_COLOR
+                offset += 1
+                target = font.font
+                if self._main_cmap and not char.isspace() and not self._has_glyph(char):
+                    if fallback is None:
+                        fallback = self._fallback_font_for(font.pixel_size)
+                    if fallback is not None and self._fallback_has_glyph(char):
+                        target = fallback
+                    else:
+                        continue
+                if cells and cells[-1][1] is target and cells[-1][2] == color:
+                    cells[-1] = (cells[-1][0] + char, target, color)
+                else:
+                    cells.append((char, target, color))
+        return cells
+
+    def _needs_fallback(self, lines: list[str]) -> bool:
+        """Tell whether any visible character is missing from the main font."""
+        if not self._main_cmap:
+            return False
+        for line in lines:
+            for char in line:
+                if char.isspace() or char in UNICODE_EMOJI_SET:
+                    continue
+                if not self._has_glyph(char):
+                    return True
+        return False
+
+    def _has_glyph(self, char: str) -> bool:
+        return ord(char) in self._main_cmap
+
+    def _fallback_font_for(self, size: int) -> ImageFont.FreeTypeFont | None:
+        """Load and cache the first usable fallback font for this size."""
+        if size in self._fallback_fonts:
+            return self._fallback_fonts[size]
+        for path in self.FALLBACK_FONT_PATHS:
+            try:
+                font = ImageFont.truetype(str(path), size)
+            except Exception:
+                continue
+            self._fallback_fonts[size] = font
+            self._fallback_cmap = self._read_cmap(path)
+            return font
+        logger.debug("No fallback font is available for missing glyphs")
+        return None
+
+    @staticmethod
+    def _read_cmap(path: Path) -> dict[int, str]:
+        try:
+            from fontTools.ttLib import TTFont
+
+            return TTFont(str(path), fontNumber=0).getBestCmap() or {}
+        except Exception:
+            return {}
+
+    def _fallback_has_glyph(self, char: str) -> bool:
+        return bool(self._fallback_cmap) and ord(char) in self._fallback_cmap
+
+    def _color_groups(
+        self,
+        lines: list[str],
+        continued: tuple[bool, ...] | None,
+        fill: Color,
+    ) -> list[list[Color]]:
+        """Color each line, but match links across the soft wraps of one paragraph.
+
+        A hard newline starts a new paragraph, so a link at the end of one line is
+        not glued to the body text of the next one.
+        """
+        paragraphs: list[list[str]] = []
+        for index, line in enumerate(lines):
+            is_continuation = (
+                index > 0
+                and continued is not None
+                and index < len(continued)
+                and continued[index]
+            )
+            if is_continuation and paragraphs:
+                paragraphs[-1].append(line)
+            else:
+                paragraphs.append([line])
+
+        groups: list[list[Color]] = []
+        for paragraph in paragraphs:
+            flat = self._highlight_colors("".join(paragraph), fill)
+            offset = 0
+            for line in paragraph:
+                groups.append(flat[offset : offset + len(line)])
+                offset += len(line)
+        return groups
+
+    @staticmethod
+    def _color_ranges(
+        line: str, colors: list[Color]
+    ) -> list[tuple[int, int, Color]]:
+        """Split one line into (start, end, color) ranges for drawing."""
+        if not line:
+            return []
+        ranges: list[tuple[int, int, Color]] = []
+        start = 0
+        for index in range(1, len(line)):
+            if colors[index] != colors[start]:
+                ranges.append((start, index, colors[start]))
+                start = index
+        ranges.append((start, len(line), colors[start]))
+        return ranges
+
+    @classmethod
+    def _highlight_colors(cls, text: str, fill: Color) -> list[Color]:
+        """Give every character of one line its color: link color or body color."""
+        colors: list[Color] = [fill] * len(text)
+        for match in cls._HIGHLIGHT_PATTERN.finditer(text):
+            for index in range(match.start(), match.end()):
+                colors[index] = cls.LINK_COLOR
+        return colors
+
+    @classmethod
+    def _highlight_runs(cls, text: str, fill: Color) -> list[tuple[str, Color]]:
+        """Split one line into runs of one color each."""
+        if not text:
+            return []
+        colors = cls._highlight_colors(text, fill)
+        runs: list[tuple[str, Color]] = []
+        start = 0
+        for index in range(1, len(text)):
+            if colors[index] != colors[start]:
+                runs.append((text[start:index], colors[start]))
+                start = index
+        runs.append((text[start:], colors[start]))
+        return runs
+
+    def _continuation_flags(
+        self,
+        text: str,
+        max_width: int,
+        font_info: FontInfo,
+        *,
+        punctuation_overhang: int | None = None,
+    ) -> tuple[bool, ...]:
+        """Mark which wrapped lines continue the previous line of the same paragraph."""
+        flags: list[bool] = []
+        for paragraph in text.splitlines():
+            if not paragraph:
+                flags.append(False)
+                continue
+            count = len(
+                self._wrap_text(
+                    paragraph,
+                    max_width,
+                    font_info,
+                    punctuation_overhang=punctuation_overhang,
+                )
+            )
+            flags.append(False)
+            flags.extend([True] * (count - 1))
+        return tuple(flags)
+
+    @staticmethod
+    def _segment_width(text: str, font: FontInfo) -> int:
+        """Measure one run the same way Apilmoji advances the cursor."""
+        width = 0
+        for node in parse_lines([text])[0]:
+            if node.type is NodeType.EMOJI:
+                width += font.pixel_size
+            else:
+                width += int(font.font.getlength(node.content))
+        return width
 
     async def _create_card_image(
         self,
@@ -538,14 +815,23 @@ class Renderer:
             for quote, text in body:
                 if not text:
                     continue
-                lines = self._wrap_text(
-                    text, content_width - (15 if quote else 0), self.fontset.text_font
-                )
+                limit = content_width - (15 if quote else 0)
+                lines = self._wrap_text(text, limit, self.fontset.text_font)
                 section_type = QuoteSectionData if quote else TextSectionData
+                extra = (
+                    {}
+                    if quote
+                    else {
+                        "continued": self._continuation_flags(
+                            text, limit, self.fontset.text_font
+                        )
+                    }
+                )
                 sections.append(
                     section_type(
                         height=len(lines) * self.fontset.text_font.line_height,
                         lines=lines,
+                        **extra,
                     )
                 )
 
@@ -564,7 +850,11 @@ class Renderer:
             )
             sections.append(
                 TextSectionData(
-                    height=len(lines) * self.fontset.text_font.line_height, lines=lines
+                    height=len(lines) * self.fontset.text_font.line_height,
+                    lines=lines,
+                    continued=self._continuation_flags(
+                        item.plain_text, content_width, self.fontset.text_font
+                    ),
                 )
             )
 
@@ -1088,7 +1378,7 @@ class Renderer:
                 case CoverSectionData() as cover:
                     self._draw_cover(ctx, cover.cover_img)
                 case TextSectionData() as text:
-                    await self._draw_text(ctx, text.lines)
+                    await self._draw_text(ctx, text.lines, text.continued)
                 case QuoteSectionData() as quote:
                     ctx.draw.line(
                         (
@@ -1242,13 +1532,20 @@ class Renderer:
 
         ctx.y_pos += cover_img.height + self.SECTION_SPACING
 
-    async def _draw_text(self, ctx: RenderContext, lines: list[str]) -> None:
+    async def _draw_text(
+        self,
+        ctx: RenderContext,
+        lines: list[str],
+        continued: tuple[bool, ...] | None = None,
+    ) -> None:
         ctx.y_pos += await self.text(
             ctx,
             (self.PADDING, ctx.y_pos),
             lines,
             self.fontset.text_font,
             fill=self.TEXT_COLOR,
+            highlight=True,
+            continued=continued,
         )
         ctx.y_pos += self.SECTION_SPACING
 
@@ -1262,6 +1559,7 @@ class Renderer:
                 section.text_lines,
                 self.fontset.text_font,
                 fill=self.TEXT_COLOR,
+                highlight=True,
             )
             ctx.y_pos += self.SECTION_SPACING
 

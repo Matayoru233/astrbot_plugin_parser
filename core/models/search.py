@@ -1,6 +1,7 @@
 """Models shared by optional platform search capabilities."""
 
 from dataclasses import asdict, dataclass, field
+from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,13 +14,21 @@ class SearchResult:
     url: str
     subtitle: str = ""
     thumbnail: str = ""
+    thumbnail_fallbacks: tuple[str, ...] = ()
+    """More thumbnail URLs to try, in order, when the first one fails."""
     author: str = ""
     duration: str = ""
     play_count: int = 0
 
-    def to_dict(self) -> dict[str, str | int]:
+    def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable representation of the search result."""
-        return asdict(self)
+        data = asdict(self)
+        if self.thumbnail_fallbacks:
+            data["thumbnail_fallbacks"] = list(self.thumbnail_fallbacks)
+        else:
+            # Keep the payload of a plain result exactly as before.
+            data.pop("thumbnail_fallbacks", None)
+        return data
 
 
 @dataclass(frozen=True, slots=True)

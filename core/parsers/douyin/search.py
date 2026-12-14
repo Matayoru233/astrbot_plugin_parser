@@ -408,26 +408,7 @@ class DouyinSearchClient:
             if value
         )
 
-        cover = ""
-        for key in ("cover", "origin_cover", "dynamic_cover"):
-            image = video_data.get(key) or {}
-            urls = [
-                str(url).strip()
-                for url in image.get("url_list") or []
-                if str(url).strip()
-            ]
-            if not urls:
-                continue
-            # 同一张封面会挂在 p3 / p9 等多个节点，实测 p3-pc-sign 对部分链接
-            # 固定返回 403（换 UA / Referer / Cookie 都无效），p9 稳定可用，
-            # 所以同组内优先取非 p3 的地址，只有 p3 时再退回它。
-            cover = next(
-                (url for url in urls if "//p3-pc-sign." not in url),
-                urls[0],
-            )
-            break
-        if cover.startswith("//"):
-            cover = "https:" + cover
+        covers = cls._cover_candidates(video_data)
 
         return SearchResult(
             platform="douyin",
@@ -435,11 +416,38 @@ class DouyinSearchClient:
             title=str(aweme.get("desc") or "").strip(),
             url=f"https://www.douyin.com/video/{video_id}",
             subtitle=subtitle,
-            thumbnail=cover,
+            thumbnail=covers[0] if covers else "",
+            thumbnail_fallbacks=covers[1:],
             author=author,
             duration=duration,
             play_count=play_count,
         )
+
+    @staticmethod
+    def _cover_candidates(video_data: dict[str, Any]) -> tuple[str, ...]:
+        """List cover URLs by use order.
+
+        One cover sits on several CDN nodes. p3-pc-sign returns 403 for many
+        links (UA, Referer and Cookie do not help), while p9 returns 200, so p3
+        nodes go last and stay as a fallback.
+        """
+        candidates: list[str] = []
+        for key in ("cover", "origin_cover", "dynamic_cover"):
+            image = video_data.get(key) or {}
+            group: list[str] = []
+            for raw in image.get("url_list") or []:
+                url = str(raw).strip()
+                if not url:
+                    continue
+                if url.startswith("//"):
+                    url = "https:" + url
+                if url not in group:
+                    group.append(url)
+            group.sort(key=lambda url: "//p3-pc-sign." in url)
+            for url in group:
+                if url not in candidates:
+                    candidates.append(url)
+        return tuple(candidates[:6])
 
     @staticmethod
     def _safe_int(value: Any) -> int:

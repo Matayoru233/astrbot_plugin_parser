@@ -258,3 +258,30 @@ def test_cover_keeps_p3_when_it_is_the_only_node():
 
     assert result is not None
     assert result.thumbnail == "https://p3-pc-sign.douyinpic.com/cover.jpeg"
+
+
+def test_cover_keeps_p3_as_a_fallback_when_p9_leads():
+    row = {
+        "aweme_info": {
+            "aweme_id": "1234567890123456",
+            "desc": "Example",
+            "video": {
+                "cover": {
+                    "url_list": [
+                        "//p3-pc-sign.douyinpic.com/cover.jpeg",
+                        "//p9-pc-sign.douyinpic.com/cover.jpeg",
+                    ]
+                },
+                "origin_cover": {"url_list": ["//p11.douyinpic.com/origin.jpeg"]},
+            },
+        }
+    }
+
+    result = DouyinSearchClient._normalize_search_row(row)
+
+    assert result is not None
+    assert result.thumbnail == "https://p9-pc-sign.douyinpic.com/cover.jpeg"
+    assert result.thumbnail_fallbacks == (
+        "https://p3-pc-sign.douyinpic.com/cover.jpeg",
+        "https://p11.douyinpic.com/origin.jpeg",
+    )
