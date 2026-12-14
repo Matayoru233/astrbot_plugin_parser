@@ -1,9 +1,13 @@
 """Deliver parsed results to chat."""
 
+import asyncio
 import base64
+import re
+import shutil
 from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
+from tempfile import mkdtemp
 
 import botpy.message
 from botpy.http import Route
@@ -154,6 +158,33 @@ class MessageSender:
         except Exception as exc:
             logger.warning("Failed to recall parser search candidates: %s", exc)
 
+    @staticmethod
+    def _safe_filename(name: str) -> str:
+        """去掉文件名非法字符，截断时保留扩展名。"""
+        cleaned = re.sub(r'[\\/:*?"<>|\r\n]', "_", name).strip().strip(".")
+        if not cleaned:
+            return "audio.mp3"
+        stem, dot, ext = cleaned.rpartition(".")
+        if dot and ext and len(ext) <= 5 and ext.isalnum():
+            return f"{stem[:120]}{dot}{ext}"
+        return cleaned[:120]
+
+    async def _audio_send_path(self, path: Path, title: str) -> Path:
+        """Copy cached audio to a title-named file so QQ shows the song name."""
+        if not title:
+            return path
+        safe_name = self._safe_filename(title)
+        if not Path(safe_name).suffix:
+            safe_name = f"{safe_name}{path.suffix or '.mp3'}"
+        try:
+            send_dir = Path(mkdtemp(prefix="parser_audio_", dir=path.parent))
+            target = send_dir / safe_name
+            await asyncio.to_thread(shutil.copy2, str(path), str(target))
+            return target
+        except OSError as exc:
+            logger.warning(f"音频复制失败，使用缓存文件原名: {exc}")
+        return path
+
     def _to_file_uri(self, path: Path) -> str:
         if not path.is_absolute():
             path = path.resolve()
@@ -287,11 +318,16 @@ class MessageSender:
                         path = await transcode_video_audio_to_lc(path)
                         segs.append(self._video_from_path(path))
                     case AudioContent():
-                        segs.append(
-                            File(name=path.name, file=self._to_file_uri(path))
-                            if self.cfg.send.audio_to_file
-                            else self._record_from_path(path)
-                        )
+                        if self.cfg.send.audio_to_file:
+                            send_path = await self._audio_send_path(path, cont.title)
+                            segs.append(
+                                File(
+                                    name=send_path.name,
+                                    file=self._to_file_uri(send_path),
+                                )
+                            )
+                        else:
+                            segs.append(self._record_from_path(path))
                     case FileContent():
                         segs.append(File(name=path.name, file=self._to_file_uri(path)))
             except Exception:
@@ -453,7 +489,7 @@ class MessageSender:
             segs: list[BaseMessageComponent] = []
             if render_card:
                 try:
-                    if image_path := await self.renderer.render_card(card_result):
+                    if image_path := await self.renderer.render_card_styled(card_result):
                         segs.append(self._image_from_path(image_path))
                         card_rendered = True
                 except Exception:
@@ -509,6 +545,25 @@ class MessageSender:
                 try:
                     await event.send(event.chain_result(chain))
                 except Exception as e:
+                    if (
+                        len(chain) == 1
+                        and isinstance(chain[0], Nodes)
+                        and chain[0].nodes
+                    ):
+                        logger.warning(
+                            f"合并转发发送失败，改为逐条发送: {e}"
+                        )
+                        for node in chain[0].nodes:
+                            try:
+                                await event.send(
+                                    event.chain_result(node.content)
+                                )
+                            except Exception as inner:
+                                logger.error(
+                                    f"逐条补发失败: {inner}"
+                                )
+                                all_sent = False
+                        continue
                     seg_meta = self._collect_seg_meta(chain)
                     logger.error(
                         f"Failed to send parser result: {e}, segments={seg_meta}"

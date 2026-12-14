@@ -614,7 +614,16 @@ class BilibiliParser(BaseParser):
             result = await self._parse_opus_obj(dynamic.turn_to_opus())
             result.url = f"https://t.bilibili.com/{dynamic_id}"
             return result
-        dynamic_info = convert(await dynamic.get_info(), DynamicData).item
+        try:
+            info = await dynamic.get_info()
+        except ApiException as exc:
+            text = str(exc)
+            if any(code in text for code in ("-412", "-352", "-101")):
+                raise ParseException(
+                    "B站动态被风控拦截：请在插件设置里填写 B站 Cookie（SESSDATA）后重试"
+                ) from exc
+            raise ParseException(f"获取 B站动态失败: {exc}") from exc
+        dynamic_info = convert(info, DynamicData).item
         return await self._parse_dynamic_info(dynamic_info)
 
     async def _parse_dynamic_info(self, dynamic_info: DynamicInfo) -> ParseResult:
