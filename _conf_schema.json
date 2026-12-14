@@ -430,6 +430,12 @@
                         "type": "bool",
                         "default": true
                     },
+                    "card_text_limit": {
+                        "description": "卡片正文字数上限",
+                        "hint": "仅对小黑盒生效；0 表示跟随发送设置里的全局值",
+                        "type": "int",
+                        "default": 0
+                    },
                     "video_send_mode": {
                         "description": "视频发送模式",
                         "hint": "控制发送几个视频：none 不发送视频、first 只发送第一个、all 发送全部。社区帖子最多只有一个视频，因此 first 与 all 效果相同。",
@@ -917,6 +923,12 @@
                         "hint": "含外文的小说正文会额外附一份中文译文文件；超过 6000 字不翻译",
                         "type": "bool",
                         "default": true
+                    },
+                    "allow_r18": {
+                        "description": "允许 R18 作品",
+                        "hint": "关闭时 R18/R18G 作品只返回提示、不下载媒体；开启后按原图发送",
+                        "type": "bool",
+                        "default": false
                     }
                 }
             },
@@ -1374,7 +1386,8 @@
                 "use_proxy": true,
                 "cookies": "",
                 "max_page": 0,
-                "enable_translate": true
+                "enable_translate": true,
+                "allow_r18": false
             },
             {
                 "__template_key": "nga",

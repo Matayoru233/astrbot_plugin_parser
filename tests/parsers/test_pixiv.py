@@ -154,3 +154,16 @@ async def test_restricted_illustration_skips_media(
     assert result.extra_info and "R18" in result.extra_info
     get_pages.assert_not_awaited()
     assert not download_calls(downloader, ".jpg")
+
+
+def test_allow_r18_flag_bypasses_filter(make_parser):
+    parser = make_parser(PixivParser, allow_r18=True)
+
+    assert parser._nsfw_action(1) is None
+    assert parser._nsfw_action(2) is None
+
+
+def test_allow_r18_default_still_blocks(make_parser):
+    parser = make_parser(PixivParser)
+
+    assert parser._nsfw_action(1) == "ignore"
