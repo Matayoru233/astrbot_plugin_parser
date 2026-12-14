@@ -6,6 +6,7 @@
 
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.parsers.qqmusic import QQMusicParser
@@ -352,3 +353,22 @@ class TestSongidResolve(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAudioDownload(unittest.TestCase):
+    def test_audio_download_keeps_platform_headers(self):
+        """QQ 音乐 CDN 需要 Cookie/Referer，不能退化成匿名默认头。"""
+        parser = _parser()
+        parser.downloader = SimpleNamespace(download=Mock(return_value="source"))
+        headers = {"Referer": "https://y.qq.com/", "cookie": "uin=1"}
+
+        parser.create_audio_content(
+            "https://dl.stream.qqmusic.qq.com/a.mp3",
+            headers=headers,
+            name="song.mp3",
+        )
+
+        parser.downloader.download.assert_called_once()
+        self.assertEqual(
+            parser.downloader.download.call_args.kwargs["headers"], headers
+        )

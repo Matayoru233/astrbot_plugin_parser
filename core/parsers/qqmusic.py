@@ -101,8 +101,14 @@ class QQMusicParser(BaseParser):
         name: str | None = None,
     ) -> AudioContent:
         suffix = "." + (name.rsplit(".", 1)[-1].lower() if name and "." in name else "mp3")
+        # QQ 音乐 CDN 对匿名请求会限速；把平台请求头（含 Cookie/Referer）显式带上。
+        source = self.downloader.download(
+            url,
+            default_suffix=suffix,
+            headers=headers or None,
+        )
         return AudioContent(
-            self.downloader.download(url, default_suffix=suffix),
+            source,
             duration=duration,
             title=name or "",
         )

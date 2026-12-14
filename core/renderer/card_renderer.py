@@ -1826,14 +1826,14 @@ class Renderer:
             ctx.image,
             (repost_x, repost_y, repost_x + repost_width, repost_y + repost_height),
             self.REPOST_BG_COLOR,
-            radius=8,
+            radius=self.CARD_RADIUS,
         )
 
         self._draw_rounded_rectangle_border(
             ctx.draw,
             (repost_x, repost_y, repost_x + repost_width, repost_y + repost_height),
             self.REPOST_BORDER_COLOR,
-            radius=8,
+            radius=self.CARD_RADIUS,
             width=1,
         )
 
