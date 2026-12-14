@@ -129,6 +129,8 @@ class ParserItem(ConfigNode):
     max_page: int | None
     image_send_mode: str | None
     send_blue_links: bool | None
+    quality: str | None
+    ask_quality: bool | None
 
     @property
     def name(self) -> str:
@@ -172,6 +174,8 @@ class ParserConfig(ConfigNodeContainer):
     gitlab: ParserItem
     linuxdo: ParserItem
     taptap: ParserItem
+    ncm: ParserItem
+    qqmusic: ParserItem
 
     def __init__(self, nodes: list[dict[str, Any]]):
         super().__init__(nodes, item_cls=ParserItem)
@@ -217,6 +221,7 @@ class SendConfig(ConfigNode):
     audio_to_file: bool
     show_download_fail_tip: bool
     card_text_limit: int
+    quality_prompt_timeout: int
 
 
 class NetworkConfig(ConfigNode):

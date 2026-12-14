@@ -394,11 +394,26 @@ class MessageSender:
 
         return meta
 
+    async def _send_notice(self, event: AstrMessageEvent, result: ParseResult) -> None:
+        """Send the one-line notice a parser put in ``extra["send_notice"]``.
+
+        Only the music parsers use it: when the chosen quality is unavailable they
+        say so before the audio file. A failed notice must not stop the media.
+        """
+        notice = (result.extra or {}).get("send_notice")
+        if not isinstance(notice, str) or not notice.strip():
+            return
+        try:
+            await event.send(event.chain_result([Plain(notice.strip())]))
+        except Exception as exc:
+            logger.warning(f"发送解析提示失败: {exc}")
+
     async def send_parse_result(
         self,
         event: AstrMessageEvent,
         result: ParseResult,
     ) -> bool:
+        await self._send_notice(event, result)
         delivery_result = self._apply_video_only(result)
         if delivery_result is None:
             return False

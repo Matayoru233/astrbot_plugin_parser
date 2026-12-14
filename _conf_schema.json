@@ -178,6 +178,17 @@
                     "step": 100
                 },
                 "default": 2000
+            },
+            "quality_prompt_timeout": {
+                "description": "选音质等待时间（秒）",
+                "hint": "音乐链接先询问音质，超过此时间未回复就按默认音质发送",
+                "type": "int",
+                "slider": {
+                    "min": 10,
+                    "max": 120,
+                    "step": 5
+                },
+                "default": 30
             }
         }
     },
@@ -1118,6 +1129,76 @@
                         "default": true
                     }
                 }
+            },
+            "ncm": {
+                "name": "网易云音乐",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "访问 music.163.com 的 Cookie 请求头内容，选填。不填时按游客身份取音源",
+                        "type": "text",
+                        "default": ""
+                    },
+                    "quality": {
+                        "description": "默认音质",
+                        "hint": "拿不到所选档位时按 320 → 128 逐级回退",
+                        "type": "string",
+                        "options": ["128", "192", "320", "flac"],
+                        "labels": ["标准 128k", "较高 192k", "高品质 320k", "无损 FLAC"],
+                        "default": "320"
+                    },
+                    "ask_quality": {
+                        "description": "解析前询问音质",
+                        "hint": "开启后先发档位菜单，回复数字或关键词再下载；超时按默认音质发送",
+                        "type": "bool",
+                        "default": true
+                    }
+                }
+            },
+            "qqmusic": {
+                "name": "QQ音乐",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "需要包含 uin 字段；未登录只能取免费曲的低音质，会员曲与无损要填已开通绿钻的完整 Cookie",
+                        "type": "text",
+                        "default": ""
+                    },
+                    "quality": {
+                        "description": "默认音质",
+                        "hint": "拿不到所选档位时逐级回退；母带单曲常在 140MB 以上，注意体积上限",
+                        "type": "string",
+                        "options": ["128", "320", "flac", "hires"],
+                        "labels": ["标准 128k", "高品质 320k", "无损 FLAC", "母带 Hi-Res"],
+                        "default": "320"
+                    },
+                    "ask_quality": {
+                        "description": "解析前询问音质",
+                        "hint": "开启后先发档位菜单，回复数字或关键词再下载；超时按默认音质发送",
+                        "type": "bool",
+                        "default": true
+                    }
+                }
             }
         },
         "default": [
@@ -1350,6 +1431,22 @@
                 "video_format": "mp4",
                 "wait_timeout": 600,
                 "delete_after_fetch": true
+            },
+            {
+                "__template_key": "ncm",
+                "enable": true,
+                "use_proxy": false,
+                "cookies": "",
+                "quality": "320",
+                "ask_quality": true
+            },
+            {
+                "__template_key": "qqmusic",
+                "enable": true,
+                "use_proxy": false,
+                "cookies": "",
+                "quality": "320",
+                "ask_quality": true
             }
         ]
     }

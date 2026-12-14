@@ -49,6 +49,7 @@ def plugin():
     )
     instance.service = Mock(spec=ParserService, parse_message=AsyncMock())
     instance.sender = Mock(spec=MessageSender, send_parse_result=AsyncMock())
+    instance.quality_prompts = Mock(get=Mock(return_value=None))
     return instance
 
 

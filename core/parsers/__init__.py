@@ -16,9 +16,11 @@ from .kuaishou import KuaiShouParser
 from .linuxdo import LinuxDoParser
 from .metube import MetubeParser
 from .miyoushe import MiyousheParser
+from .ncm import NCMParser
 from .nga import NGAParser
 from .pixiv import PixivParser
 from .qqchannel import QQChannelParser
+from .qqmusic import QQMusicParser
 from .qzone import QZoneParser
 from .shipinhao import ShipinhaoParser
 from .steam import SteamParser
@@ -74,4 +76,6 @@ __all__ = [
     "GitLabParser",
     "LinuxDoParser",
     "TapTapParser",
+    "NCMParser",
+    "QQMusicParser",
 ]
