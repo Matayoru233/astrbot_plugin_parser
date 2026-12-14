@@ -131,6 +131,7 @@ class ParserItem(ConfigNode):
     send_blue_links: bool | None
     quality: str | None
     ask_quality: bool | None
+    enable_translate: bool | None
 
     @property
     def name(self) -> str:

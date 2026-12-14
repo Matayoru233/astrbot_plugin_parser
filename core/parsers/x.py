@@ -23,6 +23,7 @@ from ..models import (
     VideoContent,
 )
 from ..utils.comments import parse_comment_count
+from ..utils.translate import TranslateMixin
 from ..utils.url import is_trusted_https_url
 from .base import BaseParser, handle
 
@@ -37,7 +38,7 @@ def _trusted_media_url(value: object) -> str | None:
     return None
 
 
-class XParser(BaseParser):
+class XParser(TranslateMixin, BaseParser):
     """Parse X posts and their quoted posts."""
 
     platform: ClassVar[Platform] = Platform(name="x", display_name="X")
@@ -89,7 +90,7 @@ class XParser(BaseParser):
             case {"status": {"type": "status", "id": status_id} as post} if (
                 status_id == post_id
             ):
-                result = self._build_post(post, f"https://{searched[0]}")
+                result = await self._build_post(post, f"https://{searched[0]}")
             case {"status": {"type": "tombstone"}}:
                 raise ParseException("帖子不存在或不可见")
             case _:
@@ -98,7 +99,7 @@ class XParser(BaseParser):
             raise ParseException("帖子没有可解析的内容")
         return self._with_chat_text(result)
 
-    def _build_post(self, post: dict[str, Any], url: str) -> ParseResult:
+    async def _build_post(self, post: dict[str, Any], url: str) -> ParseResult:
         author = None
         if isinstance(user := post.get("author"), dict):
             avatar = _trusted_media_url(user.get("avatar_url"))
@@ -131,15 +132,24 @@ class XParser(BaseParser):
                     and is_trusted_https_url(quote_url, _POST_DOMAINS)
                 ):
                     quote_url = f"https://x.com/i/web/status/{quote_id}"
-                repost = self._build_post(quote, quote_url)
+                repost = await self._build_post(quote, quote_url)
 
         text = post.get("text")
+        body = text.strip() if isinstance(text, str) else ""
+        if body and (translated := await self._translate(body)):
+            # 含外文的推文附上译文：译文在上，原文在下
+            translation, _lang, label = translated
+            body = (
+                f"【{label}】\n{translation}\n\n"
+                "────────────────────\n\n"
+                f"【原文】\n{body}"
+            )
         contents = self._parse_media(post.get("media"))
         contents.extend(self._parse_links(post.get("raw_text")))
         if poll := self._parse_poll(post.get("poll")):
             contents.append(poll)
         return self.result(
-            text=text.strip() if isinstance(text, str) else "",
+            text=body,
             author=author,
             timestamp=timestamp,
             url=url,

@@ -911,6 +911,12 @@
                         "hint": "超出时只返回作品信息和封面。设为 0 表示不限页数。",
                         "type": "int",
                         "default": 0
+                    },
+                    "enable_translate": {
+                        "description": "翻译小说正文",
+                        "hint": "含外文的小说正文会额外附一份中文译文文件；超过 6000 字不翻译",
+                        "type": "bool",
+                        "default": true
                     }
                 }
             },
@@ -1000,6 +1006,12 @@
                     },
                     "use_proxy": {
                         "description": "使用代理",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "enable_translate": {
+                        "description": "翻译标题与简介",
+                        "hint": "含外文时自动翻译成中文，并在卡片中附上原文；纯中文不翻译",
                         "type": "bool",
                         "default": true
                     }
@@ -1361,7 +1373,8 @@
                 "enable": false,
                 "use_proxy": true,
                 "cookies": "",
-                "max_page": 0
+                "max_page": 0,
+                "enable_translate": true
             },
             {
                 "__template_key": "nga",
@@ -1413,7 +1426,8 @@
             {
                 "__template_key": "x",
                 "enable": false,
-                "use_proxy": true
+                "use_proxy": true,
+                "enable_translate": true
             },
             {
                 "__template_key": "youtube",

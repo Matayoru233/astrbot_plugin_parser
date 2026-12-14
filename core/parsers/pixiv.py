@@ -26,6 +26,7 @@ from ..models import (
     SendGroup,
 )
 from ..utils.cookie import CookieJar
+from ..utils.translate import TranslateMixin
 from .base import BaseParser, handle
 
 PIXIV_BASE = "https://www.pixiv.net"
@@ -259,7 +260,7 @@ class PixivHelper:
         )
 
 
-class PixivParser(BaseParser):
+class PixivParser(TranslateMixin, BaseParser):
     """Pixiv 解析器"""
 
     platform: ClassVar[Platform] = Platform(name="pixiv", display_name="Pixiv")
@@ -439,17 +440,32 @@ class PixivParser(BaseParser):
             lambda: txt_path.write_text(novel_text, encoding="utf-8")
         )
 
-        send_groups: list[SendGroup] = [
-            SendGroup(
-                contents=[
-                    FileContent(
-                        MediaSource.from_path(txt_path),
-                        name=txt_path.name,
-                        size=txt_path.stat().st_size,
-                    )
-                ],
-                render_card=True,
+        files: list[Content] = [
+            FileContent(
+                MediaSource.from_path(txt_path),
+                name=txt_path.name,
+                size=txt_path.stat().st_size,
             )
+        ]
+        # 含外文的正文另附一份中文译文文件；超过 6000 字不译，避免超出模型上下文
+        if len(novel_text) <= 6000 and (
+            translated := await self._translate(novel_text)
+        ):
+            body, _lang, _label = translated
+            zh_path = self.cfg.temp_dir / f"pixiv_{nid}_zh.txt"
+            await asyncio.to_thread(
+                lambda: zh_path.write_text(body, encoding="utf-8")
+            )
+            files.append(
+                FileContent(
+                    MediaSource.from_path(zh_path),
+                    name=zh_path.name,
+                    size=zh_path.stat().st_size,
+                )
+            )
+
+        send_groups: list[SendGroup] = [
+            SendGroup(contents=files, render_card=True)
         ]
 
         extra: dict[str, Any] = {}
