@@ -124,6 +124,7 @@ class AiohttpDownloader(BaseDownloader):
         headers: dict[str, str] | None = None,
         backup_urls: tuple[str, ...] = (),
         retries: int | None = None,
+        allow_sensitive: bool = False,
     ) -> MediaSource:
         """Create a deferred download for a direct media URL.
 
@@ -134,11 +135,16 @@ class AiohttpDownloader(BaseDownloader):
             headers: Request headers that replace downloader defaults.
             backup_urls: Alternate URLs in preference order.
             retries: Retry limit, defaulting to the configured network limit.
+            allow_sensitive: Keep Cookie and Authorization from ``headers``.
 
         Returns:
             The media source for the cached file.
         """
-        request_headers = self.default_headers if headers is None else headers
+        request_headers = (
+            self.default_headers
+            if headers is None
+            else sanitize_download_headers(headers, allow_sensitive=allow_sensitive)
+        )
         return download_http(
             url,
             self.cfg.temp_dir,

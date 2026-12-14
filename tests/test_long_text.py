@@ -13,6 +13,7 @@ from data.plugins.astrbot_plugin_parser.core.long_text import (
     apply_long_text_rule,
     split_card_text,
     split_forward_text,
+    truncate_text,
 )
 from data.plugins.astrbot_plugin_parser.core.models import (
     GraphicsContent,
@@ -58,7 +59,7 @@ def test_long_body_forwards_full_text_and_every_image(tmp_path):
     texts = [item for item in result.contents if isinstance(item, TextContent)]
     assert "".join(item.text for item in texts) == body
     assert all(len(item.text) <= 1200 for item in texts)
-    assert len(result.card_images) == 2
+    assert sum(isinstance(item, ImageContent) for item in result.contents) == 2
     assert result.send_groups[0].forward is True
     assert result.send_groups[0].contents == result.contents
 
@@ -110,13 +111,13 @@ def test_media_anchored_text_is_truncated_in_document_order(tmp_path):
     assert "完整内容见下方合并转发" in result.text
 
     # 卡片预览仍是「标题 + 配文 + 文末」的原文顺序
-    assert result.card_images is not None
-    assert len(result.card_images) == 1
 
     # 转发内容里文字与图片都还在，且文字按原文顺序分段
     forwarded = "".join(
         item.text for item in result.contents if isinstance(item, TextContent)
     )
+    # 标题只在卡片预览里出现过，转发全文也必须带上
+    assert forwarded.startswith("标题")
     assert "第一段配文" in forwarded
     assert trailing in forwarded
     assert sum(isinstance(item, ImageContent) for item in result.contents) == 1
@@ -291,9 +292,12 @@ def test_empty_card_group_is_dropped(tmp_path):
 
 
 def test_split_helpers_share_sentence_boundary_behaviour():
-    preview, cut = split_card_text("甲" * 2600, 2000)
-    assert cut == 2000
+    preview = split_card_text("甲" * 2600, 2000)
     assert preview.startswith("甲" * 2000)
+
+    shown, rest = truncate_text("甲" * 2600, 2000)
+    assert shown == "甲" * 2000
+    assert rest == "甲" * 600
 
     assert split_forward_text("甲" * 8 + "\n" + "乙" * 8, 10) == ["甲" * 8, "乙" * 8]
 

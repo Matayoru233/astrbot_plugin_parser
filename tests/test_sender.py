@@ -695,3 +695,33 @@ async def test_search_candidate_send_and_recall_support_qq_official_group(
         "group_openid": "group-openid",
         "message_id": "sent-message-id",
     }
+
+
+@pytest.mark.asyncio
+async def test_audio_send_path_links_instead_of_copying(tmp_path):
+    """发歌时只给缓存文件加一个有曲名的硬链接，不复制、不堆临时目录。"""
+    sender = object.__new__(sender_module.MessageSender)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    source = cache / "random123.mp3"
+    source.write_bytes(b"audio")
+
+    first = await sender._audio_send_path(source, "歌名")
+    second = await sender._audio_send_path(source, "歌名")
+
+    assert first.name == "歌名.mp3"
+    assert first.parent.name == "parser_audio"
+    assert first.parent.parent == cache
+    assert second == first
+    assert first.read_bytes() == b"audio"
+    assert len(list(first.parent.iterdir())) == 1
+
+    # 另一首歌同名时不覆盖，另起一个带后缀的文件
+    other = cache / "other999.mp3"
+    other.write_bytes(b"other")
+    third = await sender._audio_send_path(other, "歌名")
+
+    assert third != first
+    assert third.name == "歌名-other999.mp3"
+    assert third.read_bytes() == b"other"
+    assert first.read_bytes() == b"audio"

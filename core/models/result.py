@@ -134,13 +134,6 @@ class ParseResult:
     """Top-level comments in display order."""
     comment_count: int | None = None
     """Total comment count reported by the platform."""
-    card_images: list[ImageContent] | None = None
-    """Images shown in the card.
-
-    When a long body is truncated, only the leading images go into the card as
-    thumbnails while ``contents`` keeps the full post for forwarding. ``None``
-    means the images in ``contents`` are used.
-    """
     card_truncated: bool = False
     """Whether the body was cut to fit the card.
 
@@ -155,7 +148,6 @@ class ParseResult:
             if result.author and result.author.avatar is not None:
                 yield result.author.avatar.origin
             for contents in (
-                result.card_images or (),
                 result.contents,
                 *(group.contents for group in result.send_groups),
             ):

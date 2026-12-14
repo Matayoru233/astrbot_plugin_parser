@@ -80,7 +80,7 @@ class TestManager(unittest.TestCase):
             choice, sent = self._choice()
             manager.register(choice)
             result = await manager.choose("g1", "u1", "flac")
-            manager.cancel_all()
+            await manager.cancel_all()
             return result.quality, sent
 
         self.assertEqual(asyncio.run(run()), ("flac", []))
@@ -104,7 +104,7 @@ class TestManager(unittest.TestCase):
             manager.register(second)
             same = manager.get("g1", "u2") is second
             other = manager.get("g2", "u1")
-            manager.cancel_all()
+            await manager.cancel_all()
             return same, other
 
         same, other = asyncio.run(run())
@@ -119,7 +119,7 @@ class TestManager(unittest.TestCase):
             manager.register(first)
             manager.register(second)
             current = manager.get("g1", "u1") is second
-            manager.cancel_all()
+            await manager.cancel_all()
             return current
 
         self.assertTrue(asyncio.run(run()))

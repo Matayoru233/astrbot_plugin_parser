@@ -77,6 +77,7 @@ class CurlCffiDownloader(BaseDownloader):
         headers: dict[str, str] | None = None,
         impersonate: BrowserTypeLiteral | None = None,
         backup_urls: tuple[str, ...] = (),
+        allow_sensitive: bool = False,
     ) -> MediaSource:
         """Create a source that streams the URL to disk on demand.
 
@@ -87,11 +88,16 @@ class CurlCffiDownloader(BaseDownloader):
             headers: Request headers to use in place of the downloader defaults.
             impersonate: Browser profile to use in place of the session default.
             backup_urls: Alternate media URLs in preference order.
+            allow_sensitive: Keep Cookie and Authorization from ``headers``.
 
         Returns:
             The media source for the cached file.
         """
-        request_headers = self.default_headers if headers is None else headers
+        request_headers = (
+            self.default_headers
+            if headers is None
+            else sanitize_download_headers(headers, allow_sensitive=allow_sensitive)
+        )
         return download_http(
             url,
             self.cfg.temp_dir,

@@ -155,11 +155,15 @@ class QualityPromptManager:
             old.task.cancel()
         return old
 
-    def cancel_all(self) -> None:
-        for choice in list(self._pending.values()):
-            if choice.task:
-                choice.task.cancel()
+    async def cancel_all(self) -> None:
+        """Drop every pending choice and wait for its timer to stop."""
+        tasks = [
+            choice.task for choice in self._pending.values() if choice.task
+        ]
         self._pending.clear()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def choose(
         self, umo: str, sender_id: str, quality: str

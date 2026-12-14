@@ -81,3 +81,40 @@ async def test_http_404_is_not_retried(make_parser_config):
         ).get_path()
 
     assert client.calls == 1
+
+
+def test_download_strips_credentials_from_call_headers(make_parser_config):
+    """按调用传入的请求头也要剥掉凭据，除非明确允许。"""
+    import data.plugins.astrbot_plugin_parser.core.downloaders.aiohttp as aio
+    import data.plugins.astrbot_plugin_parser.core.downloaders.curl_cffi as cffi
+    from data.plugins.astrbot_plugin_parser.core.downloaders import (
+        AiohttpDownloader,
+        CurlCffiDownloader,
+    )
+
+    config = make_parser_config("qqmusic")
+    call_headers = {"Cookie": "uin=1", "Referer": "https://y.qq.com/"}
+    for downloader in (AiohttpDownloader(config), CurlCffiDownloader(config)):
+        captured: dict = {}
+
+        def fake_download_http(url, cache_dir, transfer, **kwargs):
+            captured["transfer"] = transfer
+            return None
+
+        module = aio if isinstance(downloader, AiohttpDownloader) else cffi
+        original = module.download_http
+        module.download_http = fake_download_http
+        try:
+            downloader.download("https://cdn.example/a.mp3", headers=call_headers)
+            plain = captured["transfer"].keywords["headers"]
+            downloader.download(
+                "https://cdn.example/a.mp3",
+                headers=call_headers,
+                allow_sensitive=True,
+            )
+            allowed = captured["transfer"].keywords["headers"]
+        finally:
+            module.download_http = original
+
+        assert plain == {"Referer": "https://y.qq.com/"}
+        assert allowed == call_headers

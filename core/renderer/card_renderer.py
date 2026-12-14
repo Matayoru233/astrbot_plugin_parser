@@ -554,22 +554,6 @@ class Renderer:
                 offset += len(line)
         return groups
 
-    @staticmethod
-    def _color_ranges(
-        line: str, colors: list[Color]
-    ) -> list[tuple[int, int, Color]]:
-        """Split one line into (start, end, color) ranges for drawing."""
-        if not line:
-            return []
-        ranges: list[tuple[int, int, Color]] = []
-        start = 0
-        for index in range(1, len(line)):
-            if colors[index] != colors[start]:
-                ranges.append((start, index, colors[start]))
-                start = index
-        ranges.append((start, len(line), colors[start]))
-        return ranges
-
     @classmethod
     def _highlight_colors(cls, text: str, fill: Color) -> list[Color]:
         """Give every character of one line its color: link color or body color."""
