@@ -196,6 +196,38 @@ class PixivHelper:
         return "\n".join(parts)
 
     @staticmethod
+    def _truncate_card_text(text: str, limit: int) -> tuple[str, str]:
+        """按上限截断卡片正文，返回 (显示文本, 溢出文本)。"""
+        limit = limit if limit is not None and limit >= 0 else 2000
+        if not limit or len(text) <= limit:
+            return text, ""
+        end = max(
+            text.rfind("\n", 0, limit + 1),
+            text.rfind("。", 0, limit + 1),
+            text.rfind("！", 0, limit + 1),
+            text.rfind("？", 0, limit + 1),
+        )
+        if end < limit // 2:
+            end = limit
+        return text[:end].rstrip(), text[end:].lstrip()
+
+    @staticmethod
+    def _split_long_text(text: str, size: int = 1200) -> list[str]:
+        """把长文切成多段，优先在换行处断开，供合并转发使用。"""
+        chunks: list[str] = []
+        while len(text) > size:
+            end = text.rfind("\n", 0, size + 1)
+            if end < size // 2:
+                end = size
+            piece = text[:end].strip()
+            if piece:
+                chunks.append(piece)
+            text = text[end:].strip()
+        if text:
+            chunks.append(text)
+        return chunks
+
+    @staticmethod
     def clean_novel_text(text: str) -> str:
         text = text.replace("[newpage]", "\n\n---\n\n")
         text = re.sub(r"\[\[jumpuri:\s*([^>]+?)\s*>[^\]]*\]\]", r"\1", text)
@@ -442,33 +474,98 @@ class PixivParser(TranslateMixin, BaseParser):
             lambda: txt_path.write_text(novel_text, encoding="utf-8")
         )
 
-        files: list[Content] = [
-            FileContent(
-                MediaSource.from_path(txt_path),
-                name=txt_path.name,
-                size=txt_path.stat().st_size,
-            )
-        ]
-        # 含外文的正文另附一份中文译文文件；超过 6000 字不译，避免超出模型上下文
-        if len(novel_text) <= 6000 and (
-            translated := await self._translate(novel_text)
-        ):
-            body, _lang, _label = translated
-            zh_path = self.cfg.temp_dir / f"pixiv_{nid}_zh.txt"
-            await asyncio.to_thread(
-                lambda: zh_path.write_text(body, encoding="utf-8")
-            )
-            files.append(
-                FileContent(
-                    MediaSource.from_path(zh_path),
-                    name=zh_path.name,
-                    size=zh_path.stat().st_size,
-                )
+        # 简介的原文与译文分成两张卡；长简介各自截断，溢出部分走合并转发。
+        # 标签不参与翻译，两张卡都保留原文。
+        tags_text = PixivHelper.format_tags(body.get("tags", {}))
+        tags_line = f"标签: {tags_text}" if tags_text else ""
+        original_text = text
+        description = PixivHelper.clean_html(body.get("description", ""))
+        translated = await self._translate(description) if description else None
+        translated_text = ""
+        if translated:
+            body_text, _lang, label = translated
+            translated_text = "\n\n".join(
+                part
+                for part in (f"【{label}】\n{body_text}", tags_line)
+                if part
             )
 
-        send_groups: list[SendGroup] = [
-            SendGroup(contents=files, render_card=True)
-        ]
+        limit = getattr(self.mycfg, "card_text_limit", None)
+        if limit is None:
+            limit = getattr(self.cfg.send, "card_text_limit", None)
+        if limit is None:
+            limit = 2000
+        url = f"{PIXIV_BASE}/novel/show.php?id={nid}"
+        send_groups: list[SendGroup] = []
+        overflow: list[str] = []
+
+        if translated:
+            original_show, original_rest = PixivHelper._truncate_card_text(
+                original_text, limit
+            )
+            translated_show, translated_rest = PixivHelper._truncate_card_text(
+                translated_text, limit
+            )
+            for card_title, card_text in (
+                (f"[原文] {title}", original_show),
+                (f"[译文] {title}", translated_show),
+            ):
+                send_groups.append(
+                    SendGroup(
+                        contents=[],
+                        render_card=True,
+                        card=self.result(
+                            author=author,
+                            title=card_title,
+                            text=card_text,
+                            url=url,
+                            contents=cover_contents,
+                        ),
+                    )
+                )
+            if original_rest:
+                overflow.append(f"【原文·续】\n{original_rest}")
+            if translated_rest:
+                overflow.append(f"【译文·续】\n{translated_rest}")
+        else:
+            original_show, original_rest = PixivHelper._truncate_card_text(
+                original_text, limit
+            )
+            send_groups.append(
+                SendGroup(
+                    contents=[],
+                    render_card=True,
+                    card=self.result(
+                        author=author,
+                        title=title,
+                        text=original_show,
+                        url=url,
+                        contents=cover_contents,
+                    ),
+                )
+            )
+            if original_rest:
+                overflow.append(f"【简介·续】\n{original_rest}")
+
+        if overflow:
+            shards = [
+                TextContent(piece)
+                for chunk in overflow
+                for piece in PixivHelper._split_long_text(chunk)
+            ]
+            send_groups.append(SendGroup(contents=shards, forward=True))
+
+        send_groups.append(
+            SendGroup(
+                contents=[
+                    FileContent(
+                        MediaSource.from_path(txt_path),
+                        name=txt_path.name,
+                        size=txt_path.stat().st_size,
+                    )
+                ]
+            )
+        )
 
         extra: dict[str, Any] = {}
         if character_count > 0:
@@ -477,8 +574,8 @@ class PixivParser(TranslateMixin, BaseParser):
         return self.result(
             author=author,
             title=title,
-            text=text,
-            url=f"{PIXIV_BASE}/novel/show.php?id={nid}",
+            text=translated_text or original_text,
+            url=url,
             contents=cover_contents,
             send_groups=send_groups,
             extra=extra,

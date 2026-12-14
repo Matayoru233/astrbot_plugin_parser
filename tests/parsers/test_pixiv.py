@@ -34,7 +34,12 @@ async def test_novel_sends_cleaned_text_file(make_parser, monkeypatch):
     assert result.url == url
     assert result.title == "Sample novel"
     assert result.author and result.author.name == "Alice"
-    (file,) = result.send_groups[0].contents
+    file_group = next(
+        group
+        for group in result.send_groups
+        if any(isinstance(item, FileContent) for item in group.contents)
+    )
+    (file,) = [item for item in file_group.contents if isinstance(item, FileContent)]
     assert isinstance(file, FileContent)
     assert file.path and file.path.name == file.name
     assert file.url == ""
@@ -167,3 +172,37 @@ def test_allow_r18_default_still_blocks(make_parser):
     parser = make_parser(PixivParser)
 
     assert parser._nsfw_action(1) == "ignore"
+
+
+@pytest.mark.asyncio
+async def test_novel_translation_makes_two_cards(make_parser, monkeypatch):
+    parser = make_parser(PixivParser)
+    monkeypatch.setattr(
+        parser.api,
+        "get_novel_detail",
+        AsyncMock(
+            return_value={
+                "xRestrict": 0,
+                "title": "Sample novel",
+                "userId": "7",
+                "content": "Chapter one",
+                "description": "A short intro",
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        parser.api, "get_user_detail", AsyncMock(return_value={"name": "Alice"})
+    )
+    monkeypatch.setattr(
+        parser, "_translate", AsyncMock(return_value=("一段简介", "en", "英文"))
+    )
+
+    result = await parser.parse(*parser.search_url(CASES["pixiv"]["novel"].url))
+
+    cards = [group.card for group in result.send_groups if group.card is not None]
+    assert [card.title for card in cards] == [
+        "[原文] Sample novel",
+        "[译文] Sample novel",
+    ]
+    assert cards[0].text == "简介: A short intro"
+    assert cards[1].text == "【英文】\n一段简介"
