@@ -1,6 +1,7 @@
 """Test Xiaohongshu note parsing."""
 
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 from urllib.parse import parse_qs, urlsplit
 
@@ -370,3 +371,34 @@ async def test_note_raises_parse_error_when_both_pages_lack_content(
     ]
     assert not download_calls(downloader, ".jpg")
     assert not download_calls(downloader, ".mp4")
+
+
+class _Page:
+    def __init__(self, status: int, body: str, url: str):
+        self.status = status
+        self._body = body
+        self.url = url
+
+    async def text(self) -> str:
+        return self._body
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+
+@pytest.mark.asyncio
+async def test_fetch_page_reports_rejected_status():
+    """4xx 且不是验证码页时直接报错，不要拿错误页去解析。"""
+    parser = object.__new__(XiaohongshuParser)
+    parser._session = SimpleNamespace(
+        closed=False,
+        get=lambda url, **kwargs: _Page(404, "<html>not found</html>", url),
+    )
+
+    with pytest.raises(ParseException, match="HTTP 404"):
+        await parser._fetch_page(
+            "https://www.xiaohongshu.com/explore/x", headers={}
+        )

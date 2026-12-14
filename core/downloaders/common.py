@@ -137,6 +137,8 @@ async def download_http(
 
         last_error = None
         for attempt in range(retries + 1):
+            # Only an error raised in this round may stop the remaining rounds.
+            round_error: Exception | None = None
             for candidate in (url, *backup_urls):
                 partial_path = path.with_name(f".{uuid4().hex}.part")
                 try:
@@ -153,13 +155,13 @@ async def download_http(
                 except ZeroSizeException as exc:
                     if not backup_urls:
                         raise
-                    last_error = exc
+                    round_error = last_error = exc
                 except HttpStatusError as exc:
                     # The URL was rejected; try the mirrors in this round and do not
                     # repeat the same rejected request in later rounds.
-                    last_error = exc
+                    round_error = last_error = exc
                 except retryable_errors as exc:
-                    last_error = exc
+                    round_error = last_error = exc
                 finally:
                     if partial_path.exists():
                         try:
@@ -172,7 +174,7 @@ async def download_http(
                         urlsplit(candidate).hostname,
                         type(last_error).__name__,
                     )
-            if isinstance(last_error, HttpStatusError):
+            if isinstance(round_error, HttpStatusError):
                 break
             if attempt < retries:
                 await sleep(1 + attempt)

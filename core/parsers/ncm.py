@@ -57,6 +57,15 @@ class NCMParser(BaseParser):
             config, headers=self.headers, proxy=self.proxy
         )
         self._resources.push_async_callback(self.downloader.close)
+        self._song_details: dict[str, dict[str, Any]] = {}
+        """Song metadata, so choosing a quality does not fetch it again."""
+
+    _DETAIL_CACHE_LIMIT = 16
+
+    def _remember_song(self, song_id: str, song: dict[str, Any]) -> None:
+        self._song_details[song_id] = song
+        while len(self._song_details) > self._DETAIL_CACHE_LIMIT:
+            self._song_details.pop(next(iter(self._song_details)))
 
     # ---- 内容构造：媒体走下载器的惰性任务，请求头用下载器默认值（已去凭据）----
 
@@ -65,7 +74,6 @@ class NCMParser(BaseParser):
         name: str,
         avatar_url: str | None = None,
         description: str | None = None,
-        headers: dict[str, str] | None = None,
     ) -> Author:
         avatar = (
             self.downloader.download(avatar_url, default_suffix=".jpg")
@@ -74,11 +82,7 @@ class NCMParser(BaseParser):
         )
         return Author(name=name, avatar=avatar, description=description or "")
 
-    def create_image_contents(
-        self,
-        image_urls: list[str],
-        headers: dict[str, str] | None = None,
-    ) -> list[ImageContent]:
+    def create_image_contents(self, image_urls: list[str]) -> list[ImageContent]:
         return [
             ImageContent(self.downloader.download(url, default_suffix=".jpg"))
             for url in image_urls
@@ -89,7 +93,6 @@ class NCMParser(BaseParser):
         url: str,
         cover_url: str | None = None,
         duration: float = 0.0,
-        headers: dict[str, str] | None = None,
     ) -> VideoContent:
         cover = (
             self.downloader.download(cover_url, default_suffix=".jpg")
@@ -106,7 +109,6 @@ class NCMParser(BaseParser):
         self,
         url: str,
         duration: float = 0.0,
-        headers: dict[str, str] | None = None,
         name: str | None = None,
     ) -> AudioContent:
         suffix = "." + (name.rsplit(".", 1)[-1].lower() if name and "." in name else "mp3")
@@ -146,22 +148,24 @@ class NCMParser(BaseParser):
         if dry_run is None:
             # 旧配置里没有 ask_quality 字段时按开启处理
             dry_run = getattr(self.mycfg, "ask_quality", True) is not False
-        detail_url = (
-            f"https://music.163.com/api/song/detail/?id={song_id}&ids=[{song_id}]"
-        )
-
-        # 1. 取歌曲元数据
-        async with self.session.get(detail_url, headers=self.headers) as resp:
-            if resp.status >= 400:
-                raise ClientError(f"[NCM] 获取歌曲信息失败 HTTP {resp.status}")
-            detail_json = await resp.json(content_type=None)
-
-        songs = detail_json.get("songs") or []
-        if not songs:
-            raise ClientError(
-                f"[NCM] 未获取到歌曲信息（id={song_id}），可能已下架或不支持"
+        # 1. 取歌曲元数据；选完音质重建时直接复用，不再查一次
+        song = self._song_details.get(song_id)
+        if song is None:
+            detail_url = (
+                "https://music.163.com/api/song/detail/"
+                f"?id={song_id}&ids=[{song_id}]"
             )
-        song = songs[0]
+            async with self.session.get(detail_url, headers=self.headers) as resp:
+                if resp.status >= 400:
+                    raise ClientError(f"[NCM] 获取歌曲信息失败 HTTP {resp.status}")
+                detail_json = await resp.json(content_type=None)
+            songs = detail_json.get("songs") or []
+            if not songs:
+                raise ClientError(
+                    f"[NCM] 未获取到歌曲信息（id={song_id}），可能已下架或不支持"
+                )
+            song = songs[0]
+            self._remember_song(song_id, song)
 
         title = song.get("name", "")
         aliases = song.get("alias") or []
@@ -347,7 +351,6 @@ class NCMParser(BaseParser):
         author = self.create_author(
             user.get("nickname") or "",
             user.get("avatarUrl") or "",
-            headers=self.headers,
         )
         raw_time = payload.get("eventTime") or payload.get("showTime") or 0
         timestamp = (raw_time // 1000) or None
@@ -360,11 +363,7 @@ class NCMParser(BaseParser):
             if isinstance(p, dict)
         ]
         image_urls = [u for u in image_urls if u]
-        contents = (
-            self.create_image_contents(image_urls, headers=self.headers)
-            if image_urls
-            else []
-        )
+        contents = self.create_image_contents(image_urls) if image_urls else []
 
         text_parts: list[str] = []
         if msg:
@@ -439,9 +438,7 @@ class NCMParser(BaseParser):
         cover = data.get("cover") or None
         duration = (data.get("duration") or 0) / 1000
 
-        video = self.create_video_content(
-            best_url, cover, duration=duration, headers=self.headers
-        )
+        video = self.create_video_content(best_url, cover, duration=duration)
         artist = data.get("artistName") or ""
         artists = data.get("artists") or []
         artist_avatar = None
@@ -514,7 +511,6 @@ class NCMParser(BaseParser):
         author = self.create_author(
             profile.get("nickname") or "",
             profile.get("avatarUrl") or "",
-            headers=self.headers,
         )
         raw_time = resource.get("pubTime") or 0
         timestamp = (raw_time // 1000) or None
@@ -540,7 +536,6 @@ class NCMParser(BaseParser):
                         video_url,
                         video.get("coverUrl") or video.get("cover"),
                         duration=(video.get("duration") or 0) / 1000,
-                        headers=self.headers,
                     )
                 )
 
@@ -552,9 +547,7 @@ class NCMParser(BaseParser):
         ]
         image_urls = [u for u in image_urls if u]
         if image_urls:
-            contents.extend(
-                self.create_image_contents(image_urls, headers=self.headers)
-            )
+            contents.extend(self.create_image_contents(image_urls))
 
         if not contents:
             # 纯文字动态：交给上层发文本

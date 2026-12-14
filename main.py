@@ -62,7 +62,7 @@ class ParserPlugin(Star):
     async def terminate(self) -> None:
         """Stop the parser service when AstrBot unloads the plugin."""
         await self.web_controller.close()
-        self.quality_prompts.cancel_all()
+        await self.quality_prompts.cancel_all()
         await self.service.terminate()
 
     async def _compete(self, event: AiocqhttpMessageEvent) -> bool:

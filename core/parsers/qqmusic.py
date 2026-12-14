@@ -1,5 +1,4 @@
 import re
-from types import SimpleNamespace
 from typing import Any, ClassVar
 
 from aiohttp import ClientError
@@ -51,7 +50,7 @@ class QQMusicParser(BaseParser):
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
-        self.mycfg = self._resolve_cfg(config)
+        self.mycfg = config.parser.qqmusic
         self.headers = COMMON_HEADER.copy()
         self.headers.update(
             {
@@ -101,11 +100,12 @@ class QQMusicParser(BaseParser):
         name: str | None = None,
     ) -> AudioContent:
         suffix = "." + (name.rsplit(".", 1)[-1].lower() if name and "." in name else "mp3")
-        # QQ 音乐 CDN 对匿名请求会限速；把平台请求头（含 Cookie/Referer）显式带上。
+        # QQ 音乐 CDN 对匿名请求会限速，必须带上平台请求头（含 Cookie/Referer）。
         source = self.downloader.download(
             url,
             default_suffix=suffix,
             headers=headers or None,
+            allow_sensitive=True,
         )
         return AudioContent(
             source,
@@ -132,24 +132,6 @@ class QQMusicParser(BaseParser):
         )
 
     # ---------------- 链接路由 ----------------
-
-    @staticmethod
-    def _resolve_cfg(config: PluginConfig):
-        """取本平台配置；旧配置里还没有 qqmusic 项时给一份默认值。
-
-        插件升级后旧配置文件不会自动补上新平台的条目，直接访问会抛 AttributeError
-        并让整个插件起不来。这里降级为默认配置，用户在 WebUI 保存一次即可补上。
-        """
-        try:
-            return config.parser.qqmusic
-        except AttributeError:
-            logger.warning(
-                "[QQ音乐] 配置中缺少 qqmusic 项（旧配置未同步），暂用默认值运行；"
-                "到 WebUI 保存一次插件配置即可补上"
-            )
-            return SimpleNamespace(
-                name="qqmusic", enable=True, use_proxy=False, cookies="", quality="320"
-            )
 
     @handle(
         "c6.y.qq.com/rsc",

@@ -25,6 +25,7 @@ from ..models import (
     Platform,
     SendGroup,
 )
+from ..long_text import split_forward_text, truncate_text
 from ..utils.cookie import CookieJar
 from ..utils.translate import TranslateMixin
 from .base import BaseParser, handle
@@ -194,38 +195,6 @@ class PixivHelper:
         if tags_text:
             parts.append(f"标签: {tags_text}")
         return "\n".join(parts)
-
-    @staticmethod
-    def _truncate_card_text(text: str, limit: int) -> tuple[str, str]:
-        """按上限截断卡片正文，返回 (显示文本, 溢出文本)。"""
-        limit = limit if limit is not None and limit >= 0 else 2000
-        if not limit or len(text) <= limit:
-            return text, ""
-        end = max(
-            text.rfind("\n", 0, limit + 1),
-            text.rfind("。", 0, limit + 1),
-            text.rfind("！", 0, limit + 1),
-            text.rfind("？", 0, limit + 1),
-        )
-        if end < limit // 2:
-            end = limit
-        return text[:end].rstrip(), text[end:].lstrip()
-
-    @staticmethod
-    def _split_long_text(text: str, size: int = 1200) -> list[str]:
-        """把长文切成多段，优先在换行处断开，供合并转发使用。"""
-        chunks: list[str] = []
-        while len(text) > size:
-            end = text.rfind("\n", 0, size + 1)
-            if end < size // 2:
-                end = size
-            piece = text[:end].strip()
-            if piece:
-                chunks.append(piece)
-            text = text[end:].strip()
-        if text:
-            chunks.append(text)
-        return chunks
 
     @staticmethod
     def clean_novel_text(text: str) -> str:
@@ -500,12 +469,8 @@ class PixivParser(TranslateMixin, BaseParser):
         overflow: list[str] = []
 
         if translated:
-            original_show, original_rest = PixivHelper._truncate_card_text(
-                original_text, limit
-            )
-            translated_show, translated_rest = PixivHelper._truncate_card_text(
-                translated_text, limit
-            )
+            original_show, original_rest = truncate_text(original_text, limit)
+            translated_show, translated_rest = truncate_text(translated_text, limit)
             for card_title, card_text in (
                 (f"[原文] {title}", original_show),
                 (f"[译文] {title}", translated_show),
@@ -528,9 +493,7 @@ class PixivParser(TranslateMixin, BaseParser):
             if translated_rest:
                 overflow.append(f"【译文·续】\n{translated_rest}")
         else:
-            original_show, original_rest = PixivHelper._truncate_card_text(
-                original_text, limit
-            )
+            original_show, original_rest = truncate_text(original_text, limit)
             send_groups.append(
                 SendGroup(
                     contents=[],
@@ -551,7 +514,7 @@ class PixivParser(TranslateMixin, BaseParser):
             shards = [
                 TextContent(piece)
                 for chunk in overflow
-                for piece in PixivHelper._split_long_text(chunk)
+                for piece in split_forward_text(chunk)
             ]
             send_groups.append(SendGroup(contents=shards, forward=True))
 

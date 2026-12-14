@@ -52,27 +52,43 @@ def card_body(result: ParseResult) -> str:
     return "\n\n".join(part for part in parts if part)
 
 
-def split_card_text(text: str, limit: int | None) -> tuple[str, int]:
-    """Return the card preview and the offset where the full body continues.
+def truncate_text(text: str, limit: int | None) -> tuple[str, str]:
+    """Cut text at a sentence end, returning the shown part and the rest.
 
     Args:
         text: Full plain-text body.
-        limit: Maximum characters shown in the card; zero disables truncation.
+        limit: Maximum characters shown; zero disables truncation.
 
     Returns:
-        The text displayed in the card and the character offset of the full body.
+        The part to show and the remaining text, both stripped.
     """
     limit = CARD_TEXT_LIMIT if limit is None or limit < 0 else limit
     if not limit or len(text) <= limit:
-        return text.strip(), len(text)
+        return text.strip(), ""
 
     cut = limit
     window = text[:limit]
     last_break = max(window.rfind(mark) for mark in _SENTENCE_ENDS)
     if last_break >= limit // 2:
         cut = last_break + 1
-    preview = text[:cut].rstrip()
-    return f"{preview}…\n\n正文共 {len(text)} 字，完整内容见下方合并转发", cut
+    return text[:cut].rstrip(), text[cut:].lstrip()
+
+
+def split_card_text(text: str, limit: int | None) -> str:
+    """Return the card preview that points at the forwarded full body.
+
+    Args:
+        text: Full plain-text body.
+        limit: Maximum characters shown in the card; zero disables truncation.
+
+    Returns:
+        The text displayed in the card.
+    """
+    preview, _ = truncate_text(text, limit)
+    limit = CARD_TEXT_LIMIT if limit is None or limit < 0 else limit
+    if not limit or len(text) <= limit:
+        return preview
+    return f"{preview}…\n\n正文共 {len(text)} 字，完整内容见下方合并转发"
 
 
 def split_forward_text(text: str, size: int = FORWARD_TEXT_LIMIT) -> list[str]:
@@ -136,6 +152,9 @@ def _ordered_contents(result: ParseResult) -> list[Content]:
     and the picture it belongs to.
     """
     ordered: list[Content] = []
+    # The title leads the body, exactly like ``_graphics_body`` counted it.
+    if (result.title or "").strip():
+        ordered.append(TextContent(result.title.strip()))
     for content in result.contents:
         if isinstance(content, GraphicsContent):
             if content.text.strip():
@@ -186,9 +205,6 @@ def _finish(result: ParseResult, preview: str, forwarded: list[Content]) -> None
     result.title = ""
     result.text = preview
     result.card_truncated = True
-    result.card_images = [
-        content for content in forwarded if isinstance(content, ImageContent)
-    ]
     result.contents = forwarded
 
     # 重写转发组时，原 send_groups 里可能有不在 contents 中的媒体
@@ -250,7 +266,7 @@ def apply_long_text_rule(result: ParseResult, *, limit: int) -> bool:
         body = _graphics_body(result, graphics)
         if len(body) <= limit:
             return False
-        preview, _ = split_card_text(body, limit)
+        preview = split_card_text(body, limit)
         _finish(result, preview, _interleave(_ordered_contents(result)))
         return True
 
@@ -258,7 +274,7 @@ def apply_long_text_rule(result: ParseResult, *, limit: int) -> bool:
     if len(body) <= limit:
         return False
 
-    preview, _ = split_card_text(body, limit)
+    preview = split_card_text(body, limit)
     # 卡片正文统一放 text；标题原本是文案主体的平台（抖音、快手等）清空 title，
     # 否则卡片会把预览段和完整标题各渲染一遍。
     media = [content for content in result.contents if _is_media(content)]

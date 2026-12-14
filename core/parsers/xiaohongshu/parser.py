@@ -126,6 +126,8 @@ class XiaohongshuParser(BaseParser):
             html = await resp.text()
             logger.debug(f"url: {resp.url} | status: {resp.status}")
             if not self._is_challenge(str(resp.url), html):
+                if resp.status >= 400:
+                    raise ParseException(f"小红书页面请求失败 HTTP {resp.status}")
                 return html
 
         merged = {"User-Agent": _PAGE_UA}

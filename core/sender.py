@@ -2,12 +2,12 @@
 
 import asyncio
 import base64
+import os
 import re
 import shutil
 from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
-from tempfile import mkdtemp
 
 import botpy.message
 from botpy.http import Route
@@ -67,6 +67,9 @@ class MessageSender:
 
     Parsing and content selection are handled by the parser service.
     """
+
+    AUDIO_SEND_DIR = "parser_audio"
+    """Folder that holds the title-named links handed to the chat client."""
 
     def __init__(self, config: PluginConfig, service: ParserService):
         self.cfg = config
@@ -170,20 +173,43 @@ class MessageSender:
         return cleaned[:120]
 
     async def _audio_send_path(self, path: Path, title: str) -> Path:
-        """Copy cached audio to a title-named file so QQ shows the song name."""
+        """Give cached audio a title-named link so QQ shows the song name.
+
+        A hard link needs no copy and no extra disk space, and one reusable
+        directory means repeated sends do not pile up duplicate files.
+        """
         if not title:
             return path
         safe_name = self._safe_filename(title)
         if not Path(safe_name).suffix:
             safe_name = f"{safe_name}{path.suffix or '.mp3'}"
+        send_dir = path.parent / self.AUDIO_SEND_DIR
         try:
-            send_dir = Path(mkdtemp(prefix="parser_audio_", dir=path.parent))
-            target = send_dir / safe_name
-            await asyncio.to_thread(shutil.copy2, str(path), str(target))
-            return target
+            await asyncio.to_thread(send_dir.mkdir, parents=True, exist_ok=True)
         except OSError as exc:
-            logger.warning(f"音频复制失败，使用缓存文件原名: {exc}")
-        return path
+            logger.warning(f"音频发送目录创建失败，使用缓存文件原名: {exc}")
+            return path
+
+        target = send_dir / safe_name
+        if target.exists():
+            try:
+                if os.path.samefile(target, path):
+                    return target
+            except OSError:
+                pass
+            # Another song already uses this title; keep both under one folder.
+            target = send_dir / f"{target.stem}-{path.stem[:8]}{target.suffix}"
+            if target.exists():
+                return target
+        try:
+            await asyncio.to_thread(os.link, path, target)
+        except OSError:
+            try:
+                await asyncio.to_thread(shutil.copy2, str(path), str(target))
+            except OSError as exc:
+                logger.warning(f"音频重命名失败，使用缓存文件原名: {exc}")
+                return path
+        return target
 
     def _to_file_uri(self, path: Path) -> str:
         if not path.is_absolute():
@@ -372,7 +398,7 @@ class MessageSender:
         result: ParseResult,
         group: SendGroup,
         index: int,
-        render_card: bool,
+        card_sent: bool,
     ) -> list[BaseMessageComponent]:
         """Return the title and body that the card did not show.
 
@@ -382,7 +408,7 @@ class MessageSender:
         """
         if group.send_text is False:
             return []
-        if group.send_text is None and (index != 0 or render_card):
+        if group.send_text is None and (index != 0 or card_sent):
             return []
         inline = {
             content.text.strip()
@@ -504,7 +530,7 @@ class MessageSender:
                 card_rendered = True
             segs.extend(
                 self._result_text_segments(
-                    card_result, group, index, card_rendered
+                    card_result, group, index, card_image is not None
                 )
             )
             segs.extend(await self._build_segments(result, contents))
