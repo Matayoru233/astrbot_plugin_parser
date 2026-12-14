@@ -1,8 +1,10 @@
 import json
 import re
+from asyncio import to_thread
 from typing import Any, ClassVar
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
+from curl_cffi import requests as cffi_requests
 from msgspec import Struct, convert, field
 
 from astrbot.api import logger
@@ -10,7 +12,7 @@ from astrbot.api import logger
 from ...config import PluginConfig
 from ...constants import COMMON_HEADER, IOS_HEADER
 from ...downloaders import AiohttpDownloader
-from ...exception import ContentUnavailableError
+from ...exception import ContentUnavailableError, LoginRequiredError
 from ...login.qr import QRLogin
 from ...models import (
     Author,
@@ -29,6 +31,18 @@ from ..base import BaseParser, ParseException, Platform, handle
 from .login import XiaohongshuLoginProvider
 
 _STICKER_PATTERN = re.compile(r"\[(\w{1,24}R)\]")
+
+# 小红书的页面请求会校验 TLS 指纹：aiohttp 的指纹常被 302 到验证码页，
+# 而 iOS Safari 的指纹可以直接拿到 SSR 数据。
+_PAGE_IMPERSONATE = "safari17_2_ios"
+_CHALLENGE_MARKERS = ("/website-login", "website-login/captcha")
+
+# 小红书还会校验 UA：带 `Edg/` 标记的 iOS UA 必被挑战验证码，
+# 桌面 UA 只会拿到不含笔记数据的空壳首页，所以重试时统一用纯 Safari UA。
+_PAGE_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+)
 
 
 class XiaohongshuParser(BaseParser):
@@ -86,6 +100,54 @@ class XiaohongshuParser(BaseParser):
         )
         self._resources.push_async_callback(self.downloader.close)
 
+    @staticmethod
+    def _is_challenge(url: str, html: str) -> bool:
+        """Check whether Xiaohongshu redirected this request to a captcha page."""
+        if any(marker in (url or "") for marker in _CHALLENGE_MARKERS):
+            return True
+        return any(marker in (html or "")[:4000] for marker in _CHALLENGE_MARKERS)
+
+    async def _fetch_page(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str],
+        allow_redirects: bool = True,
+    ) -> str:
+        """Fetch a page, retrying with a browser TLS fingerprint when challenged.
+
+        Xiaohongshu checks the TLS fingerprint: aiohttp is often redirected to the
+        captcha page, so a challenged response is refetched through curl_cffi with
+        an iOS Safari fingerprint.
+        """
+        async with self.session.get(
+            url, headers=headers, allow_redirects=allow_redirects
+        ) as resp:
+            html = await resp.text()
+            logger.debug(f"url: {resp.url} | status: {resp.status}")
+            if not self._is_challenge(str(resp.url), html):
+                return html
+
+        merged = {"User-Agent": _PAGE_UA}
+        if cookie := headers.get("cookie") or headers.get("Cookie"):
+            merged["cookie"] = cookie
+        resp = await to_thread(
+            cffi_requests.get,
+            url,
+            headers=merged,
+            impersonate=_PAGE_IMPERSONATE,
+            proxy=self.proxy,
+            timeout=self.cfg.network.common_timeout,
+            allow_redirects=allow_redirects,
+        )
+        text = resp.text or ""
+        if resp.status_code >= 400 or self._is_challenge(str(resp.url), text):
+            raise LoginRequiredError(
+                "小红书要求登录验证（触发了验证码），请稍后重试；"
+                "若持续出现，请更新小红书 Cookies"
+            )
+        return text
+
     @handle("xhslink.com", r"xhslink\.com/[A-Za-z0-9._?%&+=/#@-]+")
     @handle("xhslink.cn", r"xhslink\.cn/[A-Za-z0-9._?%&+=/#@-]+")
     async def _parse_short_link(self, searched: re.Match[str]):
@@ -131,11 +193,9 @@ class XiaohongshuParser(BaseParser):
         headers = self.headers.copy()
         if cookie := self.cookiejar.get_cookie_header_for_url(url):
             headers["Cookie"] = cookie
-        async with self.session.get(
+        html = await self._fetch_page(
             url, headers=headers, allow_redirects=not cookie
-        ) as resp:
-            html = await resp.text()
-            logger.debug(f"url: {resp.url} | status: {resp.status}")
+        )
 
         json_obj = self._extract_initial_state_json(html)
 
@@ -234,12 +294,9 @@ class XiaohongshuParser(BaseParser):
         headers = (self.SHARE_HEADERS if share_preview else self.ios_headers).copy()
         if cookie := self.cookiejar.get_cookie_header_for_url(url):
             headers["Cookie"] = cookie
-        async with self.session.get(
-            url,
-            headers=headers,
-            allow_redirects=not cookie,
-        ) as resp:
-            html = await resp.text()
+        html = await self._fetch_page(
+            url, headers=headers, allow_redirects=not cookie
+        )
 
         json_obj = self._extract_initial_state_json(html)
         note_data = json_obj.get("noteData")
