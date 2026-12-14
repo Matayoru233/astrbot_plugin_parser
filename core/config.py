@@ -216,6 +216,7 @@ class SendConfig(ConfigNode):
     forward_threshold: int
     audio_to_file: bool
     show_download_fail_tip: bool
+    card_text_limit: int
 
 
 class NetworkConfig(ConfigNode):

@@ -14,6 +14,7 @@ from astrbot.api import logger
 
 from .config import PluginConfig
 from .exception import ParseException, SizeLimitException, UnsupportedLinkError
+from .long_text import CARD_TEXT_LIMIT, apply_long_text_rule
 from .models import (
     AudioContent,
     Content,
@@ -213,13 +214,31 @@ class ParserService:
                 keyword, match = parser.search_url(url)
             except ParseException as exc:
                 raise UnsupportedLinkError(str(exc)) from exc
-            return await parser.parse(keyword, match)
+            result = await parser.parse(keyword, match)
+        else:
+            matched = self._match_text(url)
+            if matched is None:
+                raise UnsupportedLinkError(f"未匹配到支持的解析器: {url}")
+            keyword, match = matched
+            result = await self._parser_map[keyword].parse(keyword, match)
+        self._apply_long_text(result)
+        return result
 
-        matched = self._match_text(url)
-        if matched is None:
-            raise UnsupportedLinkError(f"未匹配到支持的解析器: {url}")
-        keyword, match = matched
-        return await self._parser_map[keyword].parse(keyword, match)
+    def _apply_long_text(self, result: ParseResult) -> None:
+        """Apply the shared card and forward rule to every platform.
+
+        A parser that declares ``card_text_limit`` in its own config wins over the
+        global send setting. Truncation stays on when the preview card is disabled:
+        the body must still be split every 1200 characters, or QQ cuts it off.
+        """
+        parser = self._parsers.get(result.platform.name)
+        platform_limit = getattr(getattr(parser, "mycfg", None), "card_text_limit", None)
+        global_limit = getattr(self._config.send, "card_text_limit", None)
+        # An old config without the key reads None; it is not 0, which means no limit.
+        if global_limit is None:
+            global_limit = CARD_TEXT_LIMIT
+        limit = global_limit if platform_limit is None else int(platform_limit)
+        apply_long_text_rule(result, limit=int(limit))
 
     async def load_media(
         self,
@@ -388,6 +407,9 @@ class ParserService:
                     # so repeated identical cards do not re-query the platform.
                     self._debouncer.record(session_id, link_key)
                 return None
+            # The chat entry point must apply the long-text rule too, not just the
+            # WebUI and public API paths that go through parse_url.
+            self._apply_long_text(result)
             resource_id = self._get_resource_id(result)
             resource_key = f"res:{resource_id}"
             with self._debouncer.claim(session_id, resource_key) as resource_claimed:

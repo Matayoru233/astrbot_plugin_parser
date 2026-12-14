@@ -70,6 +70,19 @@ class SendGroup:
     """Include or skip the preview card, or use the sender default when None."""
     combined_video: VideoContent | None = None
     """Optional video to use in place of this group's live photo clips."""
+    send_text: bool | None = None
+    """Whether to add ``result.title`` / ``result.text`` as chat messages.
+
+    ``None`` keeps the default: only the first group adds them, and only when the
+    card did not already show them. A music group that sends media only passes
+    ``False``, so album and title metadata do not become a separate text message.
+    """
+    card: "ParseResult | None" = None
+    """Card content for this group; the outer result is used when this is None.
+
+    Used when one post needs more than one card, such as the original and the
+    translated card of a Pixiv novel.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +134,19 @@ class ParseResult:
     """Top-level comments in display order."""
     comment_count: int | None = None
     """Total comment count reported by the platform."""
+    card_images: list[ImageContent] | None = None
+    """Images shown in the card.
+
+    When a long body is truncated, only the leading images go into the card as
+    thumbnails while ``contents`` keeps the full post for forwarding. ``None``
+    means the images in ``contents`` are used.
+    """
+    card_truncated: bool = False
+    """Whether the body was cut to fit the card.
+
+    When True the card is only a preview, and the full body and all images are
+    forwarded through ``contents`` and ``send_groups``.
+    """
 
     def iter_media_sources(self) -> Iterator[MediaSource]:
         """Yield sources from the post, its attachments, and any repost."""
@@ -129,6 +155,7 @@ class ParseResult:
             if result.author and result.author.avatar is not None:
                 yield result.author.avatar.origin
             for contents in (
+                result.card_images or (),
                 result.contents,
                 *(group.contents for group in result.send_groups),
             ):

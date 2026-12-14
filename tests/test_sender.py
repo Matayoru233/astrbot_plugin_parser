@@ -100,7 +100,9 @@ async def test_comments_appear_once_in_chat_delivery(
         load_avatar.assert_awaited_once()
         unavailable_avatar.assert_awaited_once()
     elif delivery == "media":
-        [[image], [comments]] = chains
+        # 卡片关闭时正文会补在媒体前，否则只有图片的平台会丢掉正文
+        [[body, image], [comments]] = chains
+        assert body.text == "Post body"
         assert isinstance(image, Image) and image.file == media_path.as_uri()
         assert comments.text == "评论\nBob（3 赞）：First reply"
     else:

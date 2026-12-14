@@ -332,6 +332,40 @@ class MessageSender:
         return [[nodes]]
 
     @staticmethod
+    def _result_text_segments(
+        result: ParseResult,
+        group: SendGroup,
+        index: int,
+        render_card: bool,
+    ) -> list[BaseMessageComponent]:
+        """Return the title and body that the card did not show.
+
+        A disabled or failed card would otherwise drop the body of platforms that
+        keep it in ``result.title`` / ``result.text``. Nothing is added while the
+        card is sent, so the same text does not appear twice.
+        """
+        if group.send_text is False:
+            return []
+        if group.send_text is None and (index != 0 or render_card):
+            return []
+        inline = {
+            content.text.strip()
+            for content in group.contents
+            if isinstance(content, TextContent) and content.text.strip()
+        }
+        values = (result.title,) if result.card_truncated else (
+            result.title,
+            result.text,
+        )
+        parts: list[str] = []
+        for value in values:
+            text = (value or "").strip()
+            if not text or text in inline or text in parts:
+                continue
+            parts.append(text)
+        return [Plain(text) for text in parts]
+
+    @staticmethod
     def _build_text_fallback(result: ParseResult) -> list[BaseMessageComponent]:
         lines: list[str] = []
         if result.header:
@@ -376,6 +410,9 @@ class MessageSender:
         delivery_chains: list[tuple[bool | None, list[list[BaseMessageComponent]]]] = []
         card_rendered = False
         for index, group in enumerate(groups):
+            # A group may carry its own card content, such as the original and the
+            # translated card of a Pixiv novel.
+            card_result = group.card if group.card is not None else result
             render_card = (
                 group.render_card
                 if group.render_card is not None
@@ -401,11 +438,12 @@ class MessageSender:
             segs: list[BaseMessageComponent] = []
             if render_card:
                 try:
-                    if image_path := await self.renderer.render_card(result):
+                    if image_path := await self.renderer.render_card(card_result):
                         segs.append(self._image_from_path(image_path))
                         card_rendered = True
                 except Exception:
                     logger.exception("Failed to prepare parser preview card")
+            segs.extend(self._result_text_segments(card_result, group, index, render_card))
             segs.extend(await self._build_segments(result, contents))
             if video_only:
                 segs = [segment for segment in segs if isinstance(segment, Video)]
