@@ -126,6 +126,7 @@ class ParserItem(ConfigNode):
     wait_timeout: int | None
     delete_after_fetch: bool | None
     nsfw: str | None
+    allow_r18: bool | None
     max_page: int | None
     image_send_mode: str | None
     send_blue_links: bool | None

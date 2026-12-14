@@ -812,6 +812,8 @@ class Renderer:
             title_height = len(title_lines) * self.fontset.title_font.line_height
             sections.append(TitleSectionData(height=title_height, lines=title_lines))
 
+        # Text comes before media, matching the fork's card order.
+        media_sections: list[SectionData] = []
         photos: list[ImageContent] = []
         has_photos = False
         for item in result.contents:
@@ -831,14 +833,14 @@ class Renderer:
                 photos,
             )
             if img_grid_section:
-                sections.append(img_grid_section)
+                media_sections.append(img_grid_section)
         elif photos and (
             cover_img := self._load_and_resize_cover(
                 await self._load_media(result, photos[0]),
                 content_width=content_width,
             )
         ):
-            sections.append(
+            media_sections.append(
                 CoverSectionData(height=cover_img.height, cover_img=cover_img)
             )
         for graphics_content in result.graphics_contents:
@@ -846,7 +848,7 @@ class Renderer:
                 result, graphics_content, content_width
             )
             if graphics_section:
-                sections.append(graphics_section)
+                media_sections.append(graphics_section)
 
         if result.text:
             body = [(False, result.text)]
@@ -886,6 +888,8 @@ class Renderer:
                         **extra,
                     )
                 )
+
+        sections.extend(media_sections)
 
         for item in result.contents:
             if not isinstance(item, (LinkContent, PollContent)):

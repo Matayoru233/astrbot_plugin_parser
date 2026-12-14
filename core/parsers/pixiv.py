@@ -314,6 +314,8 @@ class PixivParser(TranslateMixin, BaseParser):
         Returns:
             ``"ignore"`` for restricted content, otherwise ``None``.
         """
+        if getattr(self.mycfg, "allow_r18", False) is True:
+            return None
         try:
             restriction_level = int(x_restrict)
         except (TypeError, ValueError):
