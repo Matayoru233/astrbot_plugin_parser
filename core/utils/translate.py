@@ -7,10 +7,18 @@
 from __future__ import annotations
 
 import re
+from asyncio import timeout
 from typing import ClassVar
 
 from aiohttp import ClientTimeout
 from astrbot.api import logger
+
+_TRANSLATE_TIMEOUT = 30.0
+"""整次翻译（大模型 + 回退）的最长等待秒数；超时直接用原文，避免拖慢解析。
+
+思考型模型翻译一段推文实测约 14 秒（思考 token 占大头），留到 30 秒再放弃；
+原来的 12 秒会把正常的思考响应全判成超时，推文因此完全没有译文。
+"""
 
 
 class TranslateMixin:
@@ -207,11 +215,15 @@ class TranslateMixin:
             resp = await provider.text_chat(
                 prompt=text,
                 system_prompt=(
-                    "你是一名翻译。把用户给出的内容翻译成自然、通顺的简体中文，"
-                    "保留原文语气和口语感，不要翻译人名与标签（#hashtag）。\n"
+                    "你是一名翻译。把用户给出的内容完整翻译成自然、通顺的简体中文，"
+                    "保留原文语气和口语感。人名、昵称、组合名也要翻译成中文："
+                    "汉字姓名写成中文写法（如「前島ちゃん」→「前岛酱」），"
+                    "假名写的姓名、昵称按中文音译（如「あいちゃん」→「爱酱」），"
+                    "已有通用中文译名的用通用译名。\n"
+                    "#话题标签保留 # 号，标签里的外文同样翻成中文。\n"
                     "原文中若夹杂外文单词或短语（如产品名、技术术语），"
                     "请在中文译文中一并说明其含义，例如「Cursor（AI 编辑器）」；"
-                    "已经是通用的外文缩写或人名则保留原样。\n"
+                    "通用的外文缩写（如 AI、GPU）可保留原样。\n"
                     "第一行只输出原文语言的中文名称，格式严格为【语言：xxx】，"
                     "例如【语言：中文】或【语言：日文】，不要写其它内容；"
                     "从第二行开始输出译文本身，不要解释、不要加引号或前缀。"
@@ -268,15 +280,20 @@ class TranslateMixin:
         if not self._has_foreign_content(text):
             return None
 
-        if translated := await self._translate_by_llm(text):
-            body, lang = translated
-            # 模型没按格式标注语言时，回退按字符区判断
-            lang = lang or self._detect_language(text)
-        else:
-            translated = await self._translate_by_google(text)
-            if not translated:
-                return None
-            body, lang = translated
+        try:
+            async with timeout(_TRANSLATE_TIMEOUT):
+                if translated := await self._translate_by_llm(text):
+                    body, lang = translated
+                    # 模型没按格式标注语言时，回退按字符区判断
+                    lang = lang or self._detect_language(text)
+                else:
+                    translated = await self._translate_by_google(text)
+                    if not translated:
+                        return None
+                    body, lang = translated
+        except TimeoutError:
+            logger.debug("翻译超时（%.0fs），直接使用原文", _TRANSLATE_TIMEOUT)
+            return None
 
         # 译文与原文一致说明没有可译内容，不附译文（防重复显示）
         if body.strip() == text.strip():
