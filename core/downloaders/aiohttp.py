@@ -6,6 +6,7 @@ from functools import partial
 from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 import aiofiles
 from aiohttp import (
@@ -38,6 +39,8 @@ from .common import defer_media, download_http, sanitize_download_headers
 
 _RETRYABLE_4XX = frozenset({408, 425, 429})
 """4xx statuses that can change on a retry: timeout, too early, rate limited."""
+_UNSET = object()
+"""Sentinel for a request that should use the session's default proxy."""
 
 
 class AiohttpDownloader(BaseDownloader):
@@ -51,6 +54,9 @@ class AiohttpDownloader(BaseDownloader):
         trusted_hosts: HTTPS hosts allowed for media requests and redirects.
             Direct connections also require public addresses. A configured proxy
             resolves media hosts on behalf of the downloader.
+        direct_fallback: Retry once without the proxy when a proxied download
+            fails to connect. For sites reachable both ways when the local proxy
+            node is temporarily unavailable.
     """
 
     def __init__(
@@ -61,6 +67,7 @@ class AiohttpDownloader(BaseDownloader):
         proxy: str | None = None,
         timeout: ClientTimeout | None = None,
         trusted_hosts: tuple[str, ...] = (),
+        direct_fallback: bool = False,
     ) -> None:
         self.cfg = config
         # Account credentials must never travel with a media request.
@@ -69,6 +76,8 @@ class AiohttpDownloader(BaseDownloader):
         )
         self.proxy = proxy or None
         self._trusted_hosts = trusted_hosts
+        self.direct_fallback = direct_fallback
+        """代理连接失败时，是否改用直连再下载一次。"""
         self._timeout = (
             timeout
             if timeout is not None
@@ -176,10 +185,25 @@ class AiohttpDownloader(BaseDownloader):
             SizeLimitException: The decoded body exceeds the configured size.
             ZeroSizeException: The server declares an empty response.
         """
+        can_fallback = bool(self.proxy and self.direct_fallback)
+        # aiohttp 的 proxy=None 仍沿用会话默认代理，空串才是强制直连。
+        attempts: tuple[Any, ...] = (_UNSET, "") if can_fallback else (_UNSET,)
+        last_error: ClientError | TimeoutError | None = None
+        for proxy in attempts:
+            try:
+                return await self._stream(url, path, headers=headers, proxy=proxy)
+            except (ClientError, TimeoutError) as exc:
+                last_error = exc
+        raise last_error or ClientError("媒体下载失败")
 
-        async with self.client.get(
-            url, headers=headers, allow_redirects=True
-        ) as response:
+    async def _stream(
+        self, url: str, path: Path, *, headers: dict[str, str], proxy: Any
+    ) -> str | None:
+        """流式写入一个响应到临时路径；proxy 为 _UNSET 时沿用会话默认代理。"""
+        kwargs: dict[str, Any] = {"headers": headers, "allow_redirects": True}
+        if proxy is not _UNSET:
+            kwargs["proxy"] = proxy
+        async with self.client.get(url, **kwargs) as response:
             if 400 <= response.status < 500 and response.status not in _RETRYABLE_4XX:
                 # A rejected request will not succeed on a retry, so fail fast
                 # instead of sending the same request again.
