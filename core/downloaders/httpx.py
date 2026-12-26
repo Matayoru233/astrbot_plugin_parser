@@ -12,7 +12,7 @@ from ..constants import COMMON_HEADER
 from ..exception import ContentUnavailableError, SizeLimitException
 from ..models import MediaSource
 from .base import BaseDownloader
-from .common import download_http
+from .common import download_http, sanitize_download_headers
 
 
 class HttpxDownloader(BaseDownloader):
@@ -32,7 +32,10 @@ class HttpxDownloader(BaseDownloader):
         proxy: str | None = None,
     ) -> None:
         self.cfg = config
-        self.default_headers = (COMMON_HEADER if headers is None else headers).copy()
+        # Account credentials must never travel with a media request.
+        self.default_headers = sanitize_download_headers(
+            COMMON_HEADER if headers is None else headers
+        )
         self.proxy = proxy or None
         self._client: httpx.AsyncClient | None = None
 
@@ -62,6 +65,7 @@ class HttpxDownloader(BaseDownloader):
         default_suffix: str = "",
         headers: dict[str, str] | None = None,
         backup_urls: tuple[str, ...] = (),
+        allow_sensitive: bool = False,
     ) -> MediaSource:
         """Create a deferred HTTP(S) media download.
 
@@ -71,11 +75,17 @@ class HttpxDownloader(BaseDownloader):
             default_suffix: Extension to use when format information is unavailable.
             headers: Request headers that replace the downloader defaults.
             backup_urls: Alternate URLs for the same media in preference order.
+            allow_sensitive: Keep credential headers such as Cookie/Authorization
+                when explicitly required by a platform media endpoint.
 
         Returns:
             The media source for the cached file.
         """
-        request_headers = self.default_headers if headers is None else headers
+        request_headers = (
+            self.default_headers
+            if headers is None
+            else sanitize_download_headers(headers, allow_sensitive=allow_sensitive)
+        )
         return download_http(
             url,
             self.cfg.temp_dir,

@@ -237,6 +237,7 @@ async def write_mp4_with_aac_lc(
     video_args = (
         ("-c:v", "libx264", "-pix_fmt", "yuv420p") if encode_h264 else ("-c:v", "copy")
     )
+    partial_path = output.with_name(f".{uuid4().hex}.part{output.suffix}")
     process = await asyncio.create_subprocess_exec(
         "ffmpeg",
         "-nostdin",
@@ -255,20 +256,24 @@ async def write_mp4_with_aac_lc(
         "-movflags",
         "+faststart",
         *duration_args,
-        str(output),
+        str(partial_path),
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        _, stderr = await process.communicate()
-    except asyncio.CancelledError:
-        with suppress(ProcessLookupError):
-            process.kill()
-        await process.communicate()
-        raise
-    if process.returncode != 0 or not output.is_file():
-        details = stderr[:500].decode(errors="replace").strip()
-        raise RuntimeError(f"FFmpeg could not write {output.name}: {details}")
+        try:
+            _, stderr = await process.communicate()
+        except asyncio.CancelledError:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+            raise
+        if process.returncode != 0 or not partial_path.is_file():
+            details = stderr[:500].decode(errors="replace").strip()
+            raise RuntimeError(f"FFmpeg could not write {output.name}: {details}")
+        partial_path.replace(output)
+    finally:
+        partial_path.unlink(missing_ok=True)
 
 
 async def transcode_video_audio_to_lc(path: Path) -> Path:

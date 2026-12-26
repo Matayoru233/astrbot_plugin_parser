@@ -11,7 +11,7 @@ from ..config import PluginConfig
 from ..exception import ContentUnavailableError, SizeLimitException
 from ..models import MediaSource
 from .base import BaseDownloader
-from .common import download_http
+from .common import download_http, sanitize_download_headers
 
 
 class CurlCffiDownloader(BaseDownloader):
@@ -34,7 +34,10 @@ class CurlCffiDownloader(BaseDownloader):
         impersonate: BrowserTypeLiteral = "chrome",
     ) -> None:
         self.cfg = config
-        self.default_headers = headers.copy() if headers is not None else None
+        # Account credentials must never travel with a media request.
+        self.default_headers = (
+            sanitize_download_headers(headers) if headers is not None else None
+        )
         self.proxy = proxy or None
         self.impersonate: BrowserTypeLiteral = impersonate
         self._client: AsyncSession[Response] | None = None
@@ -74,6 +77,7 @@ class CurlCffiDownloader(BaseDownloader):
         headers: dict[str, str] | None = None,
         impersonate: BrowserTypeLiteral | None = None,
         backup_urls: tuple[str, ...] = (),
+        allow_sensitive: bool = False,
     ) -> MediaSource:
         """Create a source that streams the URL to disk on demand.
 
@@ -84,11 +88,17 @@ class CurlCffiDownloader(BaseDownloader):
             headers: Request headers to use in place of the downloader defaults.
             impersonate: Browser profile to use in place of the session default.
             backup_urls: Alternate media URLs in preference order.
+            allow_sensitive: Keep credential headers such as Cookie/Authorization
+                when explicitly required by a platform media endpoint.
 
         Returns:
             The media source for the cached file.
         """
-        request_headers = self.default_headers if headers is None else headers
+        request_headers = (
+            self.default_headers
+            if headers is None
+            else sanitize_download_headers(headers, allow_sensitive=allow_sensitive)
+        )
         return download_http(
             url,
             self.cfg.temp_dir,

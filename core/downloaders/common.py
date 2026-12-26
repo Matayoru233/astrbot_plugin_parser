@@ -1,7 +1,7 @@
 """Provide deferred media sources and shared HTTP download logic."""
 
 from asyncio import Lock, sleep, to_thread
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from functools import partial, wraps
 from inspect import signature
 from mimetypes import guess_type
@@ -16,6 +16,7 @@ from ..exception import (
     ContentUnavailableError,
     DownloadException,
     DownloadLimitException,
+    HttpStatusError,
     SizeLimitException,
     ZeroSizeException,
 )
@@ -23,6 +24,28 @@ from ..models import MediaSource
 from ..utils.media_files import detect_file_suffix, generate_file_name
 
 _cache_locks: WeakValueDictionary[Path, Lock] = WeakValueDictionary()
+
+_SENSITIVE_HEADERS = frozenset(
+    {"cookie", "set-cookie", "authorization", "proxy-authorization"}
+)
+
+
+def sanitize_download_headers(
+    headers: Mapping[str, str], *, allow_sensitive: bool = False
+) -> dict[str, str]:
+    """Strip account credentials before a header set is used for media.
+
+    A media host never needs the account session, and a third-party host that
+    receives a Cookie or Authorization header can replay it. Callers that talk to
+    a platform API rather than a media host can pass ``allow_sensitive=True``.
+    """
+    if allow_sensitive:
+        return dict(headers)
+    return {
+        name: value
+        for name, value in headers.items()
+        if name.lower() not in _SENSITIVE_HEADERS
+    }
 
 
 def defer_media(
@@ -55,6 +78,7 @@ def defer_media(
             arguments = download_signature.bind(*args, **kwargs).arguments
             url = arguments["url"]
             backups = arguments.get("backup_urls", ())
+            suggested_name = arguments.get("download_filename") or ""
             if fallback_errors and backups:
 
                 async def load_with_backups() -> Path:
@@ -68,7 +92,11 @@ def defer_media(
                     )
 
                 load = load_with_backups
-            return MediaSource.from_url(url, load) if direct_url else MediaSource(load)
+            return (
+                MediaSource.from_url(url, load, filename=suggested_name)
+                if direct_url
+                else MediaSource(load, filename=suggested_name)
+            )
 
         return wrapper
 
@@ -136,6 +164,7 @@ async def download_http(
     transfer: Callable[[str, Path], Awaitable[str | None]],
     *,
     file_name: str | None = None,
+    download_filename: str = "",
     default_suffix: str = "",
     retries: int,
     retryable_errors: tuple[type[Exception], ...],
@@ -216,9 +245,9 @@ async def download_http(
                 cache_candidate,
                 retries=retries,
                 retryable_errors=retryable_errors,
-                fallback_errors=(ContentUnavailableError,),
+                fallback_errors=(ContentUnavailableError, HttpStatusError),
             )
-        except ContentUnavailableError as exc:
+        except (ContentUnavailableError, HttpStatusError) as exc:
             raise DownloadException() from exc
         except retryable_errors as exc:
             raise DownloadException() from exc

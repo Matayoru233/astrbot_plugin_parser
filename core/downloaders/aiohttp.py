@@ -6,6 +6,7 @@ from functools import partial
 from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 import aiofiles
 from aiohttp import (
@@ -25,6 +26,7 @@ from ..config import PluginConfig
 from ..constants import COMMON_HEADER
 from ..exception import (
     ContentUnavailableError,
+    HttpStatusError,
     RedirectException,
     SizeLimitException,
     ZeroSizeException,
@@ -34,7 +36,17 @@ from ..utils.media_files import generate_file_name
 from ..utils.transcode import merge_av
 from ..utils.url import is_trusted_https_url
 from .base import BaseDownloader
-from .common import defer_media, download_candidates, download_http
+from .common import (
+    defer_media,
+    download_candidates,
+    download_http,
+    sanitize_download_headers,
+)
+
+_RETRYABLE_4XX = frozenset({408, 425, 429})
+"""4xx statuses that can change on a retry: timeout, too early, rate limited."""
+_UNSET = object()
+"""Sentinel for a request that should use the session's default proxy."""
 
 
 class AiohttpDownloader(BaseDownloader):
@@ -60,12 +72,17 @@ class AiohttpDownloader(BaseDownloader):
         timeout: ClientTimeout | None = None,
         trusted_hosts: tuple[str, ...] = (),
         preserve_url_encoding: bool = False,
+        direct_fallback: bool = False,
     ) -> None:
         self.cfg = config
-        self.default_headers = (COMMON_HEADER if headers is None else headers).copy()
+        # Account credentials must never travel with a media request.
+        self.default_headers = sanitize_download_headers(
+            COMMON_HEADER if headers is None else headers
+        )
         self.proxy = proxy or None
         self._trusted_hosts = trusted_hosts
         self._preserve_url_encoding = preserve_url_encoding
+        self.direct_fallback = direct_fallback
         self._timeout = (
             timeout
             if timeout is not None
@@ -117,30 +134,39 @@ class AiohttpDownloader(BaseDownloader):
         url: str,
         *,
         file_name: str | None = None,
+        download_filename: str = "",
         default_suffix: str = "",
         headers: dict[str, str] | None = None,
         backup_urls: tuple[str, ...] = (),
         retries: int | None = None,
+        allow_sensitive: bool = False,
     ) -> MediaSource:
         """Create a deferred download for a direct media URL.
 
         Args:
             url: Primary media URL.
             file_name: Cache filename, generated from the URL when omitted.
+            download_filename: Suggested filename exposed to chat/WebUI attachments.
             default_suffix: Extension to use when other format information is unavailable.
             headers: Request headers that replace downloader defaults.
             backup_urls: Alternate URLs in preference order.
             retries: Retry limit, defaulting to the configured network limit.
+            allow_sensitive: Keep Cookie and Authorization from ``headers``.
 
         Returns:
             The media source for the cached file.
         """
-        request_headers = self.default_headers if headers is None else headers
+        request_headers = (
+            self.default_headers
+            if headers is None
+            else sanitize_download_headers(headers, allow_sensitive=allow_sensitive)
+        )
         return download_http(
             url,
             self.cfg.temp_dir,
             partial(self._download_once, headers=request_headers),
             file_name=file_name,
+            download_filename=download_filename,
             default_suffix=default_suffix,
             retries=self.cfg.network.download_retry_times
             if retries is None
@@ -177,11 +203,39 @@ class AiohttpDownloader(BaseDownloader):
         """
 
         request_url = URL(url, encoded=True) if self._preserve_url_encoding else url
-        async with self.client.get(
-            request_url, headers=headers, allow_redirects=True
-        ) as response:
+        can_fallback = bool(self.proxy and self.direct_fallback)
+        attempts: tuple[Any, ...] = (_UNSET, "") if can_fallback else (_UNSET,)
+        last_error: ClientError | TimeoutError | None = None
+        for proxy in attempts:
+            try:
+                return await self._stream(
+                    request_url,
+                    path,
+                    headers=headers,
+                    max_size=max_size,
+                    proxy=proxy,
+                )
+            except (ClientError, TimeoutError) as exc:
+                last_error = exc
+        raise last_error or ClientError("媒体下载失败")
+
+    async def _stream(
+        self,
+        request_url: Any,
+        path: Path,
+        *,
+        headers: dict[str, str],
+        max_size: int | None,
+        proxy: Any,
+    ) -> str | None:
+        kwargs: dict[str, Any] = {"headers": headers, "allow_redirects": True}
+        if proxy is not _UNSET:
+            kwargs["proxy"] = proxy
+        async with self.client.get(request_url, **kwargs) as response:
             if response.status in {404, 410}:
                 raise ContentUnavailableError("Media URL is unavailable")
+            if 400 <= response.status < 500 and response.status not in _RETRYABLE_4XX:
+                raise HttpStatusError(response.status, response.reason or "")
             response.raise_for_status()
             content_length = (
                 response.content_length
