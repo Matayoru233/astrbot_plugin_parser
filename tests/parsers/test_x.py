@@ -348,16 +348,20 @@ async def test_gif_uses_direct_mp4_when_formats_are_missing(
     [
         (401, None, "帖子不存在或不可见"),
         (404, None, "帖子不存在或不可见"),
-        (429, None, "FxTwitter 接口限流"),
-        (200, {"code": 429}, "FxTwitter 接口限流"),
-        (200, {"code": 200, "status": None}, "无效的帖子数据"),
+        (429, None, "多个解析源均无响应"),
+        (200, {"code": 429}, "多个解析源均无响应"),
+        (200, {"code": 200, "status": None}, "多个解析源均无响应"),
     ],
 )
 async def test_status_reports_upstream_errors(
     make_parser, http, response, status, payload, message
 ):
     parser = make_parser(XParser)
-    http.get.side_effect = [response(payload, status=status)]
+    http.get.side_effect = [
+        response(payload, status=status),
+        response(None, status=503),
+    ]
+    http.post.side_effect = [response(None, status=503)]
 
     with pytest.raises(ParseException, match=message):
         await parser.parse(*parser.search_url(CASES["x"]["text"].url))

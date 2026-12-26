@@ -76,6 +76,8 @@ BLOCKED_PCDN_DOMAINS = (
     "mountaintoys.cn",
     "nexusedgeio.com",
     "ahdohpiechei.com",
+    # 第三方 PCDN 节点：分片常下到一半被掐断（ContentLengthError）
+    "solseed.cn",
 )
 
 _VIDEO_PAGE_QUERY = (
@@ -761,7 +763,16 @@ class BilibiliParser(BaseParser):
             result = await self._parse_opus_obj(dynamic.turn_to_opus())
             result.url = f"https://t.bilibili.com/{dynamic_id}"
             return result
-        dynamic_info = convert(await dynamic.get_info(), DynamicData).item
+        try:
+            info = await dynamic.get_info()
+        except ApiException as exc:
+            text = str(exc)
+            if any(code in text for code in ("-412", "-352", "-101")):
+                raise ParseException(
+                    "B站动态被风控拦截：请在插件设置里填写 B站 Cookie（SESSDATA）后重试"
+                ) from exc
+            raise ParseException(f"获取 B站动态失败: {exc}") from exc
+        dynamic_info = convert(info, DynamicData).item
         result = await self._parse_dynamic_info(dynamic_info)
         if (
             dynamic_info.type == "DYNAMIC_TYPE_FORWARD"
@@ -944,6 +955,13 @@ class BilibiliParser(BaseParser):
                 contents.extend(items)
         if trailing_text := current_text.strip():
             contents.append(TextContent(trailing_text))
+        if not contents:
+            if notice := opus_data.notice:
+                # 如「请跳转至APP内查看完整内容」：平台未下发正文，
+                # 不能只发一张只有标题的空卡片，改为把平台提示放进正文。
+                contents.append(TextContent(f"B站提示：{notice}，无法解析正文"))
+            else:
+                raise ContentUnavailableError("B站图文内容为空")
         item = opus_info.get("item")
         basic = item.get("basic") if isinstance(item, dict) else None
         stats = next(
@@ -986,8 +1004,12 @@ class BilibiliParser(BaseParser):
         self, basic: object, *, reported_total: int | None
     ) -> tuple[list[Comment], int | None, CommentThread | None]:
         if isinstance(basic, dict):
-            oid = parse_comment_count(basic.get("rid_str"))
             kind = parse_comment_count(basic.get("comment_type"))
+            # 新版图文动态（comment_type=17）的评论 oid 是 comment_id_str（即 opus id），
+            # rid_str 是旧动态 id，拿去请求评论会被 B 站以 -404 拒绝。
+            oid = parse_comment_count(
+                basic.get("comment_id_str")
+            ) or parse_comment_count(basic.get("rid_str"))
             if oid and kind in (1, 11, 12, 17):
                 return await self._fetch_comments(
                     oid, CommentResourceType(kind), reported_total=reported_total

@@ -15,7 +15,7 @@ from ...cache import Page, PagePosition
 from ...config import PluginConfig
 from ...constants import ANDROID_HEADER, COMMON_HEADER, IOS_HEADER
 from ...downloaders import AiohttpDownloader
-from ...exception import ContentUnavailableError
+from ...exception import ContentUnavailableError, LoginRequiredError
 from ...login.qr import QRLogin
 from ...models import (
     Author,
@@ -48,9 +48,11 @@ from ...utils.webpage import fetch_public_page, read_page_body
 from ..base import BaseParser, ParseException, Platform, handle
 from .live import find_live_room
 from .login import DouyinLoginProvider
+from .mobile import DouyinMobileClient, parse_share_author_uid
 from .search import DouyinSearchClient
 from .video import (
     RouterData,
+    StoryFilteredError,
     VideoData,
     WorkDetail,
     author_identity,
@@ -116,6 +118,11 @@ class DouyinParser(BaseParser):
             platform=self.platform,
             cover_source=self._search_cover_source,
         )
+        self.mobile_client = DouyinMobileClient(
+            lambda: self.session,
+            self.cookiejar,
+            device_path=config.cookie_dir / "douyin_mobile_device.json",
+        )
         self.sticker_downloader = AiohttpDownloader(
             config,
             proxy=self.proxy,
@@ -142,10 +149,14 @@ class DouyinParser(BaseParser):
         """
         return await self.search_client.search_videos(keyword, page=page, count=count)
 
-    def _search_cover_source(self, url: str) -> MediaSource:
+    def _search_cover_source(
+        self, url: str, *, backup_urls: tuple[str, ...] = ()
+    ) -> MediaSource:
         headers = self._sync_headers_for_url(url)
         headers["Referer"] = "https://www.douyin.com/"
-        return self.downloader.download(url, default_suffix=".jpg", headers=headers)
+        return self.downloader.download(
+            url, default_suffix=".jpg", headers=headers, backup_urls=backup_urls
+        )
 
     def _sync_headers_for_url(
         self, url: str, *, base_headers: dict[str, str] | None = None
@@ -317,7 +328,9 @@ class DouyinParser(BaseParser):
         "jingxuan.douyin",
         r"jingxuan\.douyin.com/m/(?P<ty>slides|video|note)/(?P<vid>\d+)",
     )
-    async def _parse_douyin(self, searched: re.Match[str]):
+    async def _parse_douyin(
+        self, searched: re.Match[str], *, author_uid: str | None = None
+    ):
         ty = searched.groupdict().get("ty") or "video"
         vid = searched.group("vid")
         logger.debug(f"[抖音] 解析类型: {ty}, ID: {vid}")
@@ -330,9 +343,95 @@ class DouyinParser(BaseParser):
 
         try:
             return await self.parse_video(share_url, work_id=vid)
+        except StoryFilteredError as e:
+            logger.info(f"[抖音] 作品 {vid} 为限时日常（{e}），改用移动端接口解析")
+            return await self._parse_story(vid, author_uid)
         except ParseException as e:
             logger.warning(f"[抖音] canonical share 页解析失败 {share_url}, 错误: {e}")
             raise ParseException("分享已删除或资源直链提取失败, 请稍后再试") from e
+
+    async def _parse_story(
+        self, work_id: str, author_uid: str | None
+    ) -> "Post":
+        """Resolve a story work through the mobile API when the web page hides it."""
+        if not author_uid:
+            raise ParseException(
+                "该作品是抖音限时日常，网页分享页不返回内容；请使用抖音 App 分享的短链接再试"
+            )
+        if not self.mobile_client.has_login():
+            raise LoginRequiredError(
+                "解析抖音限时日常需要登录态，请先在解析器配置中填写已登录的抖音 Cookie"
+            )
+        try:
+            return await self.parse_story(author_uid, work_id)
+        except ParseException as e:
+            logger.warning(f"[抖音] 限时日常移动端解析失败 {work_id}, 错误: {e}")
+            raise ParseException(f"限时日常解析失败，可能已过期或不可见: {e}") from e
+
+    async def parse_story(self, author_uid: str, work_id: str) -> "Post":
+        """Parse a 25-hour story through Douyin's signed mobile story API.
+
+        Args:
+            author_uid: Author uid carried by the short-link redirect.
+            work_id: Story work id to look up among the author's active stories.
+
+        Returns:
+            A Post built from the mobile story item.
+        """
+        video_data = await self.mobile_client.find_story(author_uid, work_id)
+        if video_data is None:
+            raise ParseException("未在该用户的限时日常列表中找到该作品（可能已过期）")
+        return self._story_result(video_data, work_id=work_id)
+
+    def _story_result(
+        self, video_data: VideoData, *, work_id: str | None = None
+    ) -> "Post":
+        media_headers = self._build_media_headers("https://www.douyin.com/")
+        contents: list[Content] = []
+        if video_data.images:
+            if gallery := self._build_gallery(video_data, media_headers):
+                contents.append(gallery)
+        elif video_data.video and (video_url := video_data.video_url):
+            cover_url = video_data.cover_url
+            contents.append(
+                VideoContent(
+                    self.downloader.download(
+                        video_url, default_suffix=".mp4", headers=media_headers
+                    ),
+                    cover=self.downloader.download(
+                        cover_url, default_suffix=".jpg", headers=media_headers
+                    )
+                    if cover_url
+                    else None,
+                    duration=max(0, video_data.video.duration) / 1000,
+                )
+            )
+        avatar_url = video_data.author.avatar_url
+        author_id, profile_url = author_identity(
+            video_data.author.uid, video_data.author.sec_uid
+        )
+        author = Author(
+            video_data.author.nickname,
+            avatar=self.downloader.download(
+                avatar_url, default_suffix=".jpg", headers=media_headers
+            )
+            if avatar_url
+            else None,
+            source_id=author_id,
+            profile_url=profile_url,
+        )
+        wid = work_id or video_data.aweme_id
+        return Post(
+            platform=self.platform,
+            source_id=wid,
+            url=f"https://www.douyin.com/video/{wid}" if wid else "",
+            title=video_data.desc,
+            author=author,
+            contents=contents,
+            timestamp=video_data.create_time,
+            tags=work_tags(video_data.text_extra),
+            **work_counts(video_data.statistics),
+        )
 
     @classmethod
     def _build_iesdouyin_url(cls, ty: str, vid: str) -> str:
@@ -433,6 +532,9 @@ class DouyinParser(BaseParser):
             raise ParseException(f"无法重定向 URL: {url}")
 
         keyword, searched = self.search_url(redirect_url)
+        author_uid = parse_share_author_uid(redirect_url)
+        if author_uid and keyword == "iesdouyin":
+            return await self._parse_douyin(searched, author_uid=author_uid)
         return await self.parse(keyword, searched)
 
     async def parse_video(self, url: str, *, work_id: str | None = None) -> "Post":

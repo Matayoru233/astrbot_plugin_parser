@@ -109,6 +109,12 @@ class Top(Struct):
     display: TopDisplay | None = None
 
 
+class ItemNull(Struct):
+    """内容不可见模块（如「请跳转至APP内查看完整内容」）"""
+
+    text: str | None = None
+
+
 class Module(Struct):
     """图文动态模块"""
 
@@ -116,6 +122,7 @@ class Module(Struct):
     module_author: Author | None = None
     module_content: Content | None = None
     module_top: Top | None = None
+    module_item_null: ItemNull | None = None
     module_stat: dict[str, Any] | None = None
 
 
@@ -134,6 +141,9 @@ class Info(Struct):
     basic: Basic | None = None
 
 
+_PAGE_TITLE_SUFFIX = " - 哔哩哔哩"
+
+
 class OpusItem(Struct):
     """图文动态项目"""
 
@@ -141,15 +151,29 @@ class OpusItem(Struct):
 
     @property
     def title(self) -> str | None:
-        """图文动态标题（过滤网页页标题样板「{作者}的动态 - 哔哩哔哩」）"""
+        """图文动态标题（过滤网页页标题样板「{作者}的动态 - 哔哩哔哩」和后缀）"""
         title = self.item.basic.title if self.item.basic else None
         if not title:
             return None
         try:
             name = self.author.name
         except StopIteration:
-            return title
-        return None if title == f"{name}的动态 - 哔哩哔哩" else title
+            return title.removesuffix(_PAGE_TITLE_SUFFIX)
+        if title == f"{name}的动态 - 哔哩哔哩":
+            return None
+        return title.removesuffix(_PAGE_TITLE_SUFFIX)
+
+    @property
+    def notice(self) -> str | None:
+        """平台在内容不可见时给出的提示（如「请跳转至APP内查看完整内容」）"""
+        for module in self.item.modules:
+            if module.module_type != "MODULE_TYPE_ITEM_NULL":
+                continue
+            if module.module_item_null and (
+                text := (module.module_item_null.text or "").strip()
+            ):
+                return text
+        return None
 
     @property
     def author(self) -> Author:

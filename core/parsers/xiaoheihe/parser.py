@@ -168,8 +168,9 @@ class XiaoheiheParser(BaseParser):
                 ImageContent,
             )
         ]
+        video_send_mode = self._video_send_mode()
         video_content = self._build_video_content(link)
-        if video_content is not None:
+        if video_content is not None and video_send_mode != "none":
             body_contents.append(video_content)
 
         comments, reported_total, comment_thread = await self._initial_comments(
@@ -321,7 +322,14 @@ class XiaoheiheParser(BaseParser):
             if (votes := parse_comment_count(stats.get("score_comment"))) is not None:
                 rating["vote_count"] = votes
         image_urls = game.extract_game_images(game_root, html_text)
-        video_entries = game.extract_game_videos(game_root, html_text)
+        video_send_mode = self._video_send_mode()
+        all_video_entries = game.extract_game_videos(game_root, html_text)
+        if video_send_mode == "none":
+            video_entries: list[tuple[str, str | None]] = []
+        elif video_send_mode == "all":
+            video_entries = all_video_entries
+        else:
+            video_entries = all_video_entries[:1]
 
         text_content = TextContent(desc) if desc else None
 
@@ -550,6 +558,10 @@ class XiaoheiheParser(BaseParser):
             else None,
             description=" · ".join(desc_parts),
         )
+
+    def _video_send_mode(self) -> str:
+        """Read the normalized video send mode for this parser."""
+        return str(getattr(self.mycfg, "video_send_mode", "first") or "first").lower()
 
     def _build_video_content(self, link: dict[str, Any]):
         if not link.get("has_video"):

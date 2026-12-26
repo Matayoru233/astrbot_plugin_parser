@@ -218,6 +218,7 @@ async def test_shared_session_does_not_keep_response_cookies(make_parser_config)
 @pytest.mark.asyncio
 async def test_game_keeps_all_distinct_videos(make_parser, http, response, downloader):
     parser = make_parser(XiaoheiheParser)
+    parser.mycfg.video_send_mode = "all"
     first = "https://videoheybox.max-c.com/intro.mp4"
     second = "https://videoheybox.max-c.com/gameplay.m3u8"
     third = "https://videoheybox.max-c.com/trailer.mp4"

@@ -291,6 +291,14 @@ class PixivHelper:
         return "\n".join(parts)
 
     @staticmethod
+    def clean_novel_text(text: str) -> str:
+        text = text.replace("[newpage]", "\n\n---\n\n")
+        text = re.sub(r"\[\[jumpuri:\s*([^>]+?)\s*>[^\]]*\]\]", r"\1", text)
+        text = re.sub(r"\[\[rb:\s*([^>]+?)\s*>[^\]]*\]\]", r"\1", text)
+        text = re.sub(r"\[\[jump:[^\]]*\]\]", "", text)
+        return text
+
+    @staticmethod
     def parse_timestamp(date_str: object) -> int | None:
         if not isinstance(date_str, str) or not date_str:
             return None
@@ -545,7 +553,7 @@ class PixivParser(BaseParser):
         return gif_path
 
     def _nsfw_action(self, x_restrict: Any) -> str | None:
-        """Block Pixiv R18 and R18G works before media downloads.
+        """Block Pixiv R18 and R18G works before media downloads unless allowed.
 
         Args:
             x_restrict: Pixiv's content restriction level. Missing or invalid
@@ -554,6 +562,8 @@ class PixivParser(BaseParser):
         Returns:
             ``"ignore"`` for restricted content, otherwise ``None``.
         """
+        if getattr(self.mycfg, "allow_r18", False) is True:
+            return None
         try:
             restriction_level = int(x_restrict)
         except (TypeError, ValueError):
@@ -676,6 +686,8 @@ class PixivParser(BaseParser):
         extra: dict[str, Any] = {}
         if character_count > 0:
             extra["info"] = f"字数: {character_count}"
+        extra["pixiv_novel_id"] = nid
+        extra["pixiv_novel_text"] = novel_text
 
         comments, comment_count, comment_thread = await self._fetch_comments(
             nid, body, novel=True

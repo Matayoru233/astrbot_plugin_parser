@@ -222,17 +222,43 @@ class VideoData(Struct):
             return choice(self.video.cover.url_list)
         return None
 
+    @property
+    def video_url(self) -> str | None:
+        if self.video and self.video.play_addr and self.video.play_addr.url_list:
+            return self.video.play_addr.url_list[0].replace("playwm", "play")
+        return None
+
+
+class StoryFilteredError(ParseException):
+    """The web share page hid a story work behind Douyin's web filter."""
+
 
 class WorkDetail(Struct):
     aweme_detail: VideoData | None = None
 
 
+class FilterItem(Struct):
+    aweme_id: str | None = None
+    filter_reason: str | None = None
+
+
 class VideoInfoRes(Struct):
     item_list: list[VideoData] = field(default_factory=list)
+    filter_list: list[FilterItem] | None = None
+    status_code: int = 0
+
+    @property
+    def story_filter_reason(self) -> str | None:
+        for entry in self.filter_list or ():
+            if entry.filter_reason and "story" in entry.filter_reason:
+                return entry.filter_reason
+        return None
 
     @property
     def video_data(self) -> VideoData:
         if len(self.item_list) == 0:
+            if reason := self.story_filter_reason:
+                raise StoryFilteredError(f"share page filtered story: {reason}")
             raise ParseException("can't find data in videoInfoRes")
         return choice(self.item_list)
 

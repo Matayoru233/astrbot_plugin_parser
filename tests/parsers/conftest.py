@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from inspect import iscoroutinefunction
 from pathlib import Path
 from sys import modules
 from types import SimpleNamespace
@@ -24,9 +25,21 @@ from data.plugins.astrbot_plugin_parser.core.parsers import BaseParser
 Parser = TypeVar("Parser", bound=BaseParser)
 
 
+def _sync_deferred(mock: Mock, cls: type) -> None:
+    """Restore sync mocks for @defer_media-wrapped methods on Python 3.13."""
+    for name in dir(cls):
+        if name.startswith("_") or not callable(getattr(cls, name, None)):
+            continue
+        if iscoroutinefunction(getattr(cls, name)):
+            continue
+        if isinstance(getattr(mock, name, None), AsyncMock):
+            setattr(mock, name, Mock())
+
+
 @pytest.fixture
 def downloader(tmp_path: Path) -> Mock:
     mock = Mock(spec=AiohttpDownloader)
+    _sync_deferred(mock, AiohttpDownloader)
     mock.download.return_value = MediaSource.from_path(tmp_path / "media")
     return mock
 
@@ -34,6 +47,7 @@ def downloader(tmp_path: Path) -> Mock:
 @pytest.fixture
 def ytdlp_downloader(tmp_path: Path) -> Mock:
     mock = Mock(spec=YtDlpDownloader)
+    _sync_deferred(mock, YtDlpDownloader)
     mock.download.return_value = MediaSource.from_path(tmp_path / "video.mp4")
     return mock
 

@@ -1,13 +1,19 @@
-"""Parse public X posts through FxTwitter."""
+"""Parse public X posts through FxTwitter, vxtwitter and XDown."""
 
+from base64 import urlsafe_b64decode
 from contextlib import suppress
 from datetime import UTC, datetime
 from html import escape as escape_html
+from json import loads
 from re import Match, escape, fullmatch, sub
+from time import monotonic
 from typing import Any, ClassVar
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
-from aiohttp import ClientError
+from aiohttp import ClientError, ClientTimeout
+from bs4 import BeautifulSoup, Tag
+
+from astrbot.api import logger
 
 from ..config import PluginConfig
 from ..downloaders import AiohttpDownloader
@@ -19,6 +25,7 @@ from ..models import (
     GalleryContent,
     ImageContent,
     MarkdownContent,
+    MediaSource,
     Platform,
     PollContent,
     PollOption,
@@ -35,14 +42,48 @@ from .base import BaseParser, handle
 
 _FXTWITTER_STATUS_URL = "https://api.fxtwitter.com/2/status"
 _FXTWITTER_CONVERSATION_URL = "https://api.fxtwitter.com/2/conversation"
+_VXTWITTER_STATUS_URL = "https://api.vxtwitter.com/i/status"
+_XDOWN_SEARCH_URL = "https://xdown.app/api/ajaxSearch"
+_FAILURE_MESSAGE = "推特解析失败：多个解析源均无响应，请稍后再试"
 _MEDIA_DOMAINS = ("twimg.com",)
+_XDOWN_MEDIA_DOMAINS = ("twimg.com", "xdown.app", "snapcdn.app")
 _POST_DOMAINS = ("x.com", "twitter.com")
+_XDOWN_HEADERS = {
+    "Accept": "application/json, text/plain, */*",
+    "Content-Type": "application/x-www-form-urlencoded",
+    "Origin": "https://xdown.app",
+    "Referer": "https://xdown.app/",
+}
+
+
+class _SourceUnavailable(Exception):
+    """解析源不可用（连接失败、非 200、无效数据），换下一个源。"""
 
 
 def _trusted_media_url(value: object) -> str | None:
     if isinstance(value, str) and is_trusted_https_url(value, _MEDIA_DOMAINS):
         return value
     return None
+
+
+def _xdown_token_url(href: str) -> str | None:
+    """从 XDown 的下载跳转链接里解出 token 内的原始媒体直链。"""
+    tokens = parse_qs(urlsplit(href).query).get("token")
+    if not tokens or tokens[0].count(".") < 2:
+        return None
+    payload = tokens[0].split(".")[1]
+    try:
+        data = loads(urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (ValueError, TypeError):
+        return None
+    url = data.get("url") if isinstance(data, dict) else None
+    return url if isinstance(url, str) and _trusted_media_url(url) else None
+
+
+def _xdown_media_url(href: str) -> str | None:
+    if url := _xdown_token_url(href):
+        return url
+    return href if is_trusted_https_url(href, _XDOWN_MEDIA_DOMAINS) else None
 
 
 class XParser(BaseParser):
@@ -52,8 +93,22 @@ class XParser(BaseParser):
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
-        self.downloader = AiohttpDownloader(config, proxy=self.proxy)
+        # 代理连不上时直连再试一次；连接阶段短超时，别让坏代理/被墙 CDN 把发送拖住
+        self.downloader = AiohttpDownloader(
+            config,
+            proxy=self.proxy,
+            direct_fallback=True,
+            timeout=ClientTimeout(
+                total=config.network.download_timeout,
+                sock_connect=10,
+                sock_read=30,
+            ),
+        )
         self._resources.push_async_callback(self.downloader.close)
+
+    def _download(self, url: str, suffix: str) -> MediaSource:
+        """X 的媒体下载不做额外重试：连不上时快速放弃，避免拖住整条消息。"""
+        return self.downloader.download(url, default_suffix=suffix, retries=0)
 
     @handle(
         "twitter.com",
@@ -71,37 +126,76 @@ class XParser(BaseParser):
     )
     async def _parse(self, searched: Match[str]) -> Post:
         post_id = searched["id"]
+        url = f"https://{searched[0]}"
+        started = monotonic()
+        # 三源依次兜底：任一个源挂了、限流或超时都换下一个，全挂才报错。
+        for name, source in (
+            ("fxtwitter", self._parse_fx),
+            ("vxtwitter", self._parse_vx),
+        ):
+            if (result := await source(post_id, url)) is not None:
+                logger.info(f"X 解析命中 {name}，耗时 {monotonic() - started:.1f}s")
+                return result
+        if (result := await self._parse_xdown(url)) is not None:
+            logger.info(f"X 解析命中 xdown，耗时 {monotonic() - started:.1f}s")
+            return result
+        raise ParseException(_FAILURE_MESSAGE)
+
+    async def _request(self, method: str, url: str, **kwargs: Any) -> tuple[int, Any]:
+        """直连优先，失败且配置了代理时再走代理兜底。
+
+        Returns:
+            (HTTP 状态码, JSON 数据)；非 200 响应不解析 JSON，数据为 None。
+
+        Raises:
+            _SourceUnavailable: 连接失败、超时、5xx 或响应不是合法 JSON。
+        """
+        # aiohttp 里 proxy=None 仍会用会话默认代理，空串才是强制直连。
+        proxies: tuple[str, ...] = ("", self.proxy) if self.proxy else ("",)
+        error: Exception | None = None
+        for proxy in proxies:
+            try:
+                send = self.session.get if method == "GET" else self.session.post
+                async with send(url, proxy=proxy, **kwargs) as response:
+                    if response.status >= 500:
+                        error = _SourceUnavailable(f"HTTP {response.status}")
+                        continue
+                    payload = await response.json() if response.status == 200 else None
+                    return response.status, payload
+            except (ClientError, TimeoutError, ValueError) as exc:
+                error = exc
+        raise _SourceUnavailable(str(error) if error else "请求失败")
+
+    async def _parse_fx(self, post_id: str, url: str) -> Post | None:
+        """主源 FxTwitter：正文、引用、投票与评论最完整。"""
         try:
-            async with self.session.get(
+            status, payload = await self._request(
+                "GET",
                 f"{_FXTWITTER_STATUS_URL}/{post_id}",
                 headers={"Accept": "application/json"},
                 allow_redirects=False,
-            ) as response:
-                code = response.status
-                payload = await response.json() if code == 200 else None
-        except (ClientError, TimeoutError) as exc:
-            raise ParseException("FxTwitter 请求失败") from exc
-        except ValueError as exc:
-            raise ParseException("FxTwitter 返回了无效的 JSON") from exc
+            )
+        except _SourceUnavailable as exc:
+            logger.debug(f"FxTwitter 请求失败: {exc}")
+            return None
 
-        if isinstance(payload, dict):
-            code = payload.get("code", code)
-        if code == 429:
-            raise ParseException("FxTwitter 接口限流，请稍后重试")
+        code = payload.get("code", status) if isinstance(payload, dict) else status
         if code in (401, 403, 404):
             raise ParseException("帖子不存在或不可见")
         if code != 200:
-            raise ParseException(f"FxTwitter 请求失败（状态码 {code}）")
+            logger.debug(f"FxTwitter 返回状态码 {code}，尝试下一个解析源")
+            return None
 
         match payload:
             case {"status": {"type": "status", "id": status_id} as post} if (
                 status_id == post_id
             ):
-                result = self._build_post(post, f"https://{searched[0]}")
+                result = self._build_post(post, url)
             case {"status": {"type": "tombstone"}}:
                 raise ParseException("帖子不存在或不可见")
             case _:
-                raise ParseException("FxTwitter 返回了无效的帖子数据")
+                logger.debug("FxTwitter 返回了无效的帖子数据，尝试下一个解析源")
+                return None
         match post.get("quote"):
             case {"type": "status", "id": str(quote_id)} as quote if (
                 quote_id.isdecimal()
@@ -118,9 +212,166 @@ class XParser(BaseParser):
                     )
                 )
         if not result.contents:
-            raise ParseException("帖子没有可解析的内容")
+            return None
         await self._add_comments(result, post_id)
         return result
+
+    async def _parse_vx(self, post_id: str, url: str) -> Post | None:
+        """次源 vxtwitter：一次请求拿到正文、作者与媒体直链。"""
+        try:
+            status, data = await self._request(
+                "GET",
+                f"{_VXTWITTER_STATUS_URL}/{post_id}",
+                headers={"Accept": "application/json"},
+            )
+        except _SourceUnavailable as exc:
+            logger.debug(f"vxtwitter 请求失败: {exc}")
+            return None
+        if status != 200 or not isinstance(data, dict) or data.get("error"):
+            logger.debug(f"vxtwitter 返回异常（状态码 {status}），尝试下一个解析源")
+            return None
+        return self._build_vx(data, url)
+
+    def _build_vx(self, data: dict[str, Any], url: str) -> Post | None:
+        media: list[ImageContent | VideoContent] = []
+        for entry in data.get("media_extended") or []:
+            if not isinstance(entry, dict):
+                continue
+            media_url = _trusted_media_url(entry.get("url"))
+            if not media_url:
+                continue
+            kind = entry.get("type")
+            if kind in ("video", "gif"):
+                thumbnail = _trusted_media_url(entry.get("thumbnail_url"))
+                duration = entry.get("duration_millis")
+                media.append(
+                    VideoContent(
+                        self._download(media_url, ".mp4"),
+                        cover=self._download(thumbnail, ".jpg") if thumbnail else None,
+                        duration=duration / 1000
+                        if kind == "video"
+                        and isinstance(duration, (int, float))
+                        and duration > 0
+                        else 0.0,
+                        animated=kind == "gif",
+                    )
+                )
+            elif kind == "image":
+                media.append(ImageContent(self._download(media_url, ".jpg")))
+
+        body = data.get("text")
+        body = body.strip() if isinstance(body, str) else ""
+        contents: list[Content] = (
+            [GalleryContent(tuple(media))] if len(media) > 1 else list(media)
+        )
+        if body:
+            contents.insert(0, MarkdownContent(body))
+        if not contents:
+            return None
+
+        author = None
+        avatar = _trusted_media_url(data.get("user_profile_image_url"))
+        handle = data.get("user_screen_name")
+        if name := data.get("user_name") or handle:
+            author = Author(
+                str(name),
+                avatar=self._download(avatar, ".jpg") if avatar else None,
+                profile_url=f"https://x.com/{handle}"
+                if isinstance(handle, str) and fullmatch(r"[A-Za-z0-9_]+", handle)
+                else None,
+            )
+        timestamp = data.get("date_epoch")
+        return Post(
+            platform=self.platform,
+            source_id=str(data.get("tweetID") or "") or None,
+            author=author,
+            timestamp=int(timestamp) if isinstance(timestamp, (int, float)) else None,
+            url=url,
+            contents=contents,
+            like_count=parse_count(data.get("likes")),
+            comment_count=parse_count(data.get("replies")),
+            share_count=parse_count(data.get("retweets")),
+        )
+
+    async def _parse_xdown(self, url: str) -> Post | None:
+        """兜底源 XDown：接口返回带下载按钮的 HTML，至少把媒体拿回来。"""
+        try:
+            status, payload = await self._request(
+                "POST",
+                _XDOWN_SEARCH_URL,
+                data={"q": url, "lang": "zh-cn"},
+                headers=_XDOWN_HEADERS,
+            )
+        except _SourceUnavailable as exc:
+            logger.debug(f"XDown 请求失败: {exc}")
+            return None
+        if status != 200 or not isinstance(payload, dict):
+            return None
+        html = payload.get("data")
+        if payload.get("status") != "ok" or not isinstance(html, str):
+            logger.debug("XDown 返回异常，三源均不可用")
+            return None
+        return self._parse_xdown_html(html, url)
+
+    def _parse_xdown_html(self, html: str, url: str) -> Post | None:
+        soup = BeautifulSoup(html, "html.parser")
+        cover_url = None
+        if isinstance(thumb := soup.find("img"), Tag):
+            src = thumb.get("src")
+            if isinstance(src, str):
+                cover_url = _trusted_media_url(src)
+
+        images: list[str] = []
+        shots: list[str] = []
+        video_url: str | None = None
+        for tag in soup.find_all("a"):
+            classes = tag.get("class") or ()
+            if not any(name in classes for name in ("tw-button-dl", "abutton")):
+                continue
+            href = tag.get("href")
+            if not isinstance(href, str) or not (media_url := _xdown_media_url(href)):
+                continue
+            label = tag.get_text(strip=True)
+            if "下载 MP4" in label:
+                video_url = video_url or media_url
+            elif "下载 gif" in label:
+                shots.append(media_url)
+            elif "下载图片" in label:
+                images.append(media_url)
+
+        media: list[ImageContent | VideoContent] = []
+        if video_url:
+            media.append(
+                VideoContent(
+                    self._download(video_url, ".mp4"),
+                    cover=self._download(cover_url, ".jpg") if cover_url else None,
+                )
+            )
+        for image_url in images:
+            media.append(ImageContent(self._download(image_url, ".jpg")))
+        for shot_url in shots:
+            media.append(
+                VideoContent(
+                    self._download(shot_url, ".mp4"),
+                    animated=True,
+                )
+            )
+
+        title = ""
+        if isinstance(title_tag := soup.find("h3"), Tag):
+            title = title_tag.get_text(strip=True)
+        contents: list[Content] = (
+            [GalleryContent(tuple(media))] if len(media) > 1 else list(media)
+        )
+        if not contents and not title:
+            return None
+        return Post(
+            platform=self.platform,
+            author=Author("无用户名"),
+            title=title,
+            url=url,
+            contents=contents,
+        )
 
     async def _add_comments(self, post: Post, post_id: str) -> None:
         if self.cfg.collection.max_comments <= 0 or post.comment_count == 0:
@@ -173,9 +424,7 @@ class XParser(BaseParser):
                     timestamp=parse_comment_count(reply.get("created_timestamp")),
                     like_count=parse_comment_count(reply.get("likes")),
                     reply_count=parse_comment_count(reply.get("replies")),
-                    avatar=self.downloader.download(avatar, default_suffix=".jpg")
-                    if avatar
-                    else None,
+                    avatar=self._download(avatar, ".jpg") if avatar else None,
                 )
             )
 
@@ -187,9 +436,7 @@ class XParser(BaseParser):
             handle = user.get("screen_name")
             author = Author(
                 user.get("name") or handle or "无用户名",
-                avatar=self.downloader.download(avatar, default_suffix=".jpg")
-                if avatar
-                else None,
+                avatar=self._download(avatar, ".jpg") if avatar else None,
                 source_id=str(user_id) if user_id else None,
                 profile_url=f"https://x.com/{handle}"
                 if isinstance(handle, str) and fullmatch(r"[A-Za-z0-9_]+", handle)
@@ -325,22 +572,20 @@ class XParser(BaseParser):
                     if url := _trusted_media_url(photo_url):
                         contents.append(
                             ImageContent(
-                                self.downloader.download(url, default_suffix=".jpg"),
+                                self._download(url, ".jpg"),
                                 alt=entry.get("altText") or "",
                             )
                         )
                 case {"type": "video" | "gif" as kind}:
                     if not (url := self._pick_video_url(entry)):
                         continue
-                    source = self.downloader.download(url, default_suffix=".mp4")
+                    source = self._download(url, ".mp4")
                     thumbnail = _trusted_media_url(entry.get("thumbnail_url"))
                     duration = entry.get("duration")
                     contents.append(
                         VideoContent(
                             source,
-                            cover=self.downloader.download(
-                                thumbnail, default_suffix=".jpg"
-                            )
+                            cover=self._download(thumbnail, ".jpg")
                             if thumbnail
                             else None,
                             duration=duration
