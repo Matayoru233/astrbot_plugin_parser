@@ -363,6 +363,24 @@ def test_platform_limit_overrides_global(make_parser_config):
     assert result.card_truncated is True
 
 
+def test_xiaoheihe_zero_platform_limit_follows_global(make_parser_config):
+    """小黑盒配置 0 的语义是跟随全局上限，不能当成不限制。"""
+    body = "癸" * 2600
+    config = make_parser_config("xiaoheihe")
+    config.send.card_text_limit = 2000
+    service = ParserService(config)
+    service._parsers = {
+        "xiaoheihe": SimpleNamespace(mycfg=SimpleNamespace(card_text_limit=0))
+    }
+    result = ParseResult(
+        platform=Platform("xiaoheihe", "小黑盒"), title="标题", text=body
+    )
+
+    service._apply_long_text(result)
+
+    assert result.card_truncated is True
+
+
 @pytest.mark.asyncio
 async def test_message_flow_applies_long_text_rule(make_parser_config):
     """QQ 消息入口也必须走长文规则，不能只有 WebUI 生效。"""

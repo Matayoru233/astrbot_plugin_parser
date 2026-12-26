@@ -17,8 +17,12 @@ from data.plugins.astrbot_plugin_parser.core.models import (
     LivePhotoContent,
     LoginStatus,
     TextContent,
+    VideoContent,
 )
 from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe import XiaoheiheParser
+from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe import (
+    game as xhh_game,
+)
 from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe import login as qr_login
 from data.plugins.astrbot_plugin_parser.core.parsers.xiaoheihe.post import (
     parse_body_segments,
@@ -77,6 +81,7 @@ async def test_post_preserves_inline_image_order(
 
     assert result.url == f"https://www.xiaoheihe.cn/app/bbs/link/{post_id}"
     assert result.title == "Sample post"
+    assert result.text == ""
     assert result.author and result.author.name == "Alice"
     before, image, after = result.contents
     assert isinstance(before, TextContent) and before.text == "Before"
@@ -95,6 +100,201 @@ async def test_post_preserves_inline_image_order(
     assert request["params"]["device_id"] == "test-device"
     assert request["cookies"] == {"x_xhh_tokenid": "Btest-device"}
     http.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_post_card_shows_body_and_keeps_images_outside(
+    make_parser, http, response, downloader
+):
+    parser = make_parser(
+        XiaoheiheParser,
+        cookies="x_xhh_tokenid=Btest-device",
+        show_body_text=True,
+        mixed_layout=True,
+        card_text_limit=2000,
+    )
+    parser.cfg.send.render_card = True
+    photo = "https://imgheybox.max-c.com/bbs/short.jpg"
+    http.get.side_effect = [
+        response(
+            {
+                "status": "ok",
+                "result": {
+                    "link": {
+                        "title": "Short post",
+                        "user": {"username": "Alice"},
+                        "text": json.dumps(
+                            [
+                                {"text": "<p>Short body</p>"},
+                                {"type": "img", "url": photo},
+                            ]
+                        ),
+                    }
+                },
+            }
+        )
+    ]
+
+    result = await parser.parse(*parser.search_url(CASES["xiaoheihe"]["post"].url))
+
+    assert result.title == "Short post"
+    assert result.text == "Short body"
+    assert result.card_truncated is False
+    assert len(result.contents) == 1
+    assert isinstance(result.contents[0], ImageContent)
+    assert result.send_groups[0].forward is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mixed_layout", [True, False], ids=["mixed", "images-first"]
+)
+async def test_long_post_previews_card_and_forwards_full_body(
+    make_parser, http, response, downloader, mixed_layout
+):
+    parser = make_parser(
+        XiaoheiheParser,
+        cookies="x_xhh_tokenid=Btest-device",
+        show_body_text=True,
+        mixed_layout=mixed_layout,
+        card_text_limit=2000,
+    )
+    parser.cfg.send.render_card = True
+    early = "https://imgheybox.max-c.com/bbs/early.jpg"
+    late = "https://imgheybox.max-c.com/bbs/late.jpg"
+    body = [
+        {"text": f"<p>{'甲' * 1500}</p>"},
+        {"type": "img", "url": early},
+        {"text": f"<p>{'乙' * 1500}</p>"},
+        {"type": "img", "url": late},
+    ]
+    http.get.side_effect = [
+        response(
+            {
+                "status": "ok",
+                "result": {
+                    "link": {
+                        "title": "Long post",
+                        "user": {"username": "Alice"},
+                        "text": json.dumps(body),
+                    }
+                },
+            }
+        )
+    ]
+
+    result = await parser.parse(*parser.search_url(CASES["xiaoheihe"]["post"].url))
+
+    assert "正文共 3002 字" in result.text
+    assert result.card_truncated is True
+    text_items = [item for item in result.contents if isinstance(item, TextContent)]
+    assert "".join(item.text for item in text_items) == "甲" * 1500 + "乙" * 1500
+    assert all(len(item.text) <= 1200 for item in text_items)
+    assert sum(isinstance(item, ImageContent) for item in result.contents) == 2
+    if mixed_layout:
+        assert isinstance(result.contents[0], TextContent)
+        assert isinstance(result.contents[-1], ImageContent)
+    else:
+        assert isinstance(result.contents[0], ImageContent)
+        assert isinstance(result.contents[-1], TextContent)
+    assert result.send_groups[0].forward is True
+    assert result.send_groups[0].contents == result.contents
+
+
+@pytest.mark.asyncio
+async def test_post_zero_card_limit_follows_global_limit(
+    make_parser, http, response, downloader
+):
+    parser = make_parser(
+        XiaoheiheParser,
+        cookies="x_xhh_tokenid=Btest-device",
+        show_body_text=True,
+        card_text_limit=0,
+    )
+    parser.cfg.send.render_card = True
+    parser.cfg.send.card_text_limit = 2000
+    http.get.side_effect = [
+        response(
+            {
+                "status": "ok",
+                "result": {
+                    "link": {
+                        "title": "Long post",
+                        "user": {"username": "Alice"},
+                        "text": json.dumps([{"text": f"<p>{'甲' * 2100}</p>"}]),
+                    }
+                },
+            }
+        )
+    ]
+
+    result = await parser.parse(*parser.search_url(CASES["xiaoheihe"]["post"].url))
+
+    assert "正文共 2100 字" in result.text
+    assert result.card_truncated is True
+
+
+@pytest.mark.asyncio
+async def test_game_card_shows_description_once(
+    make_parser, http, response, monkeypatch
+):
+    parser = make_parser(XiaoheiheParser, show_body_text=True)
+    parser.cfg.send.render_card = True
+    monkeypatch.setattr(xhh_game, "extract_game_root", lambda html, appid: {})
+    monkeypatch.setattr(xhh_game, "pick_steam_appid", lambda root, appid: 0)
+    monkeypatch.setattr(xhh_game, "build_game_title", lambda root: "Game")
+    monkeypatch.setattr(
+        xhh_game, "build_game_desc", lambda html, root, intro: "Game description"
+    )
+    monkeypatch.setattr(xhh_game, "extract_game_images", lambda root, html: [])
+    monkeypatch.setattr(
+        xhh_game,
+        "extract_game_videos",
+        lambda root, html, video_send_mode="first": [],
+    )
+    http.get.side_effect = [response(html="<html></html>")]
+
+    result = await parser._parse_game_by_appid("123", "pc")
+
+    assert result.title == "Game"
+    assert result.text == "Game description"
+    assert not any(isinstance(item, TextContent) for item in result.contents)
+
+
+@pytest.mark.asyncio
+async def test_long_game_description_keeps_video_in_separate_group(
+    make_parser, http, response, downloader, monkeypatch
+):
+    parser = make_parser(
+        XiaoheiheParser, show_body_text=True, card_text_limit=2000
+    )
+    parser.cfg.send.render_card = True
+    desc = "丁" * 2100
+    monkeypatch.setattr(xhh_game, "extract_game_root", lambda html, appid: {})
+    monkeypatch.setattr(xhh_game, "pick_steam_appid", lambda root, appid: 0)
+    monkeypatch.setattr(xhh_game, "build_game_title", lambda root: "Game")
+    monkeypatch.setattr(
+        xhh_game, "build_game_desc", lambda html, root, intro: desc
+    )
+    monkeypatch.setattr(xhh_game, "extract_game_images", lambda root, html: [])
+    monkeypatch.setattr(
+        xhh_game,
+        "extract_game_videos",
+        lambda root, html, video_send_mode="first": [
+            ("https://video.max-c.com/game.mp4", None)
+        ],
+    )
+    http.get.side_effect = [response(html="<html></html>")]
+
+    result = await parser._parse_game_by_appid("123", "pc")
+
+    assert result.card_truncated is True
+    assert "正文共 2100 字" in result.text
+    text_items = [item for item in result.contents if isinstance(item, TextContent)]
+    assert "".join(item.text for item in text_items) == desc
+    assert all(len(item.text) <= 1200 for item in text_items)
+    assert result.send_groups[0].forward is True
+    assert isinstance(result.send_groups[1].contents[0], VideoContent)
 
 
 def test_post_body_images_require_https_cdn():

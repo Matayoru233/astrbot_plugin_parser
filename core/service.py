@@ -233,6 +233,13 @@ class ParserService:
         """
         parser = self._parsers.get(result.platform.name)
         platform_limit = getattr(getattr(parser, "mycfg", None), "card_text_limit", None)
+        # 小黑盒配置里的 0 约定为「跟随全局」，不能按 0=不限制处理
+        if (
+            platform_limit is not None
+            and int(platform_limit) == 0
+            and result.platform.name == "xiaoheihe"
+        ):
+            platform_limit = None
         global_limit = getattr(self._config.send, "card_text_limit", None)
         # An old config without the key reads None; it is not 0, which means no limit.
         if global_limit is None:

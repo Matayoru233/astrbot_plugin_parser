@@ -20,6 +20,7 @@ from ...exception import (
     ParseException,
     VerificationRequiredError,
 )
+from ...long_text import CARD_TEXT_LIMIT, split_card_text, split_forward_text
 from ...models import (
     Author,
     Comment,
@@ -162,32 +163,48 @@ class XiaoheiheParser(BaseParser):
         video_content = self._build_video_content(link)
         show_body_text = bool(getattr(self.mycfg, "show_body_text", False))
         video_send_mode = self._video_send_mode()
+        if video_content is not None and video_send_mode == "none":
+            video_content = None
 
         # 构建发送内容
         # 注意：旧配置缺少这些字段时，ConfigNode 会返回 None 而非触发 getattr 默认值，
         # 因此仅将显式的 False 视为关闭，None（未配置）按默认开启处理。
         mixed_layout = getattr(self.mycfg, "mixed_layout", None) is not False
+        card_mode = show_body_text and self.cfg.send.render_card
+        truncated = False
         contents: list[Content] = []
-        trailing_text: list[TextContent] = []
-        for segment in segments:
-            if segment.kind == "image":
-                preview = ImageContent(
-                    self.post_images.download(segment.value, default_suffix=".jpg")
+        text = ""
+        if card_mode:
+            # 卡片开启且正文参与发送时，正文由卡片展示；超出上限时卡片只做
+            # 预览，完整正文按 1200 字分段，与图片按原文顺序合并转发。
+            limit = self._card_text_limit()
+            if limit > 0 and len(body_text) > limit:
+                text = split_card_text(body_text, limit)
+                truncated = True
+                contents = self._build_forward_contents(
+                    segments, mixed_layout=mixed_layout
                 )
-                contents.append(
-                    live_photo(self.post_images, segment.clip_url, preview)
-                    if segment.clip_url
-                    else preview
-                )
-            elif show_body_text:
-                text_items = contents if mixed_layout else trailing_text
-                text_items.append(TextContent(segment.value))
-        # bbs 帖最多一个视频，first 与 all 等价，只有 none 表示不发送视频。
-        if video_content is not None and video_send_mode == "none":
-            video_content = None
-        if video_content is not None:
+            else:
+                text = body_text
+                contents = [
+                    self._build_image_content(segment)
+                    for segment in segments
+                    if segment.kind == "image"
+                ]
+        else:
+            text = "" if show_body_text else body_text
+            trailing_text: list[TextContent] = []
+            for segment in segments:
+                if segment.kind == "image":
+                    contents.append(self._build_image_content(segment))
+                elif show_body_text:
+                    text_items = contents if mixed_layout else trailing_text
+                    text_items.append(TextContent(segment.value))
+            if video_content is not None:
+                contents.append(video_content)
+            contents.extend(trailing_text)
+        if card_mode and video_content is not None:
             contents.append(video_content)
-        contents.extend(trailing_text)
 
         send_groups: list[SendGroup] = []
         primary_contents = [
@@ -195,7 +212,13 @@ class XiaoheiheParser(BaseParser):
         ]
         video_contents = [cont for cont in contents if isinstance(cont, VideoContent)]
         if primary_contents:
-            send_groups.append(SendGroup(contents=primary_contents, render_card=True))
+            send_groups.append(
+                SendGroup(
+                    contents=primary_contents,
+                    forward=True if truncated else None,
+                    render_card=True,
+                )
+            )
         for content in video_contents:
             send_groups.append(SendGroup(contents=[content]))
 
@@ -227,11 +250,12 @@ class XiaoheiheParser(BaseParser):
                             comment_count = reported
         return self.result(
             title=title or "",
-            text="" if show_body_text else body_text,
+            text=text,
             url=final_url,
             author=author,
             contents=contents,
             send_groups=send_groups,
+            card_truncated=truncated,
             comments=comments,
             comment_count=comment_count,
             extra={
@@ -242,6 +266,60 @@ class XiaoheiheParser(BaseParser):
                 "video_url": link.get("video_url"),
             },
         )
+
+    def _card_text_limit(self) -> int:
+        """Resolve the card body limit for Xiaoheihe posts.
+
+        A zero platform value follows the global send setting; a missing value
+        falls back to the shared default instead of disabling truncation.
+        """
+        platform_limit = getattr(self.mycfg, "card_text_limit", None)
+        if platform_limit is None or int(platform_limit) == 0:
+            platform_limit = getattr(self.cfg.send, "card_text_limit", None)
+        if platform_limit is None:
+            platform_limit = CARD_TEXT_LIMIT
+        return int(platform_limit)
+
+    def _build_image_content(self, segment: post.BodySegment) -> Content:
+        preview = ImageContent(
+            self.post_images.download(segment.value, default_suffix=".jpg")
+        )
+        if segment.clip_url:
+            return live_photo(self.post_images, segment.clip_url, preview)
+        return preview
+
+    def _build_forward_contents(
+        self,
+        segments: list[post.BodySegment],
+        *,
+        mixed_layout: bool,
+    ) -> list[Content]:
+        """Build the forwarded body with ordered images and chunked text."""
+        ordered: list[Content] = []
+        images: list[Content] = []
+        pending: list[str] = []
+
+        def flush() -> None:
+            text = "\n\n".join(pending).strip()
+            pending.clear()
+            ordered.extend(TextContent(piece) for piece in split_forward_text(text))
+
+        for segment in segments:
+            if segment.kind == "image":
+                flush()
+                image = self._build_image_content(segment)
+                images.append(image)
+                ordered.append(image)
+            elif segment.value.strip():
+                pending.append(segment.value.strip())
+        flush()
+
+        if mixed_layout:
+            return ordered
+        return [
+            *images,
+            *(content for content in ordered if isinstance(content, TextContent)),
+        ]
 
     async def _fetch_post_comments(self, link_id: str) -> dict[str, Any]:
         path = "/bbs/app/link/tree/v2"
@@ -332,16 +410,34 @@ class XiaoheiheParser(BaseParser):
         )
 
         show_body_text = bool(getattr(self.mycfg, "show_body_text", False))
-        text_content = TextContent(desc) if show_body_text and desc else None
+        card_mode = show_body_text and self.cfg.send.render_card
+        truncated = False
+        text = "" if show_body_text else desc
+        text_content = None
+        if card_mode:
+            limit = self._card_text_limit()
+            if desc and limit > 0 and len(desc) > limit:
+                text = split_card_text(desc, limit)
+                truncated = True
+            else:
+                text = desc
+        elif show_body_text and desc:
+            text_content = TextContent(desc)
 
-        contents: list[Content] = []
+        media_contents: list[Content] = []
         if image_urls:
-            contents.extend(
+            media_contents.extend(
                 [
                     ImageContent(self.downloader.download(url, default_suffix=".jpg"))
                     for url in image_urls
                 ]
             )
+        contents: list[Content] = []
+        if truncated:
+            contents.extend(
+                TextContent(piece) for piece in split_forward_text(desc)
+            )
+        contents.extend(media_contents)
         for video_url, video_cover in video_entries:
             contents.append(self._build_video_content_from_url(video_url, video_cover))
         if text_content is not None:
@@ -353,7 +449,13 @@ class XiaoheiheParser(BaseParser):
         ]
         video_contents = [cont for cont in contents if isinstance(cont, VideoContent)]
         if primary_contents:
-            send_groups.append(SendGroup(contents=primary_contents, render_card=True))
+            send_groups.append(
+                SendGroup(
+                    contents=primary_contents,
+                    forward=True if truncated else None,
+                    render_card=True,
+                )
+            )
         for content in video_contents:
             send_groups.append(SendGroup(contents=[content]))
 
@@ -365,10 +467,11 @@ class XiaoheiheParser(BaseParser):
 
         return self.result(
             title=title,
-            text="" if show_body_text else desc,
+            text=text,
             url=web_url,
             contents=contents,
             send_groups=send_groups,
+            card_truncated=truncated,
             extra={
                 "info": "，".join(info_parts) if info_parts else None,
                 "body_image_urls": image_urls,
