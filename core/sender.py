@@ -2,6 +2,8 @@
 
 import asyncio
 import base64
+import json
+import os
 import re
 from collections import deque
 from collections.abc import Iterator, Sequence
@@ -12,10 +14,10 @@ from pathlib import Path
 from uuid import uuid4
 
 import botpy.message
-from aiocqhttp.exceptions import ActionFailed
 from botpy.http import Route
 
 from astrbot.api import logger
+from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.message.components import (
     BaseMessageComponent,
     File,
@@ -40,6 +42,11 @@ from .exception import (
     DurationLimitException,
     SizeLimitException,
     ZeroSizeException,
+)
+from .long_text import (
+    build_forwarded_contents,
+    build_truncated_card_post,
+    extract_post_body,
 )
 from .models import (
     AudioContent,
@@ -73,6 +80,35 @@ from .utils.chat import (
 from .utils.counts import interaction_count_labels
 from .utils.live_photo import combine_live_photos
 from .utils.transcode import transcode_video_audio_to_lc
+
+
+PARSER_CARD_ID_FILE = "parser_card_msg_ids.json"
+PARSER_CARD_ID_KEEP = 2000
+
+
+def _remember_card_message_id(message_id) -> None:
+    """Record a parser card message id (used to ignore quote-reply auto-wake)."""
+    try:
+        from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+
+        path = os.path.join(get_astrbot_data_path(), PARSER_CARD_ID_FILE)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                ids = json.load(f)
+            if not isinstance(ids, list):
+                ids = []
+        except Exception:
+            ids = []
+        mid = str(message_id)
+        if mid not in ids:
+            ids.append(mid)
+        ids = [str(x) for x in ids[-PARSER_CARD_ID_KEEP:]]
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(ids, f)
+        os.replace(tmp, path)
+    except Exception as exc:
+        logger.debug(f"Remember parser card message id failed: {exc}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -481,6 +517,7 @@ class MessageSender:
         chains: list[list[BaseMessageComponent]],
         *,
         node_name: str,
+        force_forward: bool = False,
     ) -> list[list[BaseMessageComponent]]:
         """Merge batches according to chat delivery policy on aiocqhttp.
 
@@ -488,13 +525,14 @@ class MessageSender:
             event: Chat event used to identify the adapter and sender.
             chains: Ordered message chains eligible to be sent together.
             node_name: Display name of the source platform.
+            force_forward: Force merging into forward nodes even when below threshold.
 
         Returns:
             The chains to send, with one node per chain when merged.
         """
         if not isinstance(event, AiocqhttpMessageEvent):
             return chains
-        if len(chains) < self.cfg.send.forward_threshold:
+        if not force_forward and len(chains) < self.cfg.send.forward_threshold:
             return chains
 
         result: list[list[BaseMessageComponent]] = []
@@ -667,6 +705,45 @@ class MessageSender:
             chains.append(chain)
         return chains
 
+    async def _send_card(
+        self,
+        event: AstrMessageEvent,
+        chain: list[BaseMessageComponent],
+    ) -> Exception | None:
+        """Send a rendered parser card and remember its message id.
+
+        The message id is recorded in a small registry so AstrBot's wake check can
+        ignore the auto-@ that QQ adds when someone quotes a parser card.
+        Falls back to the normal send path on non-aiocqhttp platforms.
+        """
+        if isinstance(event, AiocqhttpMessageEvent):
+            bot = getattr(event, "bot", None)
+            api = getattr(bot, "api", None)
+            call_action = getattr(api, "call_action", None)
+            if callable(call_action):
+                try:
+                    messages = await AiocqhttpMessageEvent._parse_onebot_json(
+                        MessageChain(chain)
+                    )
+                    if messages:
+                        payload: dict = {"message": messages}
+                        if event.is_private_chat():
+                            payload["user_id"] = int(event.get_sender_id())
+                            action = "send_private_msg"
+                        else:
+                            payload["group_id"] = int(event.get_group_id())
+                            action = "send_group_msg"
+                        response = await call_action(action, **payload)
+                        if isinstance(response, dict) and isinstance(
+                            response.get("message_id"), (str, int)
+                        ):
+                            _remember_card_message_id(response["message_id"])
+                            event._has_send_oper = True
+                            return None
+                except Exception as exc:
+                    logger.warning("Parser card direct send failed, fallback: %s", exc)
+        return await self._send_chain(event, chain)
+
     async def _send_chain(
         self, event: AstrMessageEvent, chain: list[BaseMessageComponent]
     ) -> Exception | None:
@@ -731,6 +808,65 @@ class MessageSender:
             text = "此项媒体发送失败"
         return bool(text) and await self._send_chains(event, post, [[Plain(text)]])
 
+    PIXIV_NOVEL_TRANSLATE_LIMIT = 6000
+
+    async def _prepare_pixiv_novel_translation_txt(
+        self,
+        event: AstrMessageEvent,
+        post: Post,
+    ) -> File | None:
+        """为 Pixiv 外文短篇小说（<= 6000 字）另附一份中文 .txt 译文。"""
+        extra = post.extra or {}
+        raw_novel = extra.get("pixiv_novel_text")
+        if not isinstance(raw_novel, str) or not raw_novel.strip():
+            return None
+        translator = getattr(self.service, "translator", None)
+        if translator is None or not getattr(translator, "card_enabled", False):
+            return None
+        from .parsers.pixiv import PixivHelper
+
+        cleaned = PixivHelper.clean_novel_text(raw_novel).strip()
+        if not cleaned or len(cleaned) > self.PIXIV_NOVEL_TRANSLATE_LIMIT:
+            return None
+        if not translator.needs_translation(cleaned, translator.target_language):
+            return None
+        try:
+            translated = await translator.translate_text(cleaned)
+        except Exception:
+            logger.exception("Failed to translate Pixiv novel txt attachment")
+            return None
+        if translated is None or not translated.text.strip():
+            return None
+
+        novel_id = str(extra.get("pixiv_novel_id") or "").strip()
+        safe_title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", post.title or "")[:80].strip(
+            " ."
+        )
+        base_name = safe_title or (f"pixiv_{novel_id}" if novel_id else "pixiv_novel")
+        path = self.cfg.temp_dir / f"pixiv-novel-zh-{uuid4().hex}.txt"
+        event.track_temporary_local_file(str(path))
+        header = f"{post.title}\n\n" if post.title else ""
+        content = f"{header}{translated.text.strip()}\n"
+        try:
+            await asyncio.to_thread(
+                path.write_text, content, encoding="utf-8", newline="\n"
+            )
+        except OSError:
+            path.unlink(missing_ok=True)
+            logger.exception("Failed to write Pixiv novel translated txt attachment")
+            return None
+        return File(name=f"{base_name}_中文.txt", file=self._to_file_uri(path))
+
+    async def _send_notice(self, event: AstrMessageEvent, post: Post) -> None:
+        """发送解析器附带的提醒（如音质降级说明）；失败不阻断正文。"""
+        notice = (post.extra or {}).get("send_notice")
+        if not notice:
+            return
+        try:
+            await event.send(event.chain_result([Plain(str(notice))]))
+        except Exception as exc:  # noqa: BLE001 - 提示失败不影响发音频
+            logger.warning(f"Failed to send parser notice: {exc}")
+
     async def send_post(
         self,
         event: AstrMessageEvent,
@@ -745,6 +881,7 @@ class MessageSender:
         Returns:
             Whether at least one message was sent and all sends succeeded.
         """
+        await self._send_notice(event, post)
         comment_limit = max(0, self.cfg.collection.max_comments)
 
         def select_comments(source: Post, *, include_reference: bool = True) -> Post:
@@ -778,6 +915,13 @@ class MessageSender:
             contents = [entry if item is single_media else item for item in contents]
             single_media = entry
         mode = self.cfg.send.single_media_mode
+        if (
+            (post.extra or {}).get("audio_only")
+            and isinstance(single_media, AudioContent)
+        ):
+            outcome = await self._send_media_only(event, post, single_media)
+            if outcome is not None:
+                return outcome
         if mode == "media_only" and single_media is not None:
             outcome = await self._send_media_only(event, post, single_media)
             if outcome is not None:
@@ -789,6 +933,46 @@ class MessageSender:
             if full_media_card and isinstance(single_media, AudioContent)
             else None
         )
+        card_text_limit = max(0, int(getattr(self.cfg.send, "card_text_limit", 0) or 0))
+        body_text = extract_post_body(post, contents)
+        is_long_body = card_text_limit > 0 and len(body_text) > card_text_limit
+
+        if is_long_body:
+            # 超过 2000 字：单张预览卡（截断）→ 合并转发完整正文+全部媒体 → 若超 5000 字再单独附发 .md
+            _, markdown = await self._prepare_markdown_attachment(
+                event, post, contents, transcript_audio
+            )
+            section_chains, card_chains = await self._prepare_long_text_section(
+                event,
+                post,
+                contents,
+                limit=card_text_limit,
+            )
+            chains = list(section_chains)
+            standalone_chains: set[int] = set()
+            if markdown is not None:
+                md_chain: list[BaseMessageComponent] = [markdown.file]
+                chains.append(md_chain)
+                standalone_chains.add(id(md_chain))
+            novel_zh_file = await self._prepare_pixiv_novel_translation_txt(event, post)
+            if novel_zh_file is not None:
+                txt_chain: list[BaseMessageComponent] = [novel_zh_file]
+                chains.append(txt_chain)
+                standalone_chains.add(id(txt_chain))
+            if not chains:
+                logger.warning("Parser result is empty. Skipping send.")
+                return False
+            return await self._send_chains(
+                event,
+                post,
+                chains,
+                markdown,
+                card_chains=card_chains,
+                standalone_chains=standalone_chains,
+                force_forward=True,
+                markdown_fallback_on_failure=False,
+            )
+
         contents, markdown = await self._prepare_markdown_attachment(
             event, post, contents, transcript_audio
         )
@@ -798,7 +982,8 @@ class MessageSender:
             if markdown is not None or full_media_card
             else list(self._sections(contents))
         )
-        chains: list[list[BaseMessageComponent]] = []
+        chains = []
+        card_chains = set()
         for index, section in enumerate(sections):
             first = index == 0
             last = index == len(sections) - 1
@@ -818,19 +1003,89 @@ class MessageSender:
                 comments=post.comments if last else [],
                 comment_count=post.comment_count if last else None,
             )
-            chains.extend(
-                await self._prepare_section(
-                    event,
-                    preview_post,
-                    markdown.file if first and markdown is not None else None,
-                    full_media_card=full_media_card,
-                )
+            section_chains, section_cards = await self._prepare_section(
+                event,
+                preview_post,
+                markdown.file if first and markdown is not None else None,
+                full_media_card=full_media_card,
             )
+            chains.extend(section_chains)
+            card_chains.update(section_cards)
+        novel_zh_file = await self._prepare_pixiv_novel_translation_txt(event, post)
+        if novel_zh_file is not None:
+            chains.append([novel_zh_file])
         if not chains:
             logger.warning("Parser result is empty. Skipping send.")
             return False
 
-        return await self._send_chains(event, post, chains, markdown)
+        return await self._send_chains(
+            event, post, chains, markdown, card_chains=card_chains
+        )
+
+    async def _prepare_long_text_section(
+        self,
+        event: AstrMessageEvent,
+        post: Post,
+        contents: list[Content],
+        *,
+        limit: int,
+    ) -> tuple[list[list[BaseMessageComponent]], set[int]]:
+        """Render a single truncated preview card and build 1200-char forwarded chains."""
+        card_post = build_truncated_card_post(post, contents, limit)
+        card = None
+        try:
+            translations = {}
+            translator = self.service.translator
+            if translator.card_enabled:
+                try:
+                    translations = await translator.translate_post(card_post)
+                except Exception:
+                    logger.exception("Failed to translate parser preview card")
+            if translations:
+                card = await self.renderer.render_card_styled(
+                    card_post, translations=translations
+                )
+            else:
+                card = await self.renderer.render_card_styled(card_post)
+            if card and not card.paths:
+                card = None
+        except Exception:
+            logger.exception("Failed to prepare parser preview card")
+
+        card_chains: list[list[BaseMessageComponent]] = []
+        card_chain_ids: set[int] = set()
+        if card:
+            for path in card.paths:
+                event.track_temporary_local_file(str(path))
+                raw_png = path.with_suffix(".png")
+                if raw_png != path and raw_png.exists():
+                    event.track_temporary_local_file(str(raw_png))
+                card_chain: list[BaseMessageComponent] = [self._image_from_path(path)]
+                card_chains.append(card_chain)
+                card_chain_ids.add(id(card_chain))
+
+        forwarded = build_forwarded_contents(post, contents)
+        items, attachment_images = await self._prepare_contents(forwarded)
+        attachment_images.update(
+            id(item) for item in items if isinstance(item, ImageContent)
+        )
+        segments = await self._build_segments(
+            items,
+            event=event,
+            covered_content_ids=frozenset(),
+            covered_images=frozenset(),
+            attachment_images=attachment_images,
+            post_cover=post.cover.source if post.cover else None,
+        )
+        forward_chains: list[list[BaseMessageComponent]] = []
+        for seg in segments:
+            if isinstance(seg, Plain):
+                forward_chains.append([seg])
+            else:
+                forward_chains.extend(self._split_chains([seg]))
+        if not card and post.comments:
+            forward_chains.append([Plain(format_chat_comments(post))])
+        return card_chains + forward_chains, card_chain_ids
 
     async def _send_chains(
         self,
@@ -838,30 +1093,67 @@ class MessageSender:
         post: Post,
         chains: list[list[BaseMessageComponent]],
         markdown: _MarkdownAttachment | None = None,
+        *,
+        card_chains: set[int] | None = None,
+        standalone_chains: set[int] | None = None,
+        force_forward: bool = False,
+        markdown_fallback_on_failure: bool = True,
     ) -> bool:
-        pending = deque(
-            self._merge_chains_if_needed(
-                event, chains, node_name=post.platform.display_name
+        card_ids = card_chains or set()
+        standalone_ids = standalone_chains or set()
+        # Keep parser cards and explicitly standalone attachments outside merged
+        # forward batches so cards stay directly visible (and record message_id)
+        # and post-forward Markdown files are sent right after the forward.
+        ordered: list[list[BaseMessageComponent]] = []
+        merge_buffer: list[list[BaseMessageComponent]] = []
+        for chain in chains:
+            if id(chain) in card_ids or id(chain) in standalone_ids:
+                if merge_buffer:
+                    ordered.extend(
+                        self._merge_chains_if_needed(
+                            event,
+                            merge_buffer,
+                            node_name=post.platform.display_name,
+                            force_forward=force_forward,
+                        )
+                    )
+                    merge_buffer = []
+                ordered.append(chain)
+            else:
+                merge_buffer.append(chain)
+        if merge_buffer:
+            ordered.extend(
+                self._merge_chains_if_needed(
+                    event,
+                    merge_buffer,
+                    node_name=post.platform.display_name,
+                    force_forward=force_forward,
+                )
             )
-        )
+        pending = deque(ordered)
         all_sent = True
         while pending:
             chain = pending.popleft()
-            error = await self._send_chain(event, chain)
+            if id(chain) in card_ids:
+                error = await self._send_card(event, chain)
+            else:
+                error = await self._send_chain(event, chain)
             if (
-                isinstance(error, ActionFailed)
+                error is not None
+                and len(chain) == 1
                 and isinstance(batch := chain[0], Nodes)
-                and any(
-                    isinstance(segment, File)
-                    for node in batch.nodes
-                    for segment in node.content
-                )
+                and batch.nodes
             ):
-                # Retry the rejected batch as individual messages in its original order.
+                logger.warning("合并转发发送失败，改为逐条发送: %s", error)
                 pending.extendleft(node.content for node in reversed(batch.nodes))
                 continue
             sent = error is None
-            if not sent and markdown is not None and chain == [markdown.file]:
+            if (
+                not sent
+                and markdown_fallback_on_failure
+                and markdown is not None
+                and chain == [markdown.file]
+            ):
                 sent = True
                 fallback = format_post_markdown(
                     markdown.post, include_media_links=False
@@ -951,7 +1243,7 @@ class MessageSender:
         markdown_file: File | None,
         *,
         full_media_card: bool,
-    ) -> list[list[BaseMessageComponent]]:
+    ) -> tuple[list[list[BaseMessageComponent]], set[int]]:
         contents = post.contents or []
         link_list = len(contents) > 1 and all(
             isinstance(item, LinkContent) for item in contents
@@ -976,22 +1268,29 @@ class MessageSender:
                     except Exception:
                         logger.exception("Failed to translate parser preview card")
                 if translations:
-                    card = await self.renderer.render_card(
+                    card = await self.renderer.render_card_styled(
                         card_post, translations=translations
                     )
                 else:
-                    card = await self.renderer.render_card(card_post)
+                    card = await self.renderer.render_card_styled(card_post)
                 if card and not card.paths:
                     card = None
             except Exception:
                 logger.exception("Failed to prepare parser preview card")
 
+        card_chains: list[list[BaseMessageComponent]] = []
+        card_chain_ids: set[int] = set()
         prefix: list[BaseMessageComponent] = []
         tail: list[list[BaseMessageComponent]] = []
         if card:
             for path in card.paths:
                 event.track_temporary_local_file(str(path))
-                prefix.append(self._image_from_path(path))
+                raw_png = path.with_suffix(".png")
+                if raw_png != path and raw_png.exists():
+                    event.track_temporary_local_file(str(raw_png))
+                card_chain: list[BaseMessageComponent] = [self._image_from_path(path)]
+                card_chains.append(card_chain)
+                card_chain_ids.add(id(card_chain))
         ids = card.content_ids if card else frozenset()
         delivery = list(iter_chat_contents(post, describe_reference=not card))
         if link_list:
@@ -1050,9 +1349,11 @@ class MessageSender:
 
         if markdown_file is not None:
             return (
-                self._split_chains(prefix)
+                card_chains
+                + self._split_chains(prefix)
                 + [[markdown_file]]
                 + self._split_chains(segments)
-                + tail
+                + tail,
+                card_chain_ids,
             )
-        return self._split_chains(prefix + segments) + tail
+        return card_chains + self._split_chains(prefix + segments) + tail, card_chain_ids

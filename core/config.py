@@ -110,6 +110,8 @@ class ParserItem(ConfigNode):
     use_proxy: bool
     cookies: str | None
     use_original_image: bool | None
+    video_send_mode: str | None
+    allow_r18: bool | None
     video_codec_list: list | None
     video_quality: str | None
     video_codec: str | None
@@ -121,6 +123,8 @@ class ParserItem(ConfigNode):
     nsfw: str | None
     api_id: str | int | None
     api_hash: str | None
+    quality: str | None
+    ask_quality: bool | None
 
     @property
     def name(self) -> str:
@@ -167,6 +171,8 @@ class ParserConfig(ConfigNodeContainer):
     taptap: ParserItem
     coolapk: ParserItem
     telegram: ParserItem
+    ncm: ParserItem
+    qqmusic: ParserItem
 
     def __init__(self, nodes: list[dict[str, Any]]):
         super().__init__(nodes, item_cls=ParserItem)
@@ -187,6 +193,7 @@ class ParseRules(ConfigNode):
     arbiter: bool
     require_at_in_group: bool
     enable_reply_parse: bool
+    quote_card_no_wake: bool
     search_card_fallback: bool
     debounce_interval: int
 
@@ -204,11 +211,13 @@ class SendConfig(ConfigNode):
 
     single_media_mode: Literal["media_only", "smart", "full"]
     card_page_height: int
+    card_text_limit: int
     markdown_threshold: int
     forward_threshold: int
     forward_batch_size: int
     show_download_fail_tip: bool
     recall_results: bool
+    quality_prompt_timeout: int | None
 
 
 class NetworkConfig(ConfigNode):

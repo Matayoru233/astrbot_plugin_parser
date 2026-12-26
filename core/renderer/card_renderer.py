@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import blitz_py
-from markupsafe import Markup
+from markupsafe import Markup, escape
+from PIL import Image, ImageDraw, ImageFilter
 
 from astrbot.api import logger
 
@@ -122,6 +123,100 @@ class PostCardRenderer:
 
     DEFAULT_CARD_WIDTH = 800
     GALLERY_PREVIEW_COUNT = 9
+
+    CARD_MARGIN = 28
+    CARD_RADIUS = 24
+    CARD_BACKDROP = (243, 244, 246)
+
+    _HIGHLIGHT_PATTERN = re.compile(
+        r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*[A-Za-z0-9\-_~/#\[\]@$&*+=%]"
+        r"|https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+"
+        r"|#[^\s#。，、；：！？（）()【】\[\]《》<>\"“”]+(?:\[话题\])?#?"
+        r"|@[^\s@#。，、；：！？（）()【】\[\]《》<>\"“”]+"
+    )
+
+    @classmethod
+    def _highlight_html(cls, text: str) -> Markup:
+        """Escape plain text and highlight links, #tags, and @mentions."""
+        if not text or not cls._HIGHLIGHT_PATTERN.search(text):
+            return escape(text)
+        parts: list[str] = []
+        last = 0
+        for match in cls._HIGHLIGHT_PATTERN.finditer(text):
+            start, end = match.span()
+            if start > last:
+                parts.append(str(escape(text[last:start])))
+            parts.append(f'<span class="hl">{escape(match.group(0))}</span>')
+            last = end
+        if last < len(text):
+            parts.append(str(escape(text[last:])))
+        return Markup("".join(parts))
+
+    @classmethod
+    def _apply_card_style(cls, image: Image.Image) -> Image.Image:
+        """Add fork.2 rounded frame (28px margin, 24px radius, soft drop shadow)."""
+        w, h = image.size
+        margin, radius = cls.CARD_MARGIN, cls.CARD_RADIUS
+        canvas_w, canvas_h = w + margin * 2, h + margin * 2
+
+        canvas = Image.new("RGBA", (canvas_w, canvas_h), (*cls.CARD_BACKDROP, 255))
+        shadow = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+        ImageDraw.Draw(shadow).rounded_rectangle(
+            [margin, margin + 6, margin + w, margin + h + 6],
+            radius=radius,
+            fill=(0, 0, 0, 60),
+        )
+        shadow = shadow.filter(ImageFilter.GaussianBlur(10))
+        canvas = Image.alpha_composite(canvas, shadow)
+
+        card = image.convert("RGBA")
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            [0, 0, w - 1, h - 1], radius=radius, fill=255
+        )
+        card.putalpha(mask)
+        canvas.paste(card, (margin, margin), card)
+        return canvas.convert("RGB")
+
+    async def render_card_styled(
+        self,
+        post: Post,
+        *,
+        translations: Mapping[int, Translation] | None = None,
+    ) -> RenderedCard | None:
+        """Render a card and apply fork.2's rounded frame for chat delivery."""
+        if translations:
+            card = await self.render_card(post, translations=translations)
+        else:
+            card = await self.render_card(post)
+        if card is None or not card.paths:
+            return card
+        styled_paths: list[Path] = []
+        comment_set = set(card.comment_paths)
+        styled_comments: list[Path] = []
+        for path in card.paths:
+            try:
+                out = await asyncio.to_thread(self._style_card_file, path)
+            except Exception:
+                logger.exception("Failed to apply card style, using the plain card")
+                out = path
+            styled_paths.append(out)
+            if path in comment_set:
+                styled_comments.append(out)
+        return RenderedCard(
+            tuple(styled_paths),
+            card.images,
+            card.content_ids,
+            tuple(styled_comments),
+        )
+
+    @classmethod
+    def _style_card_file(cls, path: Path) -> Path:
+        with Image.open(path) as image:
+            styled = cls._apply_card_style(image.convert("RGB"))
+        out = path.with_suffix(".jpg")
+        styled.save(out, format="JPEG", quality=88, optimize=True)
+        return out
 
     def __init__(
         self,
@@ -315,45 +410,48 @@ class PostCardRenderer:
         comment_pages = 0
         combined = [*blocks, *comments]
         if combined:
-            layout = blitz_py.Template(
-                self._page_html(
-                    combined, markup, translation_map, mode
-                ),
-                height=1,
-                **options,
-            )
-            _, _, _, height = layout.get_box("page")
-            del layout
-            if height <= height_limit:
+            if height_limit <= 0:
                 pages.append(combined)
-            elif blocks and comments:
-                pages = self._paginate(
-                    blocks,
-                    markup,
-                    options,
-                    height_limit,
-                    translations=translation_map,
-                    translation_mode=mode,
-                )
-                split_comments = self._paginate(
-                    comments,
-                    markup,
-                    options,
-                    height_limit,
-                    translations=translation_map,
-                    translation_mode=mode,
-                )
-                comment_pages = len(split_comments)
-                pages.extend(split_comments)
             else:
-                pages = self._paginate(
-                    blocks or comments,
-                    markup,
-                    options,
-                    height_limit,
-                    translations=translation_map,
-                    translation_mode=mode,
+                layout = blitz_py.Template(
+                    self._page_html(
+                        combined, markup, translation_map, mode
+                    ),
+                    height=1,
+                    **options,
                 )
+                _, _, _, height = layout.get_box("page")
+                del layout
+                if height <= height_limit:
+                    pages.append(combined)
+                elif blocks and comments:
+                    pages = self._paginate(
+                        blocks,
+                        markup,
+                        options,
+                        height_limit,
+                        translations=translation_map,
+                        translation_mode=mode,
+                    )
+                    split_comments = self._paginate(
+                        comments,
+                        markup,
+                        options,
+                        height_limit,
+                        translations=translation_map,
+                        translation_mode=mode,
+                    )
+                    comment_pages = len(split_comments)
+                    pages.extend(split_comments)
+                else:
+                    pages = self._paginate(
+                        blocks or comments,
+                        markup,
+                        options,
+                        height_limit,
+                        translations=translation_map,
+                        translation_mode=mode,
+                    )
 
         paths: list[Path] = []
         try:
@@ -458,7 +556,7 @@ class PostCardRenderer:
                 logo_key,
             )
         if post.title:
-            yield markup.title(post.title)
+            yield markup.title(self._highlight_html(post.title))
 
         contents = [
             entry
@@ -511,7 +609,7 @@ class PostCardRenderer:
                 inline_end = index
                 for part in islice(contents, index, None):
                     if isinstance(part, TextContent):
-                        parts.append(part.text)
+                        parts.append(self._highlight_html(part.text))
                         translation = (
                             translations.get(id(part))
                             if translation_mode != "original"
@@ -519,12 +617,14 @@ class PostCardRenderer:
                         )
                         if translation is not None:
                             has_translation = True
-                            translated_parts.append(translation.text)
+                            translated_parts.append(
+                                self._highlight_html(translation.text)
+                            )
                             source_language = (
                                 source_language or translation.source_language
                             )
                         else:
-                            translated_parts.append(part.text)
+                            translated_parts.append(self._highlight_html(part.text))
                     elif isinstance(part, StickerContent) and not part.block:
                         if asset := assets.get(part.source):
                             sticker = markup.image(
@@ -928,12 +1028,16 @@ class PostCardRenderer:
                     else None
                 )
                 if translation is None:
-                    return markup.copy(block.text, summary, ai_summary)
+                    return markup.copy(
+                        PostCardRenderer._highlight_html(block.text),
+                        summary,
+                        ai_summary,
+                    )
                 return markup.copy(
-                    block.text,
+                    PostCardRenderer._highlight_html(block.text),
                     summary,
                     ai_summary,
-                    translation.text,
+                    PostCardRenderer._highlight_html(translation.text),
                     translation.source_language,
                     translation_mode,
                 )

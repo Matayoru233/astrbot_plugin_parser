@@ -61,7 +61,8 @@ def make_parser_config(tmp_path: Path, plugin_dir: Path) -> Callable[..., Plugin
             ),
             send=SimpleNamespace(
                 card_page_height=1760,
-                markdown_threshold=3000,
+                card_text_limit=2000,
+                markdown_threshold=5000,
                 single_media_mode="smart",
                 forward_threshold=4,
                 forward_batch_size=10,

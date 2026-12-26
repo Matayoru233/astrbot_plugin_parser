@@ -805,16 +805,21 @@ async def test_card_contains_body_and_photo_and_sends_video_after(
     assert await sender.send_post(event, result)
 
     chains = [call.args[0] for call in event.send.call_args_list]
-    first_chain, (video_segment,) = chains
-    assert (
-        isinstance(video_segment, Video) and video_segment.file == video_path.as_uri()
-    )
     if card_state == "rendered":
-        card, note = first_chain
+        (card,), (note,), (video_segment,) = chains
         assert isinstance(card, Image)
         assert isinstance(note, Plain) and note.text == link.url
-        event.track_temporary_local_file.assert_called_once()
+        assert (
+            isinstance(video_segment, Video)
+            and video_segment.file == video_path.as_uri()
+        )
+        assert event.track_temporary_local_file.call_count >= 1
     else:
+        first_chain, (video_segment,) = chains
+        assert (
+            isinstance(video_segment, Video)
+            and video_segment.file == video_path.as_uri()
+        )
         lead, still, trailing, note = first_chain
         assert isinstance(still, Image) and still.file == photo_path.as_uri()
         assert [item.text for item in (lead, trailing, note)] == [
@@ -1064,7 +1069,7 @@ async def test_long_post_delivers_markdown_or_text_fallback(
     assert forwarded_payloads == (
         []
         if delivery == "direct"
-        else [["image", "file", "image", "text", "image", "video"]]
+        else [["file", "image", "text", "image", "video"]]
     )
     expected_prefix = "# 文章\n\n第一段\n\n**媒体 1**\n\n"
     before_video = "图注\n\n**媒体 2**\n\n本地插图\n\n"
@@ -1517,15 +1522,14 @@ async def test_card_pages_precede_video_in_forwarded_messages(
 
     assert await sender.send_post(cast(AstrMessageEvent, event), result)
 
-    batches = [call.args[0][0] for call in event.send.await_args_list]
-    assert all(isinstance(batch, Nodes) for batch in batches)
-    assert [len(batch.nodes) for batch in batches] == ([3, 1] if extra_pages else [2])
-    nodes = [node for batch in batches for node in batch.nodes]
-    assert all(node.name == "Test" for node in nodes)
-    images = [node.content[0] for node in nodes[:-1]]
+    sent = [call.args[0] for call in event.send.await_args_list]
+    card_chains = sent[: len(card_paths)]
+    rest_chains = sent[len(card_paths) :]
+    images = [chain[0] for chain in card_chains]
     assert all(isinstance(image, Image) for image in images)
     assert [image.file for image in images] == [path.as_uri() for path in card_paths]
-    (video,) = nodes[-1].content
+    assert len(rest_chains) == 1
+    (video,) = rest_chains[0]
     assert isinstance(video, Video) and video.file == video_path.as_uri()
 
 

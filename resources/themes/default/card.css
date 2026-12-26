@@ -22,6 +22,7 @@ body { margin: 0; font-family: "HYSongYunLangHeiW", "Noto Sans", "Yu Gothic Medi
 h1 { margin: 0; font-size: 30px; line-height: 38px; font-weight: 400; }
 h2 { margin: 0; font-size: 24px; }
 .copy, .markdown pre, .comment-body, td, th, figcaption { white-space: pre-wrap; }
+.hl { color: #1d9bf0; }
 .translation, .translation-divider, .translation-label {
     font-size: inherit; line-height: inherit; color: inherit;
 }
@@ -32,7 +33,13 @@ h2 { margin: 0; font-size: 24px; }
 .copy.video-summary { line-height: 1.5; }
 .markdown a { color: #0065cf; }
 .markdown blockquote { background: #f1f6f9; padding: 10px 14px; border-left: 4px solid #6994ab; }
-.repost { border-left: 4px solid #bdcdd9; padding-left: 18px; margin-bottom: 15px; }
+.repost {
+    background: #f7f7f7;
+    border: 1px solid #d0d7de;
+    border-radius: 24px;
+    padding: 18px 20px;
+    margin-bottom: 15px;
+}
 .repost:last-child { margin-bottom: 0; }
 .repost > h2 { margin-bottom: 8px; font-size: 20px; font-weight: 400; color: #59697d; }
 .repost .header { min-height: 48px; gap: 10px; }

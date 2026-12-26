@@ -36,6 +36,12 @@
                 "type": "bool",
                 "default": false
             },
+            "quote_card_no_wake": {
+                "description": "引用卡片不唤醒",
+                "hint": "开启后，群友在 QQ 里引用机器人发出的解析器卡片消息评论时，不再因 QQ 自动补的 @ 触发机器人对话（引用普通图片/文字消息不受影响；需配合宿主补丁 fix_quote_wake.py）",
+                "type": "bool",
+                "default": true
+            },
             "search_card_fallback": {
                 "description": "卡片搜索兜底",
                 "hint": "卡片无可用链接时，按标题搜索来源平台，精确匹配后解析",
@@ -113,7 +119,7 @@
             },
             "card_page_height": {
                 "description": "信息卡分页高度",
-                "hint": "信息卡的目标单页高度（像素）。整卡过高时优先拆出评论区，正文过高时按内容块分页。",
+                "hint": "信息卡的目标单页高度（像素）。整卡过高时优先拆出评论区，正文过高时按内容块分页。设为 0 关闭分页。",
                 "type": "int",
                 "slider": {
                     "min": 0,
@@ -122,9 +128,20 @@
                 },
                 "default": 5000
             },
+            "card_text_limit": {
+                "description": "信息卡正文字数上限",
+                "hint": "图文正文超过此字数时，信息卡仅展示自然断句处截取的前 N 字预览，完整正文（按 1200 字分段）连同全部媒体一并合并转发。设为 0 表示不截断。",
+                "type": "int",
+                "slider": {
+                    "min": 0,
+                    "max": 10000,
+                    "step": 100
+                },
+                "default": 2000
+            },
             "markdown_threshold": {
                 "description": "长文转文件字数阈值",
-                "hint": "正文中的非空白字符达到此数时，随信息卡发送完整 Markdown 文件。设为 0 时关闭自动转换。",
+                "hint": "正文中的非空白字符达到此数时，在合并转发之后再附发一份完整 Markdown 文件。设为 0 时关闭自动附发。",
                 "type": "int",
                 "slider": {
                     "min": 0,
@@ -166,6 +183,17 @@
                 "hint": "成功发送选中的内容，或等待选择期间发起新搜索时，尝试撤回旧候选图片。支持 OneBot v11 和 QQ 官方机器人平台。",
                 "type": "bool",
                 "default": true
+            },
+            "quality_prompt_timeout": {
+                "description": "音质选择等待时长（秒）",
+                "hint": "网易云/QQ音乐开启「解析前询问音质」后等待回复的秒数；超时按默认音质发送",
+                "type": "int",
+                "slider": {
+                    "min": 5,
+                    "max": 120,
+                    "step": 5
+                },
+                "default": 30
             }
         }
     },
@@ -764,6 +792,22 @@
                         "hint": "开启后去掉CDN的imageMogr2压缩参数，获取平台留存的原图（长边约1280）；关闭则发送压缩缩略图，省流量但大图会糊。",
                         "type": "bool",
                         "default": true
+                    },
+                    "video_send_mode": {
+                        "description": "视频发送模式",
+                        "hint": "控制小黑盒帖子与游戏详情页的视频发送数量：first=仅发送第一个视频（默认），all=发送全部视频，none=不发送视频。",
+                        "type": "string",
+                        "options": [
+                            "first",
+                            "all",
+                            "none"
+                        ],
+                        "labels": [
+                            "仅发送第一个视频",
+                            "发送全部视频",
+                            "不发送视频"
+                        ],
+                        "default": "first"
                     }
                 }
             },
@@ -1046,6 +1090,12 @@
                         "hint": "选填。公开作品可尝试免登录解析，仅支持非限制级作品。",
                         "type": "text",
                         "default": ""
+                    },
+                    "allow_r18": {
+                        "description": "允许解析限制级（R-18 / R-18G）作品",
+                        "hint": "默认关闭；开启后配合已开启 R-18 展示的 Pixiv Cookie 可解析限制级作品，请确保仅在合规私密会话使用。",
+                        "type": "bool",
+                        "default": false
                     }
                 }
             },
@@ -1498,6 +1548,96 @@
                         "default": ""
                     }
                 }
+            },
+            "ncm": {
+                "name": "网易云音乐",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "访问 music.163.com 的 Cookie 请求头内容，选填。不填时按游客身份取音源",
+                        "type": "text",
+                        "default": ""
+                    },
+                    "quality": {
+                        "description": "默认音质",
+                        "hint": "拿不到所选档位时按 320 → 128 逐级回退",
+                        "type": "string",
+                        "options": [
+                            "128",
+                            "192",
+                            "320",
+                            "flac"
+                        ],
+                        "labels": [
+                            "标准 128k",
+                            "较高 192k",
+                            "高品质 320k",
+                            "无损 FLAC"
+                        ],
+                        "default": "320"
+                    },
+                    "ask_quality": {
+                        "description": "解析前询问音质",
+                        "hint": "开启后先发档位菜单，回复数字或关键词再下载；超时按默认音质发送",
+                        "type": "bool",
+                        "default": true
+                    }
+                }
+            },
+            "qqmusic": {
+                "name": "QQ音乐",
+                "items": {
+                    "enable": {
+                        "description": "启用",
+                        "type": "bool",
+                        "default": true
+                    },
+                    "use_proxy": {
+                        "description": "使用代理",
+                        "type": "bool",
+                        "default": false
+                    },
+                    "cookies": {
+                        "description": "Cookies",
+                        "hint": "需要包含 uin 字段；未登录只能取免费曲的低音质，会员曲与无损要填已开通绿钻的完整 Cookie",
+                        "type": "text",
+                        "default": ""
+                    },
+                    "quality": {
+                        "description": "默认音质",
+                        "hint": "拿不到所选档位时逐级回退；母带单曲常在 140MB 以上，注意体积上限",
+                        "type": "string",
+                        "options": [
+                            "128",
+                            "320",
+                            "flac",
+                            "hires"
+                        ],
+                        "labels": [
+                            "标准 128k",
+                            "高品质 320k",
+                            "无损 FLAC",
+                            "母带 Hi-Res"
+                        ],
+                        "default": "320"
+                    },
+                    "ask_quality": {
+                        "description": "解析前询问音质",
+                        "hint": "开启后先发档位菜单，回复数字或关键词再下载；超时按默认音质发送",
+                        "type": "bool",
+                        "default": true
+                    }
+                }
             }
         },
         "default": [
@@ -1542,7 +1682,8 @@
                 "enable": true,
                 "use_proxy": false,
                 "cookies": "",
-                "use_original_image": true
+                "use_original_image": true,
+                "video_send_mode": "first"
             },
             {
                 "__template_key": "weibo",
@@ -1622,7 +1763,8 @@
                 "__template_key": "pixiv",
                 "enable": false,
                 "use_proxy": true,
-                "cookies": ""
+                "cookies": "",
+                "allow_r18": false
             },
             {
                 "__template_key": "nga",
@@ -1741,6 +1883,22 @@
                 "api_id": "",
                 "api_hash": "",
                 "cookies": ""
+            },
+            {
+                "__template_key": "ncm",
+                "enable": true,
+                "use_proxy": false,
+                "cookies": "",
+                "quality": "320",
+                "ask_quality": true
+            },
+            {
+                "__template_key": "qqmusic",
+                "enable": true,
+                "use_proxy": false,
+                "cookies": "",
+                "quality": "320",
+                "ask_quality": true
             }
         ]
     }
