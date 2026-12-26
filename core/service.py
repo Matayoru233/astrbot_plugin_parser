@@ -304,7 +304,14 @@ class ParserService:
         Returns:
             The local path, or None if the media could not be loaded.
         """
-        async with aclosing(self.load_media(result, sources=(source,))) as updates:
+        # 卡片只是预览：媒体连不上时不无限等，超时后按无图卡片继续渲染
+        async with aclosing(
+            self.load_media(
+                result,
+                sources=(source,),
+                timeout=self._config.network.common_timeout,
+            )
+        ) as updates:
             return (await anext(updates)).path
 
     def _get_resource_id(self, result: ParseResult) -> str:
