@@ -17,8 +17,76 @@ from data.plugins.astrbot_plugin_parser.core.parsers.douyin import (
     DouyinParser,
     ProbedVideo,
 )
+from data.plugins.astrbot_plugin_parser.core.parsers.douyin.mobile import (
+    parse_share_author_uid,
+)
 from data.plugins.astrbot_plugin_parser.core.utils import live_photo as live_photo_utils
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES, download_calls
+
+STORY_ID = "7723616322908012379"
+STORY_AUTHOR_UID = "78103836351"
+STORY_SHORT_URL = "https://v.douyin.com/7_fnVCIta3M/"
+STORY_SHARE_LOCATION = (
+    f"https://www.iesdouyin.com/share/note/{STORY_ID}/"
+    "?region=CN&activity_info=%7B%22social_author_id%22%3A%2278103836351%22%7D"
+)
+STORY_HEIC_URLS = [
+    f"https://p96-sign.douyinpic.com/story~tplv-dy-aweme-images-v2:1440:2560:q84.heic?x={i}"
+    for i in range(3)
+]
+STORY_JPEG_URL = (
+    "https://p96-sign.douyinpic.com/story~tplv-dy-aweme-images-v2:1440:2560:q84.jpeg"
+)
+
+
+def _story_router_data() -> str:
+    state = {
+        "loaderData": {
+            "note_(id)/page": {
+                "videoInfoRes": {
+                    "item_list": [],
+                    "status_code": 0,
+                    "filter_list": [
+                        {"aweme_id": STORY_ID, "filter_reason": "story_25_filter"}
+                    ],
+                }
+            }
+        }
+    }
+    return f"<script>window._ROUTER_DATA = {json.dumps(state)}</script>"
+
+
+def _story_item() -> dict:
+    return {
+        "aweme_id": STORY_ID,
+        "aweme_type": 68,
+        "is_story": 1,
+        "is_25_story": 1,
+        "create_time": 1760000000,
+        "desc": "",
+        "author": {
+            "nickname": "农村张姐233",
+            "uid": STORY_AUTHOR_UID,
+            "avatar_thumb": {"url_list": ["https://cdn.example/story-avatar.jpg"]},
+        },
+        "images": [
+            {
+                "uri": "story-photo",
+                "width": 1440,
+                "height": 2560,
+                "url_list": [*STORY_HEIC_URLS, STORY_JPEG_URL],
+            }
+        ],
+        "music": {
+            "play_url": {
+                "url_list": ["https://lf9-music-east.douyinstatic.com/story.mp3"]
+            },
+            "is_restricted": False,
+            "mute_share": False,
+        },
+        "image_album_music_info": {"begin_time": 0, "end_time": 7000},
+        "video": {"play_addr": {"url_list": []}, "duration": 0},
+    }
 
 
 @pytest.mark.asyncio
@@ -361,3 +429,137 @@ async def test_ensure_ttwid_does_not_block_when_register_fails(make_parser):
     await parser.ensure_ttwid()
 
     assert parser._has_ttwid() is False
+
+
+@pytest.mark.asyncio
+async def test_story_filter_falls_back_to_mobile_api(
+    make_parser, http, response, downloader
+):
+    parser = make_parser(
+        DouyinParser, cookies="sessionid=test; ttwid=ttwid_from_config"
+    )
+    mobile_payload = {
+        "status_code": 0,
+        "has_more": False,
+        "next_offset": 0,
+        "active_data": {
+            "data": [_story_item()],
+            "has_more": False,
+            "item_ids": [{"item_id": int(STORY_ID)}],
+        },
+        "month_list": [],
+    }
+    http.get.side_effect = [
+        response(status=302, headers={"Location": STORY_SHARE_LOCATION}),
+        response(html=_story_router_data()),
+        response(mobile_payload),
+    ]
+
+    result = await parser.parse(*parser.search_url(STORY_SHORT_URL))
+
+    assert result.title == ""
+    assert result.author and result.author.name == "农村张姐233"
+    assert result.timestamp == 1760000000
+    (media,) = result.contents
+    assert isinstance(media, ImageContent)
+    image_call, avatar_call = download_calls(downloader, ".jpg")
+    assert image_call.args == (STORY_JPEG_URL,)
+    assert image_call.kwargs["backup_urls"] == tuple(STORY_HEIC_URLS)
+    assert avatar_call.args == ("https://cdn.example/story-avatar.jpg",)
+
+    assert len(http.get.call_args_list) == 3
+    mobile_call = http.get.call_args_list[2]
+    parsed = urlsplit(mobile_call.args[0])
+    assert parsed.netloc == "aweme.snssdk.com"
+    assert parsed.path == "/aweme/v1/story/profile/list/"
+    query = parse_qs(parsed.query)
+    assert query["to_uid"] == [STORY_AUTHOR_UID]
+    assert query["offset"] == ["0"]
+    assert query["story_ttl"] == ["7"]
+    headers = mobile_call.kwargs["headers"]
+    assert "sessionid=test" in headers["Cookie"]
+    assert headers["X-Gorgon"].startswith("0404")
+    assert headers["X-Khronos"]
+    assert headers["X-Argus"]
+    assert headers["X-Ladon"]
+
+
+@pytest.mark.asyncio
+async def test_story_filter_without_short_link_uid_reports_story_hint(
+    make_parser, http, response
+):
+    parser = make_parser(DouyinParser, cookies="ttwid=ttwid_from_config")
+    http.get.side_effect = [response(html=_story_router_data())]
+    url = f"https://www.iesdouyin.com/share/note/{STORY_ID}/"
+
+    with pytest.raises(ParseException, match="限时日常"):
+        await parser.parse(*parser.search_url(url))
+
+    assert http.get.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_story_fallback_requires_login_cookie(make_parser, http, response):
+    parser = make_parser(DouyinParser, cookies="ttwid=ttwid_from_config")
+    http.get.side_effect = [
+        response(status=302, headers={"Location": STORY_SHARE_LOCATION}),
+        response(html=_story_router_data()),
+    ]
+
+    with pytest.raises(ParseException, match="登录态"):
+        await parser.parse(*parser.search_url(STORY_SHORT_URL))
+
+    assert http.get.call_count == 2
+
+
+def test_parse_share_author_uid_reads_activity_info():
+    assert parse_share_author_uid(STORY_SHARE_LOCATION) == STORY_AUTHOR_UID
+    assert (
+        parse_share_author_uid(f"https://www.iesdouyin.com/share/note/{STORY_ID}/")
+        is None
+    )
+    assert parse_share_author_uid("https://v.douyin.com/x/?activity_info=bad") is None
+    assert (
+        parse_share_author_uid(
+            "https://v.douyin.com/x/?activity_info=%7B%22social_author_id%22%3A%22abc%22%7D"
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_mobile_story_lookup_pages_through_results(make_parser, http, response):
+    parser = make_parser(
+        DouyinParser, cookies="sessionid=test; ttwid=ttwid_from_config"
+    )
+    http.get.side_effect = [
+        response(
+            {
+                "status_code": 0,
+                "has_more": True,
+                "next_offset": 20,
+                "active_data": {
+                    "data": [{"aweme_id": "1111111111111111111"}],
+                    "has_more": True,
+                },
+            }
+        ),
+        response(
+            {
+                "status_code": 0,
+                "has_more": False,
+                "next_offset": 0,
+                "active_data": {"data": [_story_item()], "has_more": False},
+            }
+        ),
+    ]
+
+    story = await parser.mobile_client.find_story(STORY_AUTHOR_UID, STORY_ID)
+
+    assert story is not None
+    assert story.aweme_id == STORY_ID
+    offsets = [
+        parse_qs(urlsplit(call.args[0]).query)["offset"][0]
+        for call in http.get.call_args_list
+    ]
+    assert offsets == ["0", "20"]
