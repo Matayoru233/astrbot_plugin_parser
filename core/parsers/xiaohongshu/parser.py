@@ -31,6 +31,15 @@ from ..base import BaseParser, ParseException, Platform, handle
 from .login import XiaohongshuLoginProvider
 
 _STICKER_PATTERN = re.compile(r"\[(\w{1,24}R)\]")
+_XHS_TOPIC_PATTERN = re.compile(r"#([^\s#]+?)\[话题\]#")
+
+
+def _clean_xhs_topics(text: str) -> str:
+    """把小红书正文里的 `#关键词[话题]#` 转成 `#关键词`。
+
+    页面数据里的 `[话题]#` 只是小红书自己的话题标记，卡片和纯文本都不应该显示。
+    """
+    return _XHS_TOPIC_PATTERN.sub(r"#\1", text) if text else text
 
 # 小红书的页面请求会校验 TLS 指纹：aiohttp 的指纹常被 302 到验证码页，
 # 而 iOS Safari 的指纹可以直接拿到 SSR 数据。
@@ -273,7 +282,7 @@ class XiaohongshuParser(BaseParser):
         )
         return self.result(
             title=note_detail.title,
-            text=note_detail.desc,
+            text=_clean_xhs_topics(note_detail.desc),
             author=author,
             contents=contents,
             comments=comments,
@@ -384,7 +393,7 @@ class XiaohongshuParser(BaseParser):
             contents=contents,
             comments=comments,
             comment_count=comment_count,
-            text=note_data.desc,
+            text=_clean_xhs_topics(note_data.desc),
             timestamp=note_data.time // 1000,
             url=url,
         )

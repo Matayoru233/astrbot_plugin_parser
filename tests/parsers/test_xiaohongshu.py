@@ -402,3 +402,46 @@ async def test_fetch_page_reports_rejected_status():
         await parser._fetch_page(
             "https://www.xiaohongshu.com/explore/x", headers={}
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discovery", [False, True], ids=["explore", "discovery"])
+async def test_note_cleans_topic_markers(make_parser, http, response, discovery):
+    parser = make_parser(XiaohongshuParser)
+    note = {
+        "type": "normal",
+        "title": "Topic note",
+        "desc": "今天去 #女仆咖啡厅[话题]# 看演出 #Somi的1周年[话题]# #标签",
+        "user": {"nickName" if discovery else "nickname": "Alice", "avatar": ""},
+        "time": 1700000000123,
+        "lastUpdateTime": 1700000000123,
+        "imageList": [],
+    }
+    if discovery:
+        state = {
+            "noteData": {
+                "data": {
+                    "noteData": note,
+                    "commentData": {"comments": [], "commentCount": 0},
+                }
+            }
+        }
+    else:
+        note_id = urlsplit(EXPLORE.url).path.rsplit("/", 1)[-1]
+        state = {
+            "note": {
+                "noteDetailMap": {note_id: {"note": note, "comments": {"list": []}}}
+            }
+        }
+    page = response(
+        html=f"<script>window.__INITIAL_STATE__={json.dumps(state)}</script>"
+    )
+    http.get.side_effect = (
+        [response(html="<html></html>"), page] if discovery else [page]
+    )
+    url = DISCOVERY_URL if discovery else EXPLORE.url
+
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.text == "今天去 #女仆咖啡厅 看演出 #Somi的1周年 #标签"
+    assert "[话题]" not in result.text
