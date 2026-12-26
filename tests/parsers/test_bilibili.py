@@ -19,7 +19,10 @@ from bilibili_api.video import (
     VideoStreamDownloadURL,
 )
 
-from data.plugins.astrbot_plugin_parser.core.exception import DownloadException
+from data.plugins.astrbot_plugin_parser.core.exception import (
+    ContentUnavailableError,
+    DownloadException,
+)
 from data.plugins.astrbot_plugin_parser.core.models import (
     Comment,
     MediaSource,
@@ -682,3 +685,103 @@ async def test_article_dynamic_reuses_opus_content_order(
     assert [comment.text for comment in result.comments] == ["A comment"]
     assert fetch_comments.await_args.args == (456, CommentResourceType.ARTICLE)
     get_info.assert_awaited_once()
+
+
+def _app_only_opus_info(*, with_notice: bool = True) -> dict:
+    modules = [
+        {
+            "module_type": "MODULE_TYPE_TITLE",
+            "module_title": {"text": "001话 灭霸灭霸灭霸灭霸灭霸"},
+        },
+        {
+            "module_type": "MODULE_TYPE_AUTHOR",
+            "module_author": {
+                "name": "比格谢特bigshet",
+                "face": "https://cdn.example/avatar.jpg",
+                "mid": 1248772127,
+                "pub_time": "",
+                "pub_ts": "1793853901",
+            },
+        },
+        {"module_type": "MODULE_TYPE_ITEM_NULL"},
+        {"module_type": "MODULE_TYPE_STAT"},
+    ]
+    if with_notice:
+        modules[2]["module_item_null"] = {
+            "icon": "",
+            "text": "请跳转至APP内查看完整内容",
+        }
+    return {
+        "item": {
+            "id_str": "1267081928654192673",
+            "type": 2,
+            "basic": {
+                "comment_type": 17,
+                "comment_id_str": "1267081928654192673",
+                "title": "001话 灭霸灭霸灭霸灭霸灭霸 - 哔哩哔哩",
+                "rid_str": "2157932",
+                "is_only_fans": False,
+            },
+            "modules": modules,
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_opus_item_null_shows_platform_notice_instead_of_title_only_card(
+    make_parser, monkeypatch
+):
+    """APP 内查看的图文动态没有正文，不能只渲染一张只有标题的空卡片。"""
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    parser.cfg.rules.max_comments = 1
+    fetch_comments = AsyncMock(
+        return_value={
+            "replies": [
+                {
+                    "rpid": 2,
+                    "member": {"uname": "Reader"},
+                    "content": {"message": "A comment"},
+                }
+            ]
+        }
+    )
+    monkeypatch.setattr(bilibili_module, "get_comments_lazy", fetch_comments)
+    monkeypatch.setattr(
+        Opus, "get_info", AsyncMock(return_value=_app_only_opus_info())
+    )
+
+    result = await parser.parse(
+        *parser.search_url("https://m.bilibili.com/opus/1267081928654192673")
+    )
+
+    assert result.title == "001话 灭霸灭霸灭霸灭霸灭霸"
+    assert result.text == "B站提示：请跳转至APP内查看完整内容，无法解析正文"
+    assert result.contents == []
+    assert [comment.text for comment in result.comments] == ["A comment"]
+    # 新版图文动态的评论 oid 必须用 comment_id_str（opus id），不是 rid_str
+    assert fetch_comments.await_args.args == (
+        1267081928654192673,
+        CommentResourceType.DYNAMIC,
+    )
+
+
+@pytest.mark.asyncio
+async def test_opus_without_content_or_notice_raises_unavailable(
+    make_parser, monkeypatch
+):
+    parser = make_parser(
+        BilibiliParser, video_quality="_720P", video_codec_list=["AVC"]
+    )
+    parser.cfg.rules.max_comments = 0
+    monkeypatch.setattr(
+        Opus,
+        "get_info",
+        AsyncMock(return_value=_app_only_opus_info(with_notice=False)),
+    )
+
+    with pytest.raises(ContentUnavailableError):
+        await parser.parse(
+            *parser.search_url("https://www.bilibili.com/opus/1267081928654192673")
+        )

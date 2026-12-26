@@ -791,13 +791,21 @@ class BilibiliParser(BaseParser):
                 current_text += node.text
         item = opus_info.get("item")
         basic = item.get("basic") if isinstance(item, dict) else None
+        text = current_text.strip()
+        if not text and not contents:
+            if notice := opus_data.notice:
+                # 如「请跳转至APP内查看完整内容」：平台未下发正文，
+                # 不能只发一张只有标题的空卡片，改为把平台提示放进正文。
+                text = f"B站提示：{notice}，无法解析正文"
+            else:
+                raise ContentUnavailableError("B站图文内容为空")
         comments, comment_count = await self._fetch_post_comments(basic)
         return self.result(
             title=opus_data.title or "",
             author=author,
             timestamp=opus_data.timestamp,
             contents=contents,
-            text=current_text.strip(),
+            text=text,
             comments=comments,
             comment_count=comment_count,
             # Keep text and images in their parsed order.
@@ -808,8 +816,12 @@ class BilibiliParser(BaseParser):
     ) -> tuple[list[Comment], int | None]:
         if not isinstance(basic, dict):
             return [], None
-        oid = parse_comment_count(basic.get("rid_str"))
         kind = parse_comment_count(basic.get("comment_type"))
+        # 新版图文动态（comment_type=17）的评论 oid 是 comment_id_str（即 opus id），
+        # rid_str 是旧动态 id，拿去请求评论会被 B 站以 -404 拒绝。
+        oid = parse_comment_count(basic.get("comment_id_str")) or parse_comment_count(
+            basic.get("rid_str")
+        )
         if oid and kind in (1, 11, 12, 17):
             return await self._fetch_comments(oid, CommentResourceType(kind))
         return [], None
