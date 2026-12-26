@@ -1,9 +1,10 @@
 const bridge = window.AstrBotPluginView;
 
-export function startParse({ text, platform, candidateId }) {
+export function startParse({ text, platform, candidateId, quality }) {
   const payload = { text };
   if (platform) payload.platform = platform;
   if (candidateId) payload.candidate_id = candidateId;
+  if (quality) payload.quality = quality;
   return bridge.apiPost("parse", payload);
 }
 

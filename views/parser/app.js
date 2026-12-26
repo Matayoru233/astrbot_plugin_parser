@@ -741,6 +741,22 @@ function renderResult(data, fallbackUrl = "") {
   }
 
   panel.append(heading);
+  if (data.quality?.options?.length) {
+    // Music links: the parser asks for a quality first, so offer it here.
+    const picker = makeElement("label", "quality-picker", t("qualityLabel", "音质"));
+    const select = makeElement("select", "quality-select");
+    for (const option of data.quality.options) {
+      const item = makeElement("option", "", option.label);
+      item.value = option.key;
+      if (option.key === data.quality.selected) item.selected = true;
+      select.append(item);
+    }
+    select.addEventListener("change", () => {
+      if (!busy) parseInput(inputText, resultData?.platform?.name, undefined, select.value);
+    });
+    picker.append(select);
+    panel.append(picker);
+  }
   const items = makeElement("div", "items");
   if (Number.isInteger(data.cover) && !data.items.some((index) =>
     index === data.cover || media[index]?.items?.includes(data.cover))) {
@@ -995,7 +1011,7 @@ function runDefaultAction() {
   if (action === "parse") return parseInput(input.value);
 }
 
-async function parseInput(text, platform, candidateId) {
+async function parseInput(text, platform, candidateId, quality) {
   if (busy || !text.trim()) return;
   busy = true;
   samples.setBusy(true);
@@ -1013,7 +1029,7 @@ async function parseInput(text, platform, candidateId) {
   translationCache.clear();
   updateStatus("parsing");
   try {
-    const { id } = await startParse({ text: inputText, platform, candidateId });
+    const { id } = await startParse({ text: inputText, platform, candidateId, quality });
     currentJob = id;
     while (true) {
       const state = await getResult(id);

@@ -270,7 +270,9 @@ class ParserService:
         )
 
         return await self._cache.get_post(
-            key, load=partial(parser.parse, keyword, match)
+            key,
+            load=partial(parser.parse, keyword, match),
+            should_store=lambda post: "quality_prompt" not in (post.extra or {}),
         )
 
     async def parse_search_result(self, candidate: Post) -> Post:

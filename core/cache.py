@@ -111,7 +111,10 @@ class _CacheTable[K: _ScopedKey, V]:
         if task is None:
 
             async def snapshot() -> V:
-                return deepcopy(await load())
+                value = await load()
+                if should_store is not None and not should_store(value):
+                    return value
+                return deepcopy(value)
 
             task = asyncio.create_task(snapshot())
             self._pending[key] = task
@@ -120,7 +123,10 @@ class _CacheTable[K: _ScopedKey, V]:
                 lambda finished: self._finish_load(key, finished, should_store)
             )
 
-        return deepcopy(await asyncio.shield(task))
+        result = await asyncio.shield(task)
+        if should_store is not None and not should_store(result):
+            return result
+        return deepcopy(result)
 
     def _finish_load(
         self, key: K, task: asyncio.Task[V], should_store: Callable[[V], bool] | None
@@ -178,18 +184,23 @@ class ParserCache:
         )
 
     async def get_post(
-        self, key: PostKey, *, load: Callable[[], Awaitable[Post]]
+        self,
+        key: PostKey,
+        *,
+        load: Callable[[], Awaitable[Post]],
+        should_store: Callable[[Post], bool] | None = None,
     ) -> Post:
         """Return a snapshot of a post detail.
 
         Args:
             key: The post identity and its access scope.
             load: Fetch the post detail, including inline comments, on a cache miss.
+            should_store: Optional predicate to decide whether to cache the loaded post.
 
         Returns:
             A copy of the cached or newly loaded post.
         """
-        return await self._posts.get(key, load=load)
+        return await self._posts.get(key, load=load, should_store=should_store)
 
     async def get_search_page(
         self,

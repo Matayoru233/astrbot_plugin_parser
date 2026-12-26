@@ -618,6 +618,13 @@ class WebController:
             or platform not in {item.name for item in self.service.enabled_platforms()}
         ):
             return error_response("unsupported", status_code=400)
+        quality = payload.get("quality")
+        if quality is not None and (
+            not isinstance(quality, str)
+            or not quality.isalnum()
+            or len(quality) > 16
+        ):
+            return error_response("invalidInput", status_code=400)
 
         now = monotonic()
         selection = payload.get("candidate_id")
@@ -651,6 +658,7 @@ class WebController:
                 text.strip(),
                 platform,
                 candidate=candidate.post if candidate else None,
+                quality=quality,
             )
         )
         return json_response({"id": key})
@@ -956,6 +964,7 @@ class WebController:
         platform: str | None = None,
         *,
         candidate: Post | None = None,
+        quality: str | None = None,
     ) -> None:
         add_item = job.add_item
         add_image = job.add_image
@@ -1117,7 +1126,23 @@ class WebController:
                     post = await self.service.parse_url(text, platform_name=platform)
                 else:
                     post = await self.service.parse_search_result(candidate)
+                # Music parsers hand back a quality menu first; the WebUI picks one
+                # and asks again, so the first pass must not download any audio.
+                prompt = (post.extra or {}).get("quality_prompt")
+                chosen = None
+                if prompt:
+                    keys = [key for key, _ in prompt["options"]]
+                    chosen = quality if quality in keys else prompt["default"]
+                    post = await prompt["rebuild"](chosen)
                 job.result = serialize_preview(post)
+                if prompt:
+                    job.result["quality"] = {
+                        "options": [
+                            {"key": key, "label": label}
+                            for key, label in prompt["options"]
+                        ],
+                        "selected": chosen,
+                    }
                 if sources := tuple(job.assets):
                     job.status = "media"
                     await self._load_job_assets(
