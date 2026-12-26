@@ -19,6 +19,13 @@ from apilmoji.core import get_font_height
 from apilmoji.helper import UNICODE_EMOJI_SET, NodeType, parse_lines
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
+try:
+    from pillow_heif import register_heif_opener
+except ImportError:  # 可选依赖：缺省时 HEIC 配图只跳过卡片插图
+    pass
+else:
+    register_heif_opener()
+
 from astrbot.api import logger
 
 from ..config import PluginConfig

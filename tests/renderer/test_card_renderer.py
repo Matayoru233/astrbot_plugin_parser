@@ -169,3 +169,34 @@ async def test_render_card_draws_local_media_and_nested_repost(
             )
             row = next(row for row in rows if media_color in row)
             assert row.index((25, 165, 67)) < row.index(media_color)
+
+
+@pytest.mark.asyncio
+async def test_render_card_embeds_heic_story_photo(
+    make_parser_config, plugin_dir: Path, tmp_path: Path
+):
+    pillow_heif = pytest.importorskip("pillow_heif")
+    config = make_parser_config("bilibili")
+    config.font_path = plugin_dir / "resources" / "HYSongYunLangHeiW-1.ttf"
+    config.video_button_path = plugin_dir / "resources" / "media_button.png"
+    config.logo_dir = plugin_dir / "views" / "parser" / "logos"
+    renderer = ParserService(config).renderer
+    renderer.load_resources()
+
+    heic_path = tmp_path / "story.heic"
+    media_color = (132, 26, 188)
+    with Image.new("RGB", (180, 240), media_color) as photo:
+        pillow_heif.from_pillow(photo).save(heic_path)
+    result = ParseResult(
+        Platform("douyin", "抖音"),
+        author=Author("Sample author"),
+        contents=[ImageContent(MediaSource.from_path(heic_path))],
+    )
+
+    path = await renderer.render_card(result)
+
+    assert path is not None
+    with Image.open(path) as image:
+        colors = image.getcolors(maxcolors=image.width * image.height)
+        assert colors is not None
+        assert any(color == media_color for _, color in colors)
