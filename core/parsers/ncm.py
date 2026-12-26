@@ -178,7 +178,16 @@ class NCMParser(BaseParser):
         author_name = " / ".join(ar.get("name", "") for ar in ar_list)
         author_avatar = ar_list[0].get("img1v1Url", "") if ar_list else ""
 
-        # 2. 取播放地址：按配置音质逐级降级（无损 → 320 → 128）
+        # 2. 组装作者与标题
+        author = self.create_author(author_name, author_avatar)
+        display_title = f"{title}{'（' + sub_title + '）' if sub_title else ''}"
+
+        if dry_run:
+            # 先问音质，不依赖这首歌当前是否拿得到播放地址；
+            # 选完音质后（dry_run=False）再取地址，取不到再提示
+            return self._quality_prompt_result(display_title, author, song_id)
+
+        # 3. 取播放地址：按配置音质逐级降级（无损 → 320 → 128）
         audio_url, quality_label, actual_key = "", "", ""
         for key in self._quality_chain(quality):
             br, label = self._QUALITY_BR[key]
@@ -196,10 +205,6 @@ class NCMParser(BaseParser):
                 audio_url, quality_label, actual_key = play_info["url"], label, key
                 break
 
-        # 3. 组装结果
-        author = self.create_author(author_name, author_avatar)
-        display_title = f"{title}{'（' + sub_title + '）' if sub_title else ''}"
-
         if not audio_url:
             # 没有播放地址通常是 VIP 独占或版权下架，
             # 直接报错会让用户以为解析坏了，改为返回歌曲信息并说明原因
@@ -213,10 +218,6 @@ class NCMParser(BaseParser):
                 contents=[],
                 url=f"https://music.163.com/#/song?id={song_id}",
             )
-
-        if dry_run:
-            # 只取到歌名就返回：真正下载等用户选完音质
-            return self._quality_prompt_result(display_title, author, song_id)
 
         # 用 AudioContent 而不是 VideoContent：
         # 后者会被送去做「视频音频流转 AAC-LC」的处理，

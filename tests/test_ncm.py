@@ -132,3 +132,77 @@ def test_quality_rebuild_reuses_song_detail():
 
     detail_calls = [url for url in calls if "/song/detail/" in url]
     assert len(detail_calls) == 1
+
+
+def test_ask_quality_prompt_comes_before_play_url_probe():
+    """音质询问不应依赖当前是否拿得到播放地址。
+
+    以前先探测播放地址，歌曲受限（拿不到 url）时会直接返回「暂无可用播放地址」，
+    表现成「不先问音质」。现在只要歌曲信息拿得到就先问音质。
+    """
+    parser = _offline_parser()
+    calls: list[str] = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        if "/song/detail/" in url:
+            return _Resp(
+                {
+                    "songs": [
+                        {
+                            "name": "受限歌曲",
+                            "artists": [],
+                            "album": {"name": "专辑"},
+                            "duration": 1000,
+                        }
+                    ]
+                }
+            )
+        return _Resp({"data": [{"url": None}]})
+
+    parser._session = SimpleNamespace(get=get, closed=False)
+
+    prompt = asyncio.run(parser._parse_song_by_id("9", dry_run=True))
+    assert "quality_prompt" in prompt.extra
+    assert not any("player/url" in url for url in calls)
+
+    final = asyncio.run(parser._parse_song_by_id("9", quality="flac", dry_run=False))
+    assert not final.extra.get("quality_prompt")
+    assert "暂无可用的播放地址" in final.text
+
+
+def test_ask_quality_prompt_comes_before_play_url_probe():
+    """音质询问不应依赖当前是否拿得到播放地址。
+
+    以前先探测播放地址，歌曲受限（拿不到 url）时会直接返回「暂无可用播放地址」，
+    表现成「不先问音质」。现在只要歌曲信息拿得到就先问音质。
+    """
+    parser = _offline_parser()
+    calls: list[str] = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        if "/song/detail/" in url:
+            return _Resp(
+                {
+                    "songs": [
+                        {
+                            "name": "受限歌曲",
+                            "artists": [],
+                            "album": {"name": "专辑"},
+                            "duration": 1000,
+                        }
+                    ]
+                }
+            )
+        return _Resp({"data": [{"url": None}]})
+
+    parser._session = SimpleNamespace(get=get, closed=False)
+
+    prompt = asyncio.run(parser._parse_song_by_id("9", dry_run=True))
+    assert "quality_prompt" in prompt.extra
+    assert not any("player/url" in url for url in calls)
+
+    final = asyncio.run(parser._parse_song_by_id("9", quality="flac", dry_run=False))
+    assert not final.extra.get("quality_prompt")
+    assert "暂无可用的播放地址" in final.text
