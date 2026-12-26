@@ -198,6 +198,7 @@ class ParseRules(ConfigNode):
     arbiter: bool
     require_at_in_group: bool
     enable_reply_parse: bool
+    quote_card_no_wake: bool
     search_card_fallback: bool
     debounce_interval: int
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 import os
 import re
 import shutil
@@ -13,6 +14,7 @@ import botpy.message
 from botpy.http import Route
 
 from astrbot.api import logger
+from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.message.components import (
     BaseMessageComponent,
     File,
@@ -57,6 +59,34 @@ from .models import (
 from .service import ParserService
 from .utils.selection import SearchSelectionManager
 from .utils.transcode import transcode_video_audio_to_lc
+
+PARSER_CARD_ID_FILE = "parser_card_msg_ids.json"
+PARSER_CARD_ID_KEEP = 2000
+
+
+def _remember_card_message_id(message_id) -> None:
+    """Record a parser card message id (used to ignore quote-reply auto-wake)."""
+    try:
+        from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+
+        path = os.path.join(get_astrbot_data_path(), PARSER_CARD_ID_FILE)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                ids = json.load(f)
+            if not isinstance(ids, list):
+                ids = []
+        except Exception:
+            ids = []
+        mid = str(message_id)
+        if mid not in ids:
+            ids.append(mid)
+        ids = [str(x) for x in ids[-PARSER_CARD_ID_KEEP:]]
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(ids, f)
+        os.replace(tmp, path)
+    except Exception as exc:
+        logger.debug(f"Remember parser card message id failed: {exc}")
 
 
 class MessageSender:
@@ -456,6 +486,41 @@ class MessageSender:
 
         return meta
 
+    async def _send_card(
+        self,
+        event: AstrMessageEvent,
+        chain: list[BaseMessageComponent],
+    ) -> None:
+        """Send a rendered parser card and remember its message id.
+
+        The message id is recorded in a small registry so AstrBot's wake check can
+        ignore the auto-@ that QQ adds when someone quotes a parser card.
+        Falls back to the normal send path on non-aiocqhttp platforms.
+        """
+        if isinstance(event, AiocqhttpMessageEvent):
+            try:
+                messages = await AiocqhttpMessageEvent._parse_onebot_json(
+                    MessageChain(chain)
+                )
+                if messages:
+                    payload: dict = {"message": messages}
+                    if event.is_private_chat():
+                        payload["user_id"] = int(event.get_sender_id())
+                        action = "send_private_msg"
+                    else:
+                        payload["group_id"] = int(event.get_group_id())
+                        action = "send_group_msg"
+                    response = await event.bot.api.call_action(action, **payload)
+                    if isinstance(response, dict) and isinstance(
+                        response.get("message_id"), (str, int)
+                    ):
+                        _remember_card_message_id(response["message_id"])
+                        event._has_send_oper = True
+                        return
+            except Exception as exc:
+                logger.warning(f"Parser card direct send failed, fallback: {exc}")
+        await event.send(event.chain_result(chain))
+
     async def _send_notice(self, event: AstrMessageEvent, result: ParseResult) -> None:
         """Send the one-line notice a parser put in ``extra["send_notice"]``.
 
@@ -487,6 +552,7 @@ class MessageSender:
         delivery_chains: list[
             tuple[bool | None, list[list[BaseMessageComponent]], bool]
         ] = []
+        card_chains: set[int] = set()
         card_rendered = False
         for index, group in enumerate(groups):
             # A group may carry its own card content, such as the original and the
@@ -524,9 +590,9 @@ class MessageSender:
             if card_image is not None:
                 # The card goes out as its own message in group order. It must not
                 # enter merged forward nodes, or it disappears inside the batch.
-                delivery_chains.append(
-                    (False, [[self._image_from_path(card_image)]], False)
-                )
+                card_chain = [self._image_from_path(card_image)]
+                card_chains.add(id(card_chain))
+                delivery_chains.append((False, [card_chain], False))
                 card_rendered = True
             segs.extend(
                 self._result_text_segments(
@@ -588,7 +654,10 @@ class MessageSender:
                 )
             for chain in chains:
                 try:
-                    await event.send(event.chain_result(chain))
+                    if id(chain) in card_chains:
+                        await self._send_card(event, chain)
+                    else:
+                        await event.send(event.chain_result(chain))
                 except Exception as e:
                     if (
                         len(chain) == 1
