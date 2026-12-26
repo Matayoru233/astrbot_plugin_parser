@@ -105,6 +105,43 @@ def test_emoji_stay_on_the_main_font(make_parser_config, plugin_dir):
     assert any("🐹" in text and target is font.font for text, target, _ in cells)
 
 
+def test_bundled_noto_sans_is_first_in_the_fallback_chain(
+    make_parser_config, plugin_dir
+):
+    renderer = _renderer(make_parser_config, plugin_dir)
+    font = renderer.fontset.text_font
+    chain = renderer._fallback_chain(font.pixel_size)
+
+    assert chain
+    assert Path(chain[0][0].path) == plugin_dir / "resources" / "NotoSans-Regular.ttf"
+
+
+def test_missing_japanese_kanji_uses_a_covering_fallback_font(
+    make_parser_config, plugin_dir
+):
+    renderer = _renderer(make_parser_config, plugin_dir)
+    if not renderer._main_cmap:
+        pytest.skip("the font glyph map is unavailable")
+    font = renderer.fontset.text_font
+    char = "恥"
+    if renderer._has_glyph(char):
+        pytest.skip("the bundled font already covers the probe kanji")
+
+    cells = renderer._font_cells(f"破廉{char}", [renderer.TEXT_COLOR] * 3, font)
+    fallback = renderer._fallback_for_char(
+        char, renderer._fallback_chain(font.pixel_size)
+    )
+    if fallback is None:
+        # 回退链里没有字体能画该字时才跳过，避免 tofu
+        assert all(char not in text for text, _, _ in cells)
+    else:
+        target = next(t for text, t, _ in cells if char in text)
+        assert target is not font.font
+        # 系统有日文字体时，缺字应该用日文字体而不是 Arial Unicode
+        if Path("C:/Windows/Fonts/YuGothM.ttc").exists():
+            assert Path(target.path) == Path("C:/Windows/Fonts/YuGothM.ttc")
+
+
 def test_wrapped_link_stays_colored_on_the_next_line(
     make_parser_config, plugin_dir
 ):
@@ -118,6 +155,46 @@ def test_wrapped_link_stays_colored_on_the_next_line(
 
     # 软折行的第二行仍是同一段落，链接后半段继续染蓝
     assert set(groups[1]) == {LINK}
+
+
+@pytest.mark.asyncio
+async def test_title_tags_get_link_color(make_parser_config, plugin_dir):
+    """抖音等把描述放在标题区的平台，标题里的 #话题 也要染蓝。"""
+    renderer = _renderer(make_parser_config, plugin_dir)
+    platform = Platform("douyin", "抖音")
+
+    card = await renderer.render_card(
+        ParseResult(platform, title="周末去海边玩 #旅行 #海边")
+    )
+
+    assert card is not None
+    with Image.open(card) as image:
+        colors = image.getcolors(maxcolors=image.width * image.height)
+        assert colors is not None
+        assert LINK in [color for _, color in colors]
+
+
+@pytest.mark.asyncio
+async def test_title_section_carries_wrap_continuation(make_parser_config, plugin_dir):
+    """标题折行后，跨行的 #话题 后半段要沿用链接色。"""
+    from data.plugins.astrbot_plugin_parser.core.renderer.card_renderer import (
+        TitleSectionData,
+    )
+
+    renderer = _renderer(make_parser_config, plugin_dir)
+    platform = Platform("douyin", "抖音")
+    title = "今天分享一段很长很长的文字用来把标题挤到第二行然后再接上话题 #旅行"
+    content_width = renderer.DEFAULT_CARD_WIDTH - 2 * renderer.PADDING
+
+    sections = await renderer._calculate_sections(
+        ParseResult(platform, title=title), content_width
+    )
+    section = next(s for s in sections if isinstance(s, TitleSectionData))
+
+    assert len(section.lines) > 1
+    assert section.continued is not None
+    assert section.continued[0] is False
+    assert section.continued[1] is True
 
 
 def test_hard_line_break_stops_the_link(make_parser_config, plugin_dir):

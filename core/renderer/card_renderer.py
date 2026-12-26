@@ -150,6 +150,8 @@ class HeaderSectionData(SectionData):
 @dataclass(eq=False, frozen=True, slots=True)
 class TitleSectionData(SectionData):
     lines: list[str]
+    continued: tuple[bool, ...] | None = None
+    """Per line: True when it is a soft wrap of the line before it."""
 
 
 @dataclass(eq=False, frozen=True, slots=True)
@@ -313,16 +315,27 @@ class Renderer:
     """需要高亮的片段：链接、话题标签、提及"""
 
     FALLBACK_FONT_PATHS: ClassVar[tuple[Path, ...]] = (
+        # 日文字体排在系统通用字体前：主字体缺的日文汉字（如「恥」）用日文字形补齐，
+        # 不要直接掉到 Arial Unicode 的细汉字上，和主字体粗黑体不搭。
+        Path("C:/Windows/Fonts/YuGothM.ttc"),
+        Path("C:/Windows/Fonts/meiryo.ttc"),
+        Path("C:/Windows/Fonts/msgothic.ttc"),
         Path("C:/Windows/Fonts/ARIALUNI.TTF"),
         Path("C:/Windows/Fonts/arialuni.ttf"),
+        Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
         Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
         Path("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"),
         Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
     )
-    """Fallback fonts for glyphs the bundled font lacks (Windows, Linux, macOS)."""
+    """系统回退字体候选（Windows / Linux / macOS），逐个尝试；缺字优先日文字体。"""
 
-    _fallback_fonts: ClassVar[dict[int, ImageFont.FreeTypeFont]] = {}
-    _fallback_cmap: ClassVar[dict[int, str]] = {}
+    _fallback_chains: ClassVar[
+        dict[int, tuple[tuple[ImageFont.FreeTypeFont, dict[int, str]], ...]]
+    ] = {}
+    """按字号缓存的回退字体链：(字体, cmap) 列表。"""
+
+    _cmap_cache: ClassVar[dict[Path, dict[int, str]]] = {}
+    """按路径缓存的字符表，避免每个字号都重新解析字体文件。"""
 
     def __init__(
         self,
@@ -449,11 +462,12 @@ class Renderer:
         """Split one line into (text, font, color) cells.
 
         Emoji stay on the main font so Apilmoji draws them. A character the main
-        font lacks goes to the fallback font; if no font has it, it is skipped,
-        because a box glyph is worse than a gap.
+        font lacks is looked up across the fallback chain (bundled Noto Sans for
+        symbols, then system fonts including Japanese ones for CJK); if no font
+        has it, it is skipped, because a box glyph is worse than a gap.
         """
         cells: list[tuple[str, ImageFont.FreeTypeFont, Color]] = []
-        fallback: ImageFont.FreeTypeFont | None = None
+        chain: tuple[tuple[ImageFont.FreeTypeFont, dict[int, str]], ...] | None = None
         offset = 0
         for node in parse_lines([line])[0]:
             content = node.content
@@ -467,11 +481,10 @@ class Renderer:
                 offset += 1
                 target = font.font
                 if self._main_cmap and not char.isspace() and not self._has_glyph(char):
-                    if fallback is None:
-                        fallback = self._fallback_font_for(font.pixel_size)
-                    if fallback is not None and self._fallback_has_glyph(char):
-                        target = fallback
-                    else:
+                    if chain is None:
+                        chain = self._fallback_chain(font.pixel_size)
+                    target = self._fallback_for_char(char, chain)
+                    if target is None:
                         continue
                 if cells and cells[-1][1] is target and cells[-1][2] == color:
                     cells[-1] = (cells[-1][0] + char, target, color)
@@ -495,31 +508,60 @@ class Renderer:
         return ord(char) in self._main_cmap
 
     def _fallback_font_for(self, size: int) -> ImageFont.FreeTypeFont | None:
-        """Load and cache the first usable fallback font for this size."""
-        if size in self._fallback_fonts:
-            return self._fallback_fonts[size]
-        for path in self.FALLBACK_FONT_PATHS:
+        """Return the first usable fallback font for this size, if any."""
+        chain = self._fallback_chain(size)
+        return chain[0][0] if chain else None
+
+    def _fallback_chain(
+        self, size: int
+    ) -> tuple[tuple[ImageFont.FreeTypeFont, dict[int, str]], ...]:
+        """Load and cache the fallback chain for this size as (font, cmap) pairs.
+
+        The bundled Noto Sans comes first (old fork rule: covers Latin extension
+        and symbols like ᴖ); system fonts follow in ``FALLBACK_FONT_PATHS``
+        order. A missing glyph is drawn with the first font in the chain whose
+        cmap contains it.
+        """
+        if size in self._fallback_chains:
+            return self._fallback_chains[size]
+        bundled = self.cfg.font_path.parent / "NotoSans-Regular.ttf"
+        chain: list[tuple[ImageFont.FreeTypeFont, dict[int, str]]] = []
+        for path in (bundled, *self.FALLBACK_FONT_PATHS):
+            cmap = self._read_cmap(path)
+            if not cmap:
+                continue
             try:
                 font = ImageFont.truetype(str(path), size)
             except Exception:
                 continue
-            self._fallback_fonts[size] = font
-            self._fallback_cmap = self._read_cmap(path)
-            return font
-        logger.debug("No fallback font is available for missing glyphs")
-        return None
+            chain.append((font, cmap))
+        self._fallback_chains[size] = tuple(chain)
+        if not chain:
+            logger.debug("No fallback font is available for missing glyphs")
+        return self._fallback_chains[size]
 
     @staticmethod
-    def _read_cmap(path: Path) -> dict[int, str]:
+    def _fallback_for_char(
+        char: str,
+        chain: tuple[tuple[ImageFont.FreeTypeFont, dict[int, str]], ...],
+    ) -> ImageFont.FreeTypeFont | None:
+        for font, cmap in chain:
+            if ord(char) in cmap:
+                return font
+        return None
+
+    @classmethod
+    def _read_cmap(cls, path: Path) -> dict[int, str]:
+        if path in cls._cmap_cache:
+            return cls._cmap_cache[path]
         try:
             from fontTools.ttLib import TTFont
 
-            return TTFont(str(path), fontNumber=0).getBestCmap() or {}
+            cmap = TTFont(str(path), fontNumber=0).getBestCmap() or {}
         except Exception:
-            return {}
-
-    def _fallback_has_glyph(self, char: str) -> bool:
-        return bool(self._fallback_cmap) and ord(char) in self._fallback_cmap
+            cmap = {}
+        cls._cmap_cache[path] = cmap
+        return cmap
 
     def _color_groups(
         self,
@@ -794,7 +836,17 @@ class Renderer:
                 self.fontset.title_font,
             )
             title_height = len(title_lines) * self.fontset.title_font.line_height
-            sections.append(TitleSectionData(height=title_height, lines=title_lines))
+            sections.append(
+                TitleSectionData(
+                    height=title_height,
+                    lines=title_lines,
+                    continued=self._continuation_flags(
+                        result.title,
+                        content_width,
+                        self.fontset.title_font,
+                    ),
+                )
+            )
 
         # Text comes before media, matching the fork's card order.
         media_sections: list[SectionData] = []
@@ -1414,7 +1466,7 @@ class Renderer:
                 case HeaderSectionData() as header:
                     await self._draw_header(ctx, header)
                 case TitleSectionData() as title:
-                    await self._draw_title(ctx, title.lines)
+                    await self._draw_title(ctx, title.lines, title.continued)
                 case CoverSectionData() as cover:
                     self._draw_cover(ctx, cover.cover_img)
                 case TextSectionData() as text:
@@ -1546,13 +1598,20 @@ class Renderer:
 
         ctx.y_pos += section.height + self.SECTION_SPACING
 
-    async def _draw_title(self, ctx: RenderContext, lines: list[str]) -> None:
+    async def _draw_title(
+        self,
+        ctx: RenderContext,
+        lines: list[str],
+        continued: tuple[bool, ...] | None = None,
+    ) -> None:
         ctx.y_pos += await self.text(
             ctx,
             (self.PADDING, ctx.y_pos),
             lines,
             self.fontset.title_font,
             self.TEXT_COLOR,
+            highlight=True,
+            continued=continued,
         )
 
         ctx.y_pos += self.SECTION_SPACING
