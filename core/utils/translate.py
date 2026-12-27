@@ -139,7 +139,8 @@ class TranslationService:
         self.timeout = timeout
         self.post_timeout = post_timeout
         self._cache = TranslationCache()
-        self._slots = asyncio.Semaphore(_MAX_CONCURRENT_TRANSLATIONS)
+        self._max_concurrency = _MAX_CONCURRENT_TRANSLATIONS
+        self._slots = asyncio.Semaphore(self._max_concurrency)
 
     @property
     def _settings(self) -> Any:
@@ -242,10 +243,10 @@ class TranslationService:
         return True
 
     _TRADITIONAL_HINTS: ClassVar[frozenset[str]] = frozenset(
-        "們這說為時過來對開關國學體點麼樣還進與從沒會發現實應於後動讓給見問"
-        "頭長門間東車馬魚鳥龍書畫話語讀寫聽買賣錢鐘鐵銀銅臺灣號碼機電腦網路"
-        "數據處理計劃專業務員師醫藥鄉鎮縣區產經濟環境衛生運輸軍隊戰爭難題際"
-        "關係認識覺得別標準確"
+        "們這說為時過來對開關國學體點麼樣還進與從沒會發現實應動讓給見問"
+        "頭長門間東車馬魚鳥龍書畫話語讀寫聽買賣錢鐘鐵銀銅臺灣號碼機電腦網"
+        "數據處計劃專業務員師醫藥鄉鎮縣區產經濟環衛運輸軍隊戰爭難題際"
+        "係認識覺別標準確"
     )
 
     @classmethod
@@ -580,6 +581,8 @@ class TranslationService:
         Returns:
             Translations keyed like the input; failed or skipped entries are omitted.
         """
+        if not self.enabled:
+            return {}
         target = self.target_language
         pending = [
             (key, text)
@@ -590,27 +593,45 @@ class TranslationService:
         if not pending:
             return {}
 
-        async def run(key: Hashable, text: str) -> tuple[Hashable, Translation | None]:
-            return key, await self.translate_text(text, target_language=target)
+        # Schedule through bounded workers so items not yet dispatched never
+        # enter the shared shielded cache after the post budget expires or
+        # the caller cancels.
+        queue = iter(pending)
+        translations: dict[Hashable, Translation] = {}
+        worker_count = min(self._max_concurrency, len(pending))
+        stopped = False
 
-        tasks = [
-            asyncio.ensure_future(run(key, text)) for key, text in pending
-        ]
-        done, unfinished = await asyncio.wait(tasks, timeout=self.post_timeout)
+        async def worker() -> None:
+            while not stopped:
+                item = next(queue, None)
+                if item is None:
+                    return
+                key, text = item
+                try:
+                    translation = await self.translate_text(
+                        text, target_language=target
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    continue
+                if translation is not None:
+                    translations[key] = translation
+
+        workers = [asyncio.create_task(worker()) for _ in range(worker_count)]
+        try:
+            _, unfinished = await asyncio.wait(workers, timeout=self.post_timeout)
+        except BaseException:
+            stopped = True
+            for task in workers:
+                task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            raise
         if unfinished:
+            stopped = True
             for task in unfinished:
                 task.cancel()
             await asyncio.gather(*unfinished, return_exceptions=True)
-        translations: dict[Hashable, Translation] = {}
-        for task in done:
-            if task.cancelled():
-                continue
-            try:
-                key, translation = task.result()
-            except Exception:
-                continue
-            if translation is not None:
-                translations[key] = translation
         return translations
 
     @staticmethod

@@ -399,6 +399,72 @@ async def test_translate_many_respects_post_timeout(make_parser_config):
     await service.aclose()
 
 
+@pytest.mark.asyncio
+async def test_translate_many_stops_dispatching_after_post_timeout_and_preserves_shared_waiters(
+    make_parser_config,
+):
+    provider = _Provider(delay=0.1)
+    config = make_parser_config("x")
+    config.translate = _settings(card_auto=True, web_on_demand=True)
+    config.context = _Context(provider)
+    service = TranslationService(config, timeout=1.0, post_timeout=0.03)
+    units = {f"item-{i}": f"English sentence number {i}" for i in range(12)}
+
+    # Start a concurrent waiter for the first key so its shared cache load
+    # must complete even after translate_many hits the post budget.
+    batch_task = asyncio.create_task(service.translate_many(units))
+    await asyncio.sleep(0.01)
+    shared_waiter = asyncio.create_task(
+        service.translate_text(units["item-0"])
+    )
+
+    results = await batch_task
+    assert results == {}
+    calls_at_timeout = len(provider.calls)
+    assert calls_at_timeout == 4
+
+    # Wait longer than the full 12-item serial run (360ms) to verify no extra
+    # items are dispatched after post_timeout expires, while the concurrent
+    # waiter on the same key still receives its translation.
+    shared_result = await shared_waiter
+    assert shared_result is not None
+    assert shared_result.text == "译:English sentence number 0"
+    await asyncio.sleep(0.3)
+    assert len(provider.calls) == calls_at_timeout
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_translate_many_external_cancel_stops_dispatching_without_breaking_shared_waiter(
+    make_parser_config,
+):
+    provider = _Provider(delay=0.1)
+    config = make_parser_config("x")
+    config.translate = _settings(card_auto=True, web_on_demand=True)
+    config.context = _Context(provider)
+    service = TranslationService(config, timeout=1.0, post_timeout=5.0)
+    units = {f"item-{i}": f"Cancel test sentence {i}" for i in range(12)}
+
+    batch_task = asyncio.create_task(service.translate_many(units))
+    await asyncio.sleep(0.01)
+    shared_waiter = asyncio.create_task(
+        service.translate_text(units["item-0"])
+    )
+
+    batch_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await batch_task
+
+    calls_after_cancel = len(provider.calls)
+    assert calls_after_cancel == 4
+    shared_result = await shared_waiter
+    assert shared_result is not None
+    assert shared_result.text == "译:Cancel test sentence 0"
+    await asyncio.sleep(0.2)
+    assert len(provider.calls) == calls_after_cancel
+    await service.aclose()
+
+
 def test_parse_response_strips_language_line_and_rejects_unchanged():
     parsed = TranslationService._parse_response("Hello", "【语言：英文】\n你好")
     assert parsed is not None
@@ -430,6 +496,28 @@ def test_traditional_and_cantonese_targets_allow_chinese_conversion():
     assert TranslationService.needs_translation("今天天气不错", "粤语")
     assert TranslationService._looks_traditional("這是繁體中文")
     assert not TranslationService._looks_traditional("这是简体中文")
+    # Common Simplified/Traditional shared characters must not falsely trigger
+    # translation when targeting Simplified Chinese.
+    for sample in (
+        "生活在路上",
+        "我觉得这个环境处理得很好",
+        "卫生管理与之后的发展",
+        "于是大家一路顺风",
+    ):
+        assert not TranslationService._looks_traditional(sample), sample
+        assert not TranslationService.needs_translation(sample, "简体中文"), sample
+    # Genuine Traditional Chinese text should still trigger translation.
+    for sample in (
+        "網路數據處理與環境衛生",
+        "我覺得這套標準非常準確",
+        "請確認聯絡資訊與電話號碼",
+    ):
+        assert TranslationService._looks_traditional(sample), sample
+        assert TranslationService.needs_translation(sample, "简体中文"), sample
+    # Guard against accidentally reintroducing GB2312 simplified/shared chars.
+    for ch in TranslationService._TRADITIONAL_HINTS:
+        with pytest.raises(UnicodeEncodeError):
+            ch.encode("gb2312")
 
 
 @pytest.mark.asyncio
@@ -588,9 +676,22 @@ async def test_pure_chinese_post_does_not_call_provider_for_chinese_target(
     config.translate = _settings(card_auto=True)
     config.context = _Context(provider)
     service = TranslationService(config)
-    text = MarkdownContent("今天天气不错 #日常 @朋友")
-    post = Post(PLATFORM, contents=[text])
+    post = Post(
+        PLATFORM,
+        contents=[
+            MarkdownContent("今天天气不错 #日常 @朋友"),
+            TextContent("生活在路上，我觉得环境处理得不错"),
+        ],
+    )
 
     assert await service.translate_post(post) == {}
     assert provider.calls == []
+
+    traditional_post = Post(
+        PLATFORM,
+        contents=[TextContent("我覺得這套網路處理流程非常準確")],
+    )
+    translated = await service.translate_post(traditional_post)
+    assert id(traditional_post.contents[0]) in translated
+    assert len(provider.calls) == 1
     await service.aclose()
