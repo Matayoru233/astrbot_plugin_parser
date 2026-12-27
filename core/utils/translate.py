@@ -98,7 +98,11 @@ class TranslationService:
         "ne": "尼泊尔文",
         "si": "僧伽罗文",
         "zh-cn": "中文",
-        "zh-tw": "中文",
+        "zh-hans": "中文",
+        "zh-tw": "繁体中文",
+        "zh-hk": "繁体中文",
+        "zh-mo": "繁体中文",
+        "zh-hant": "繁体中文",
     }
 
     _LANG_EN_ALIAS: ClassVar[dict[str, str]] = {
@@ -204,9 +208,10 @@ class TranslationService:
     def _has_foreign_content(text: str) -> bool:
         """Return whether text contains non-Chinese letters worth translating.
 
-        Pure Chinese text is skipped. Any foreign letters, even mixed into
-        Chinese text, trigger translation so readers who do not know that
-        language can still follow the content.
+        Pure Chinese text is skipped. Foreign words mixed into Chinese text
+        still trigger translation so unfamiliar terms can be explained, while
+        alphanumeric codes (e.g. invite codes or episode tags) and 1–2 letter
+        Latin abbreviations inside Chinese text are ignored as noise.
         """
         cleaned = re.sub(
             r"https?://\S+"
@@ -214,13 +219,27 @@ class TranslationService:
             r"|\b[\w-]+\.(?:com|cn|net|org|io|me|jp|co|tv|app)\b\S*"
             r"|#\S+"
             r"|@\w+"
+            # Strip alphanumeric codes/IDs (e.g. 3NIc9AGtNz, B42, S2E04, BV1xx)
+            # without eating adjacent CJK characters.
+            r"|(?<![A-Za-z0-9])(?:[A-Za-z]+\d+[A-Za-z0-9]*|\d+[A-Za-z]+[A-Za-z0-9]*)(?![A-Za-z0-9])"
             r"|\d+",
             " ",
             text,
         )
-        return any(
-            ch.isalpha() and not ("\u4e00" <= ch <= "\u9fff") for ch in cleaned
-        )
+        has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in cleaned)
+        if not has_cjk:
+            return any(ch.isalpha() for ch in cleaned)
+        # Non-Latin foreign scripts (Japanese kana, Hangul, Cyrillic, Arabic,
+        # Thai, etc.) inside Chinese text always warrant translation.
+        for ch in cleaned:
+            if not ch.isalpha() or ("\u4e00" <= ch <= "\u9fff"):
+                continue
+            if not ch.isascii():
+                return True
+        # Inside Chinese-dominant text, ignore 1–2 letter Latin abbreviations
+        # or shorthand nicknames (e.g. mk, UP, TV, AI) and only trigger on
+        # Latin words of at least 3 letters.
+        return bool(re.search(r"[A-Za-z]{3,}", cleaned))
 
     @classmethod
     def _is_chinese_target(cls, target_language: str) -> bool:
@@ -325,7 +344,7 @@ class TranslationService:
         if any("\u0900" <= ch <= "\u097f" for ch in text):
             return "印地文"
         if any("\u4e00" <= ch <= "\u9fff" for ch in text):
-            return "中文"
+            return "繁体中文" if cls._looks_traditional(text) else "中文"
         lowered = text.casefold()
         for language, chars in cls._LATIN_DIACRITICS:
             if any(ch in lowered for ch in chars):
@@ -348,11 +367,40 @@ class TranslationService:
         value = (raw or "").strip()
         if not value:
             return None
-        base = value.lower().replace("_", "-").split("-")[0]
+        lowered = value.lower().replace("_", "-")
+        if lowered in cls._LANG_NAMES:
+            return cls._LANG_NAMES[lowered]
+        # Preserve Traditional Chinese so cards can label it as「译自繁体中文」,
+        # while collapsing Simplified / generic / mixed Chinese variants to「中文」
+        # so cards render「含外文 · 已译」instead of「译自简体中文」.
+        if any(marker in lowered for marker in ("繁体", "繁體", "traditional")):
+            return "繁体中文"
+        if any(
+            marker in lowered
+            for marker in (
+                "简体",
+                "簡體",
+                "中文",
+                "汉语",
+                "漢語",
+                "汉文",
+                "漢文",
+                "普通话",
+                "普通話",
+                "国语",
+                "國語",
+                "华语",
+                "華語",
+                "中英",
+                "simplified chinese",
+            )
+        ):
+            return "中文"
+        base = lowered.split("-")[0]
         if base in cls._LANG_NAMES:
             return cls._LANG_NAMES[base]
-        if value.lower() in cls._LANG_EN_ALIAS:
-            return cls._LANG_EN_ALIAS[value.lower()]
+        if lowered in cls._LANG_EN_ALIAS:
+            return cls._LANG_EN_ALIAS[lowered]
         if value.endswith("语"):
             return value[:-1] + "文"
         if value.endswith("文"):
@@ -363,7 +411,9 @@ class TranslationService:
 
     @classmethod
     def _language_code(cls, name: str) -> str:
-        """Return a primary ISO 639-1 code for a normalized language label."""
+        """Return a primary BCP-47 / ISO 639-1 code for a normalized language label."""
+        if name == "繁体中文":
+            return "zh-Hant"
         for code, label in cls._LANG_NAMES.items():
             if label == name:
                 return code
@@ -389,14 +439,18 @@ class TranslationService:
                 "已有通用中文译名的用通用译名。\n"
                 "4. 保留 Markdown 语法、换行与段落结构；链接地址、@用户名保持原样。"
                 "#话题标签保留 # 号，标签里的外文同样翻成中文。\n"
-                "5. 原文中若夹杂外文单词或短语（如产品名、技术术语），"
-                "请在中文译文中一并说明其含义，例如「Cursor（AI 编辑器）」；"
-                "通用的外文缩写（如 AI、GPU）可保留原样。\n"
+                "5. 中文原文中若夹杂有实际含义的外文单词、短语或术语，"
+                "请在译文中简短说明其含义，例如「Cursor（AI 编辑器）」；"
+                "但不要为通用缩写（如 AI、GPU、TV）、用户昵称/简称、邀请码/编号，"
+                "或上下文已经说明类别的专有名词（如「XX平台」不要写成「XX（平台）」）"
+                "添加空洞的括号注释，也不确定的词不要强行猜测。\n"
                 "6. 第一行只输出原文语言的中文名称，格式严格为【语言：xxx】，"
-                "例如【语言：英文】或【语言：日文】，不要写其它内容；"
-                "从第二行开始只输出译文本身，不要加引号、前缀或说明。\n"
+                "例如【语言：英文】、【语言：日文】、【语言：繁体中文】或【语言：中文】"
+                "（简体中文夹杂外文时写【语言：中文】，不要写「简体中文」），"
+                "不要写其它内容；从第二行开始只输出译文本身，不要加引号、前缀或说明。\n"
                 + (
-                    "7. 如果原文已经是纯简体中文且没有外文词，译文部分原样返回。"
+                    "7. 如果原文已经是纯简体中文，或其中零星外文仅是昵称、编号、"
+                    "常见缩写或上下文已自明而无需翻译或解释，译文部分原样返回原文，不要做任何改写或加空格。"
                     if cls._is_simplified_target(target_language)
                     else "7. 如果原文已经是目标语言，译文部分原样返回。"
                 )

@@ -124,9 +124,15 @@ def test_needs_translation_skips_chinese_links_and_empty_text():
     assert TranslationService.needs_translation("中文 mixed with English")
     assert TranslationService.needs_translation("今天试用了 Cursor 编辑器")
     assert TranslationService.needs_translation("刚看了一部 anime")
+    assert TranslationService.needs_translation("中文里夹了一句ありがとう")
     assert not TranslationService.needs_translation(
         "今天天气不错 https://example.com @朋友 #日常 123"
     )
+    # 1-2 letter Latin abbreviations / shorthand nicknames and alphanumeric
+    # codes inside Chinese text should be skipped as noise.
+    assert not TranslationService.needs_translation("这不就是mk嘛，现在在家啃老")
+    assert not TranslationService.needs_translation("我的邀请码：3NIc9AGtNz")
+    assert not TranslationService.needs_translation("求一个B42版本的安装包，UP辛苦了")
     assert not TranslationService.needs_translation("这是简体中文", "简体中文")
     assert TranslationService.needs_translation("這是繁體中文", "简体中文")
     assert TranslationService.needs_translation("这是简体中文", "繁体中文")
@@ -475,6 +481,29 @@ def test_parse_response_strips_language_line_and_rejects_unchanged():
     plain = TranslationService._parse_response("Hello", "你好")
     assert plain is not None and plain.source_language == "英文"
     assert TranslationService._parse_response("Hello", "  ") is None
+    # Simplified / mixed Chinese labels normalize to "中文" (renders as
+    # 【含外文 · 已译】), while Traditional Chinese stays "繁体中文"
+    # (renders as 【译自繁体中文】).
+    mixed = TranslationService._parse_response(
+        "今天试用了 Cursor", "【语言：简体中文】\n今天试用了 Cursor（AI 编辑器）"
+    )
+    assert mixed is not None
+    assert mixed.source_language == "中文"
+    assert mixed.language_code == "zh"
+    traditional = TranslationService._parse_response(
+        "這是繁體中文", "【语言：繁体中文】\n这是繁体中文"
+    )
+    assert traditional is not None
+    assert traditional.source_language == "繁体中文"
+    assert traditional.language_code == "zh-Hant"
+    assert TranslationService._normalize_lang("简体中文") == "中文"
+    assert TranslationService._normalize_lang("中英混排") == "中文"
+    assert TranslationService._normalize_lang("zh-CN") == "中文"
+    assert TranslationService._normalize_lang("繁體中文") == "繁体中文"
+    assert TranslationService._normalize_lang("zh-TW") == "繁体中文"
+    assert TranslationService._normalize_lang("Traditional Chinese") == "繁体中文"
+    assert TranslationService._detect_language("這是繁體中文") == "繁体中文"
+    assert TranslationService._detect_language("今天试用了 Cursor") == "中文"
 
 
 def test_detect_language_avoids_labelling_latin_text_as_english():
@@ -489,9 +518,10 @@ def test_detect_language_avoids_labelling_latin_text_as_english():
 def test_traditional_and_cantonese_targets_allow_chinese_conversion():
     prompt = TranslationService._system_prompt("繁体中文")
     assert "繁体中文" in prompt
-    assert "纯简体中文且没有外文词" not in prompt
+    assert "如果原文已经是纯简体中文" not in prompt
     simplified_prompt = TranslationService._system_prompt("简体中文")
-    assert "纯简体中文且没有外文词" in simplified_prompt
+    assert "如果原文已经是纯简体中文" in simplified_prompt
+    assert "不要写「简体中文」" in simplified_prompt
     assert TranslationService.needs_translation("今天天气不错", "繁体中文")
     assert TranslationService.needs_translation("今天天气不错", "粤语")
     assert TranslationService._looks_traditional("這是繁體中文")

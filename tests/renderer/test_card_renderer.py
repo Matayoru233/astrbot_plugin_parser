@@ -767,6 +767,26 @@ async def test_card_labels_mixed_chinese_translation_as_foreign_terms(
     assert "译自中文" not in markup
     assert "Cursor（AI 编辑器）" in markup
 
+    # Traditional Chinese keeps「译自繁体中文」label.
+    trad_text = TextContent("這是繁體中文")
+    trad_post = Post(Platform("x", "X"), contents=[trad_text])
+    trad_markups = []
+    monkeypatch.setattr(
+        blitz_py,
+        "render_png",
+        lambda markup, **options: (trad_markups.append(markup), b"png")[1],
+    )
+    rendered_trad = await renderer.render_card(
+        trad_post,
+        translations={
+            id(trad_text): Translation(
+                "这是繁体中文", source_language="繁体中文", language_code="zh-Hant"
+            )
+        },
+    )
+    assert rendered_trad is not None
+    assert "【译自繁体中文】" in "".join(trad_markups)
+
 
 @pytest.mark.asyncio
 async def test_card_bilingual_shows_translation_above_divider_and_original(
