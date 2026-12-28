@@ -179,9 +179,15 @@
 
 {% macro copy_parts(parts, translated_parts=None, source_language="", mode="original") -%}
 {%- if translated_parts and mode == "translation" -%}
-<div class="translation"><div class="translation-label">{{ translation_tag(source_language) }}</div><div class="copy">{{ translated_parts | join }}</div></div>
+<div class="translation">
+    {{ translation_label_text(source_language) }}
+    <div class="copy">{{ translated_parts | join }}</div>
+</div>
 {%- elif translated_parts and mode == "bilingual" -%}
-<div class="translation"><div class="translation-label">{{ translation_tag(source_language) }}</div><div class="copy">{{ translated_parts | join }}</div></div>
+<div class="translation">
+    {{ translation_label_text(source_language) }}
+    <div class="copy">{{ translated_parts | join }}</div>
+</div>
 {{ translation_divider() }}
 <div class="copy">{{ parts | join }}</div>
 {%- else -%}

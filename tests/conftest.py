@@ -1,5 +1,6 @@
 """Shared fixtures for parser plugin tests."""
 
+import json
 from collections.abc import Callable
 from datetime import UTC
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from data.plugins.astrbot_plugin_parser.core.config import PluginConfig
+from data.plugins.astrbot_plugin_parser.core.config import PluginConfig, TranslateConfig
 
 
 @pytest.fixture
@@ -27,6 +28,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 @pytest.fixture
 def make_parser_config(tmp_path: Path, plugin_dir: Path) -> Callable[..., PluginConfig]:
+    schema = json.loads(
+        (plugin_dir / "_conf_schema.json").read_text(encoding="utf-8-sig")
+    )
+    translation_defaults = {
+        key: field["default"] for key, field in schema["translate"]["items"].items()
+    }
+
     def create(name: str, **options: object) -> PluginConfig:
         settings = {"name": name, "use_proxy": False, "cookies": None, **options}
         config = SimpleNamespace(
@@ -46,14 +54,7 @@ def make_parser_config(tmp_path: Path, plugin_dir: Path) -> Callable[..., Plugin
                 source_max_minute=1,
                 proxy="",
             ),
-            translate=SimpleNamespace(
-                enable=False,
-                provider_id="",
-                target_language="简体中文",
-                card_auto=False,
-                card_mode="bilingual",
-                web_on_demand=False,
-            ),
+            translate=TranslateConfig({**translation_defaults, "card_auto": False}),
             context=None,
             rules=SimpleNamespace(debounce_interval=0),
             collection=SimpleNamespace(

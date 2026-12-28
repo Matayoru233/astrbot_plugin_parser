@@ -884,17 +884,10 @@ class MessageSender:
         await self._send_notice(event, post)
         comment_limit = max(0, self.cfg.collection.max_comments)
 
-        def select_comments(source: Post, *, include_reference: bool = True) -> Post:
+        def select_comments(source: Post) -> Post:
             contents = [
-                replace(
-                    item,
-                    post=select_comments(
-                        item.post,
-                        include_reference=include_reference and item.is_embedded,
-                    ),
-                )
+                replace(item, post=select_comments(item.post))
                 if isinstance(item, PostReferenceContent)
-                and (include_reference or item.is_embedded)
                 else item
                 for item in source.contents or ()
             ]

@@ -413,21 +413,26 @@ class ZhihuParser(BaseParser):
             json_endpoint=True,
         )
         result = self._build_pin(page, pin_id)
-        original = page.data.get("origin_pin") or page.data.get("originPin")
-        if isinstance(original, dict):
+        data = page.data
+        parent = result
+        seen_ids = {pin_id}
+        while isinstance(
+            original := data.get("origin_pin") or data.get("originPin"), dict
+        ):
             origin_id = str(
                 original.get("id")
                 or original.get("pin_id")
                 or original.get("pinId")
                 or ""
             )
-            if origin_id != pin_id and re.fullmatch(r"[0-9]+", origin_id):
-                result.contents.append(
-                    PostReferenceContent(
-                        self._build_pin(replace(page, data=original), origin_id),
-                        relation="quote",
-                    )
-                )
+            if origin_id in seen_ids or not re.fullmatch(r"[0-9]+", origin_id):
+                break
+            seen_ids.add(origin_id)
+            original_post = self._build_pin(replace(page, data=original), origin_id)
+            parent.contents.append(
+                PostReferenceContent(original_post, relation="quote")
+            )
+            parent, data = original_post, original
         return result
 
     def _build_pin(self, page: Page, pin_id: str) -> Post:

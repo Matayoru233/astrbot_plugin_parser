@@ -424,12 +424,11 @@ class ParserService:
             await asyncio.gather(*tasks, return_exceptions=True)
             self._media_tasks.difference_update(tasks)
 
-    def _post_fingerprint(self, post: Post, *, include_reference: bool = True) -> str:
+    def _post_fingerprint(self, post: Post) -> str:
         """Compute the post fingerprint used for message deduplication.
 
         Args:
             post: Parsed post to fingerprint.
-            include_reference: Whether to incorporate directly referenced posts.
 
         Returns:
             A digest of the fields used to identify duplicate posts.
@@ -449,12 +448,7 @@ class ParserService:
                     add_contents(content.items)
                 elif isinstance(content, PostReferenceContent):
                     add(content.relation)
-                    add(
-                        self._post_fingerprint(
-                            content.post,
-                            include_reference=include_reference and content.is_embedded,
-                        )
-                    )
+                    add(self._post_fingerprint(content.post))
                 elif isinstance(content, (AudioContent, VideoContent)):
                     add(content.duration)
                 elif isinstance(content, FileContent):
@@ -476,14 +470,7 @@ class ParserService:
         if post.author:
             add(post.author.name)
 
-        contents = post.contents or ()
-        if not include_reference:
-            contents = [
-                item
-                for item in contents
-                if not isinstance(item, PostReferenceContent) or item.is_embedded
-            ]
-        add_contents(contents)
+        add_contents(post.contents or ())
 
         return digest.hexdigest()
 

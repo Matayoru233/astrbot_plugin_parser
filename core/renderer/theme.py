@@ -9,10 +9,11 @@ FALLBACK_FONT_FILENAME = "NotoSans-Regular.ttf"
 """Bundled fallback font (fork.2 rule) for symbols and extended Latin."""
 
 FONT_FAMILY_CHAIN = (
-    '"HYSongYunLangHeiW", "Noto Sans", "Yu Gothic Medium", "Meiryo", '
-    '"MS Gothic", "Arial Unicode MS", sans-serif'
+    '"HYSongYunLangHeiW", "Noto Sans", "Segoe UI Emoji", "Apple Color Emoji", '
+    '"Noto Color Emoji", "Yu Gothic Medium", "Meiryo", "MS Gothic", '
+    '"Arial Unicode MS", sans-serif'
 )
-"""CSS font-family chain: bundled Noto Sans, then Japanese and Unicode system fonts."""
+"""CSS font-family chain: bundled Noto Sans, color emoji, then Japanese and Unicode system fonts."""
 
 
 def load_fallback_font(font_path: Path) -> bytes | None:

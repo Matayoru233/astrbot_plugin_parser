@@ -137,6 +137,7 @@ class ParserConfig(ConfigNodeContainer):
     bilibili: ParserItem
     douyin: ParserItem
     fanqie: ParserItem
+    hongguo: ParserItem
     github: ParserItem
     instagram: ParserItem
     kuaishou: ParserItem
@@ -235,21 +236,13 @@ class TranslateConfig(ConfigNode):
     """Configure machine translation for supported parsers."""
 
     enable: bool
-    provider_id: str
-    target_language: str
     card_auto: bool
     card_mode: Literal["original", "translation", "bilingual"]
-    web_on_demand: bool
-
-
-_DEFAULT_TRANSLATE_CONFIG: dict[str, Any] = {
-    "enable": False,
-    "provider_id": "",
-    "target_language": "简体中文",
-    "card_auto": False,
-    "card_mode": "bilingual",
-    "web_on_demand": False,
-}
+    target_language: str
+    provider_id: str
+    timeout: int
+    max_concurrency: int
+    max_input_chars: int
 
 
 class PluginConfig(ConfigNode):
@@ -265,8 +258,6 @@ class PluginConfig(ConfigNode):
 
     def __init__(self, config: AstrBotConfig, context: Context):
         super().__init__(config)
-        if not isinstance(config.get("translate"), MutableMapping):
-            config["translate"] = dict(_DEFAULT_TRANSLATE_CONFIG)
         self.context = context
         self.admins_id = self.context.get_config().get("admins_id", [])
 

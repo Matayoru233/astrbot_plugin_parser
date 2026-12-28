@@ -39,6 +39,19 @@ KEY_MOVES: tuple[tuple[str, str, str, str], ...] = (
 DEPRECATED_TOP_LEVEL: tuple[str, ...] = ("search",)
 DEPRECATED_SECTION_KEYS: dict[str, tuple[str, ...]] = {
     "send": ("render_card", "audio_to_file"),
+    "translate": ("web_on_demand",),
+}
+
+# Normalize legacy display-name target languages to BCP 47 tags for v2.4.5+
+TARGET_LANGUAGE_MAP: dict[str, str] = {
+    "简体中文": "zh",
+    "中文": "zh",
+    "繁体中文": "zh-Hant",
+    "繁體中文": "zh-Hant",
+    "粤语": "yue",
+    "英文": "en",
+    "日文": "ja",
+    "韩文": "ko",
 }
 
 # Deprecated per-parser keys from v2.2.7-fork.2 (kept harmless if left, cleaned for tidy UI)
@@ -117,14 +130,24 @@ def migrate(config: dict[str, Any], schema: dict[str, Any]) -> list[str]:
             if key not in sec_obj:
                 sec_obj[key] = default_val
                 changes.append(f"{section}.{key} = {default_val!r}")
-        if section == "translate" and created and had_legacy_translate:
-            sec_obj["enable"] = True
-            sec_obj["card_auto"] = True
-            sec_obj["card_mode"] = "bilingual"
-            sec_obj["target_language"] = "简体中文"
-            changes.append(
-                "translate: enabled global bilingual auto-translate (migrated from legacy enable_translate)"
-            )
+        if section == "translate":
+            if created and had_legacy_translate:
+                sec_obj["enable"] = True
+                sec_obj["card_auto"] = True
+                sec_obj["card_mode"] = "bilingual"
+                sec_obj["target_language"] = "zh"
+                changes.append(
+                    "translate: enabled global bilingual auto-translate (migrated from legacy enable_translate)"
+                )
+            elif (
+                isinstance(raw_lang := sec_obj.get("target_language"), str)
+                and raw_lang.strip() in TARGET_LANGUAGE_MAP
+            ):
+                mapped = TARGET_LANGUAGE_MAP[raw_lang.strip()]
+                sec_obj["target_language"] = mapped
+                changes.append(
+                    f"translate.target_language: {raw_lang!r} -> {mapped!r}"
+                )
 
     # 3. Clean up deprecated top-level sections / keys
     for old_sec in DEPRECATED_TOP_LEVEL:

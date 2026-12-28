@@ -727,7 +727,10 @@ async def test_dynamic_keeps_body_and_available_original(
         assert body_text(reference.post) == "Original post"
         assert reference.post.like_count == 15
         assert reference.post.url == "https://t.bilibili.com/456"
-        assert list(reference.post.iter_referenced_posts()) == []
+        first, second = result.iter_referenced_posts()
+        assert first is reference.post
+        assert body_text(second) == "Second-level post"
+        assert second.url == "https://t.bilibili.com/789"
     else:
         assert list(result.iter_referenced_posts()) == []
 

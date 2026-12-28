@@ -420,8 +420,10 @@ async def test_parse_loads_shared_assets_once_and_keeps_partial_results(
     assert post["author"] is not None
     assert reference["relation"] == "repost"
     assert "comments" not in reference["post"]
-    original_image, embedded = reference["post"]["contents"]
+    original_image, nested, embedded = reference["post"]["contents"]
     assert (original_image["width"], original_image["height"]) == (16, 9)
+    assert (nested["kind"], nested["relation"]) == ("post_reference", "quote")
+    assert nested["post"]["text"] == "Second-level post"
     assert (embedded["kind"], embedded["relation"]) == ("post_reference", "embed")
     assert embedded["post"]["comments"][0]["source_id"] == "321"
     assert embedded["post"]["contents"][0]["media"]["path"] == str(video_path)

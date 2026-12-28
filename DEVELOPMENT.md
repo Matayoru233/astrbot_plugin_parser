@@ -325,7 +325,7 @@ async with self.session.get(url, headers=headers) as response:
 - 尽量提供来源 URL、标题、作者和适用的时间戳。发布时间使用 Unix 秒，媒体时长使用秒。
 
 - 根据来源内容顺序组装 `Author`、`ImageContent`、`VideoContent` 等组件。视频分集标题、音频曲名和艺人、图片替代文本等已知信息填入对应组件。图文混排使用有序的 `list[Content]`，可同时包含 `TextContent` 和媒体组件。 [内容组件](core/models/content.py)
-- 转发、引用和嵌入作品使用 `PostReferenceContent`，按正文顺序放置。`relation` 分别为 `repost`、`quote` 和 `embed`。沿每条引用链展开一层转发或引用，仍保留这层正文中的嵌入作品。 [帖子模型](core/models/post.py)
+- 转发、引用和嵌入作品使用 `PostReferenceContent`，按正文顺序放置。`relation` 分别为 `repost`、`quote` 和 `embed`。解析器展开平台响应中的引用链，遇到重复帖子时结束展开。 [帖子模型](core/models/post.py)
 - 图片、视频和图文尺寸使用 `dimensions=(width, height)`，单位为像素。宽高都有效时提供尺寸，否则使用 `None`。缺失的标题、正文和简介使用空字符串，缺失的封面使用 `None`。
 - 解析阶段返回标题、正文和媒体描述，文件获取由后续媒体加载触发。自定义下载可用 `self.cfg.max_size`（字节）和 `self.cfg.max_duration`（秒）限制资源，临时文件写入 `self.cfg.temp_dir`。
 

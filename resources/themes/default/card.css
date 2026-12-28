@@ -1,5 +1,5 @@
 * { box-sizing: border-box; }
-body { margin: 0; font-family: "HYSongYunLangHeiW", "Noto Sans", "Yu Gothic Medium", "Meiryo", "MS Gothic", "Arial Unicode MS", sans-serif; }
+body { margin: 0; font-family: "HYSongYunLangHeiW", "Noto Sans", "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Yu Gothic Medium", "Meiryo", "MS Gothic", "Arial Unicode MS", sans-serif; }
 .page {
     padding: 25px; background: white; color: #333;
     font-size: 24px; line-height: 1.25; overflow-wrap: anywhere;

@@ -33,6 +33,10 @@ def test_bundled_fallback_font_and_theme_font_chain(plugin_dir: Path):
         )
         assert FONT_FAMILY_CHAIN in css
         assert '"Noto Sans"' in css
+        assert '"Segoe UI Emoji"' in css
+        assert '"Apple Color Emoji"' in css
+        assert '"Noto Color Emoji"' in css
+        assert css.index('"Segoe UI Emoji"') < css.index('"Yu Gothic Medium"')
         assert '"Arial Unicode MS"' in css
 
 

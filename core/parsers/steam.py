@@ -387,6 +387,11 @@ class SteamParser(BaseParser):
         return Comment(
             source_id=parse_comment_id(row.get("recommendationid")),
             author="Steam 用户",
+            language_code={"schinese": "zh-Hans", "tchinese": "zh-Hant"}.get(
+                language, ""
+            )
+            if isinstance(language := row.get("language"), str)
+            else "",
             contents=(TextContent(text),),
             timestamp=parse_comment_count(row.get("timestamp_created")),
             like_count=parse_comment_count(row.get("votes_up")),

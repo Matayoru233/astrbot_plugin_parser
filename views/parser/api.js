@@ -20,8 +20,8 @@ export function getComments(id, cursor) {
   return bridge.apiGet("comments", { id, cursor });
 }
 
-export function translateContent(id, keys) {
-  return bridge.apiPost("translate", { id, keys });
+export function translateContent(id, keys, comments = false) {
+  return bridge.apiPost("translate", comments ? { id, keys, comments } : { id, keys });
 }
 
 export function getSearchThumbnail(candidateId, kind) {

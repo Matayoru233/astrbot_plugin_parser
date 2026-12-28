@@ -4,11 +4,13 @@ import base64
 import json
 from asyncio import Lock
 from binascii import Error as Base64Error
+from html import unescape
 from re import Match, compile, fullmatch
 from time import monotonic
 from typing import Any, ClassVar
-from urllib.parse import parse_qs, unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlsplit
 
+from aiohttp import ClientError
 from bs4 import BeautifulSoup
 from yarl import URL
 
@@ -35,9 +37,17 @@ from ..utils.comments import (
     parse_comment_count,
     parse_comment_id,
 )
+from ..utils.counts import parse_count
 from ..utils.url import is_trusted_https_url
 from ..utils.webpage import MOBILE_PAGE_HEADERS, fetch_public_page, read_page_body
 from .base import BaseParser, handle
+
+
+def _clean_text(value: object) -> str:
+    """Collapse HTML entities and whitespace in a search text field."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join(unescape(value).split())
 
 
 class ToutiaoParser(BaseParser):
@@ -55,10 +65,16 @@ class ToutiaoParser(BaseParser):
     )
     COMMENT_STICKER_PATTERN = compile(r"\[[^\[\]\r\n]+\]")
     VIDEO_DOMAINS = ("toutiaovod.com", "bytecdn.cn", "pstatp.com")
+    SEARCH_URL = "https://m.toutiao.com/search/"
+    SEARCH_PAGE_SIZE = 10
+    SEARCH_AVATAR_DOMAINS = (*IMAGE_DOMAINS, "byteacctimg.com")
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
-        self.downloader = AiohttpDownloader(config, proxy=self.proxy)
+        # Signed CDN URLs break when aiohttp re-encodes their query strings.
+        self.downloader = AiohttpDownloader(
+            config, proxy=self.proxy, preserve_url_encoding=True
+        )
         self._resources.push_async_callback(self.downloader.close)
         self.comment_downloader = AiohttpDownloader(
             config,
@@ -70,6 +86,181 @@ class ToutiaoParser(BaseParser):
         self._comment_sticker_urls: dict[str, str] = {}
         self._comment_stickers_refresh_at = 0.0
         self._comment_stickers_lock = Lock()
+
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[Post]:
+        """搜索今日头条公开图文文章。
+
+        Args:
+            keyword: 搜索关键词。
+            page: 从 1 开始的页码；搜索页固定每页约 10 条。
+            count: 期望返回的条数；固定页接口返回整批，不使用该值裁剪。
+
+        Returns:
+            按页面顺序去重后的文章候选列表，候选正文为 None。
+
+        Raises:
+            ContentUnavailableError: 搜索请求失败或页面数据无效。
+        """
+        keyword = keyword.strip()
+        if not keyword or count <= 0:
+            return []
+        offset = (max(page, 1) - 1) * self.SEARCH_PAGE_SIZE
+        query = urlencode({"keyword": keyword, "pd": "information", "offset": offset})
+        try:
+            html, _ = await fetch_public_page(
+                self.session,
+                f"{self.SEARCH_URL}?{query}",
+                self.PAGE_DOMAINS,
+                headers=MOBILE_PAGE_HEADERS,
+            )
+        except (ClientError, TimeoutError, ParseException) as exc:
+            raise ContentUnavailableError("头条搜索暂不可用") from exc
+        payloads = self._search_payloads(html)
+        if not payloads and "头条搜索" not in html:
+            raise ContentUnavailableError("头条搜索暂不可用")
+
+        results: list[Post] = []
+        seen: set[str] = set()
+        for payload in payloads:
+            post = self._build_search_post(payload)
+            if (
+                post is None
+                or (source_id := post.source_id) is None
+                or source_id in seen
+            ):
+                continue
+            seen.add(source_id)
+            results.append(post)
+        return results
+
+    @staticmethod
+    def _search_payloads(html: str) -> list[dict]:
+        """Extract the embedded result payloads from a Toutiao search page.
+
+        Args:
+            html: Decoded search page HTML.
+
+        Returns:
+            Embedded JSON objects in page order.
+
+        Raises:
+            ContentUnavailableError: An embedded payload is malformed or not an object.
+        """
+        marker = ".call(T,{ data: "
+        decoder = json.JSONDecoder()
+        payloads: list[dict] = []
+        position = 0
+        while (start := html.find(marker, position)) >= 0:
+            position = start + len(marker)
+            try:
+                value, position = decoder.raw_decode(html, position)
+            except (ValueError, RecursionError) as exc:
+                raise ContentUnavailableError("头条搜索数据无效") from exc
+            if not isinstance(value, dict):
+                raise ContentUnavailableError("头条搜索数据无效")
+            payloads.append(value)
+        return payloads
+
+    def _build_search_post(self, payload: dict) -> Post | None:
+        """将单条搜索结果转换为文章候选。
+
+        Args:
+            payload: 搜索页内嵌的结果对象。
+
+        Returns:
+            候选条目；文章 ID 缺失或非法时返回 None。
+        """
+        raw_id = payload.get("group_id")
+        if isinstance(raw_id, bool):
+            return None
+        if isinstance(raw_id, int):
+            content_id = str(raw_id)
+        elif isinstance(raw_id, str):
+            content_id = raw_id.strip()
+        else:
+            return None
+        if not fullmatch(r"[1-9]\d{0,19}", content_id):
+            return None
+
+        url = f"https://www.toutiao.com/article/{content_id}/"
+        title = _clean_text(payload.get("title"))
+        summary = _clean_text(payload.get("abstract"))
+        if not summary:
+            display = payload.get("display")
+            if isinstance(display, dict):
+                display_summary = display.get("summary")
+                if isinstance(display_summary, dict):
+                    summary = _clean_text(display_summary.get("text"))
+        title = title or summary or f"头条文章 {content_id}"
+        if summary == title:
+            summary = ""
+
+        author: Author | None = None
+        name = _clean_text(payload.get("source")) or _clean_text(
+            payload.get("media_name")
+        )
+        if name:
+            avatar_url = payload.get("media_avatar_url")
+            avatar = (
+                self.downloader.download(
+                    avatar_url, default_suffix=".jpg", headers={"Referer": url}
+                )
+                if isinstance(avatar_url, str)
+                and is_trusted_https_url(avatar_url, self.SEARCH_AVATAR_DOMAINS)
+                else None
+            )
+            raw_uid = payload.get("user_id")
+            author = Author(
+                name,
+                avatar=avatar,
+                source_id=str(raw_uid) if type(raw_uid) in (int, str) else None,
+            )
+
+        cover: ImageContent | None = None
+        cover_urls: list[object] = [
+            payload.get("image_url"),
+            payload.get("large_image_url"),
+        ]
+        images = payload.get("image_list")
+        if isinstance(images, list):
+            cover_urls.extend(
+                item.get("url") if isinstance(item, dict) else item for item in images
+            )
+        for cover_url in cover_urls:
+            if isinstance(cover_url, str) and is_trusted_https_url(
+                cover_url, self.IMAGE_DOMAINS
+            ):
+                cover = ImageContent(
+                    self.downloader.download(
+                        cover_url, default_suffix=".jpg", headers={"Referer": url}
+                    )
+                )
+                break
+
+        timestamp = parse_count(payload.get("create_time"))
+        if timestamp is None:
+            timestamp = parse_count(payload.get("publish_time"))
+        read_count = parse_count(payload.get("read_count"))
+        share_count = parse_count(payload.get("forward_count"))
+        if share_count is None:
+            share_count = parse_count(payload.get("repin_count"))
+        return Post(
+            platform=self.platform,
+            source_id=content_id,
+            url=url,
+            title=title,
+            summary=summary,
+            cover=cover,
+            author=author,
+            timestamp=timestamp if timestamp and timestamp > 0 else None,
+            view_count=read_count if read_count and read_count > 0 else None,
+            like_count=parse_count(payload.get("digg_count")),
+            share_count=share_count,
+            comment_count=parse_count(payload.get("comment_count")),
+            contents=None,
+        )
 
     @handle(
         "toutiao.com/",

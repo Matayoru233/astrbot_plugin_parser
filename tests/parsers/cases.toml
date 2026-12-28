@@ -279,6 +279,16 @@ url = "https://isee.weishi.qq.com/ws/app-pages/share/index.html?wxplay=1&id=7BHJ
 desc = "植物大战僵尸吧公开帖子《轨道读本提要 V3.0》。"
 url = "https://tieba.baidu.com/p/5288403187"
 
+[tieba.image_thread]
+desc = "贴吧图文帖。"
+url = "https://tieba.baidu.com/p/11057962847"
+media = "img"
+
+[tieba.wallpaper_gallery]
+desc = "贴吧桌面壁纸分享，检查图集顺序和逐张下载。"
+url = "https://tieba.baidu.com/p/11005795100"
+media = "img"
+
 [fanqie.book]
 desc = "番茄小说公开作品详情。"
 url = "https://fanqienovel.com/page/7593728930708737086"
@@ -286,6 +296,14 @@ url = "https://fanqienovel.com/page/7593728930708737086"
 [fanqie.chapter]
 desc = "番茄小说公开章节详情。"
 url = "https://fanqienovel.com/reader/7593728952833688126"
+
+[hongguo.series]
+desc = "《谁把我仙侠游戏退出键扣了3D版第六季》官网详情页，默认解析第 1 集。"
+url = "https://hongguoduanju.com/detail?series_id=7709868517012540478"
+
+[hongguo.short_link]
+desc = "《凡人百世书第七季》红果分享短链，解析第 1 集。"
+url = "https://novelquickapp.com/s/P-6PsHeJXz8/"
 
 [toutiao.article]
 desc = "今日头条公开文章。"
@@ -518,13 +536,19 @@ url = "https://x.com/jack/status/20"
 desc = "解析 X 引用帖及原帖中的配图。"
 url = "https://x.com/miratsu169/status/2100143798215114806"
 
+[x.nested_quote]
+desc = "解析 X 帖子中的两层引用。"
+url = "https://x.com/elonmusk/status/2137039826394497513"
+live = true
+reference_ids = ["2137031338368848324", "2136611598852845871"]
+
 [x.gif]
 desc = "解析 X 帖子中的 GIF 动图。"
 url = "https://x.com/guan0724cn/status/2133765318459965864"
 
 [youtube.video]
-desc = "带播放列表参数的视频链接。"
-url = "https://www.youtube.com/watch?v=wH65b_4kTHA&list=RDwH65b_4kTHA&start_radio=1"
+desc = "油管测试视频"
+url = "https://youtu.be/wH65b_4kTHA"
 
 [metube.video]
 desc = "解析 YouTube 短链接并验证视频时长限制。"

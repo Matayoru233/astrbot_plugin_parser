@@ -123,8 +123,6 @@ class MediaParserImpl(MediaParser):
 def serialize_post(
     post: Post,
     assets: dict[MediaSource, MediaAsset],
-    *,
-    include_reference: bool = True,
 ) -> PostResponse:
     """Serialize post contents in order and collect the exposed media sources.
 
@@ -132,7 +130,6 @@ def serialize_post(
         post: The parsed post to serialize.
         assets: Payloads keyed by original source so one download can update
             every reference to the same media.
-        include_reference: Whether to expand a quote or repost.
 
     Returns:
         The post payload with ordered reference items.
@@ -200,19 +197,13 @@ def serialize_post(
                 text_parts.append(content.text)
                 continue
             if isinstance(content, PostReferenceContent):
-                if include_reference or content.is_embedded:
-                    contents.append(
-                        {
-                            "kind": "post_reference",
-                            "relation": content.relation,
-                            "post": serialize_post(
-                                content.post,
-                                assets,
-                                include_reference=include_reference
-                                and content.is_embedded,
-                            ),
-                        }
-                    )
+                contents.append(
+                    {
+                        "kind": "post_reference",
+                        "relation": content.relation,
+                        "post": serialize_post(content.post, assets),
+                    }
+                )
                 continue
             if isinstance(content, LiveRoomContent):
                 text = format_live_details(content)

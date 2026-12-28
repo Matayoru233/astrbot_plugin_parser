@@ -25,6 +25,7 @@ class Case:
     media: str | None = None
     code_language: str | None = None
     table_shapes: list[list[int]] | None = None
+    reference_ids: list[str] | None = None
 
 
 with Path(__file__).with_suffix(".toml").open("rb") as file:

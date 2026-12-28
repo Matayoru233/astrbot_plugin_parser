@@ -80,22 +80,19 @@ def reference_heading(reference: PostReferenceContent) -> str:
 
 
 def iter_chat_contents(
-    post: Post, *, describe_reference: bool = False, include_reference: bool = True
+    post: Post, *, describe_reference: bool = False
 ) -> Iterator[Content]:
-    """Yield content in order, expanding directly referenced posts.
+    """Yield content in order, expanding referenced posts.
 
     Args:
         post: Source post.
         describe_reference: Include a heading before each referenced post.
-        include_reference: Whether to expand a quote or repost.
 
     Yields:
-        Content from the post and its direct references.
+        Content from the post and its visible references.
     """
     for item in post.contents or ():
         if isinstance(item, PostReferenceContent):
-            if not (include_reference or item.is_embedded):
-                continue
             if describe_reference:
                 heading = reference_heading(item)
                 if item.post.author:
@@ -106,7 +103,6 @@ def iter_chat_contents(
             yield from iter_chat_contents(
                 item.post,
                 describe_reference=describe_reference,
-                include_reference=include_reference and item.is_embedded,
             )
         else:
             yield item

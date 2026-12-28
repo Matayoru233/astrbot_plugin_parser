@@ -261,6 +261,7 @@ async def test_steam_reviews_preserve_store_preview(
                 {
                     "recommendationid": "555",
                     "review": "Great game",
+                    "language": "schinese",
                     "voted_up": True,
                     "votes_up": 3,
                     "timestamp_created": 1700000000,
@@ -298,9 +299,11 @@ async def test_steam_reviews_preserve_store_preview(
         assert review.source_id == "555"
         assert second.text == "Second review"
         assert (review.author, review.text) == ("Steam 用户", "推荐\nGreat game")
+        assert review.language_code == "zh-Hans"
         assert (review.like_count, review.timestamp) == (3, 1700000000)
         (reply,) = review.replies
         assert (reply.text, reply.timestamp) == ("Thank you", 1700000001)
+        assert reply.language_code == ""
     else:
         assert result.comments == []
         assert result.comment_count is None

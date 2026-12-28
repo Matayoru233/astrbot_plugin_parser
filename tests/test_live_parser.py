@@ -84,6 +84,10 @@ async def test_live_parser(
 
         assert result.platform.name == platform
         assert result.title or result.contents
+        if case.reference_ids is not None:
+            assert [post.source_id for post in result.iter_referenced_posts()] == (
+                case.reference_ids
+            )
         if case.media is not None:
             content_type = {"img": ImageContent, "video": VideoContent}[case.media]
             assert contents_of_type(result, content_type), (

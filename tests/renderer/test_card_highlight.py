@@ -157,7 +157,8 @@ def test_migrate_config_moves_keys_enables_translate_and_is_idempotent(
     assert legacy["translate"]["enable"] is True
     assert legacy["translate"]["card_auto"] is True
     assert legacy["translate"]["card_mode"] == "bilingual"
-    assert legacy["translate"]["target_language"] == "简体中文"
+    assert legacy["translate"]["target_language"] == "zh"
+    assert "web_on_demand" not in legacy["translate"]
     assert "search" not in legacy
 
     by_key = {e["__template_key"]: e for e in legacy["parsers_template"]}

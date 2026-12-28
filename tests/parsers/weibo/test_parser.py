@@ -352,7 +352,7 @@ async def test_repost_keeps_summary_if_long_text_is_unavailable(
                             **data,
                             "bid": "second-level",
                             "id": 456,
-                            "text": "Do not expand",
+                            "text": "Second-level preview",
                             "isLongText": True,
                         },
                     },
@@ -365,7 +365,8 @@ async def test_repost_keeps_summary_if_long_text_is_unavailable(
     result = await parser.parse(*parser.search_url(url))
     assert isinstance(reference := result.contents[-1], PostReferenceContent)
     assert body_text(reference.post) == "Original preview"
-    assert list(reference.post.iter_referenced_posts()) == []
+    (nested,) = reference.post.iter_referenced_posts()
+    assert body_text(nested) == "Second-level preview"
     assert http.get.call_count == 2
     assert http.get.call_args.kwargs["params"] == {"id": 123}
 

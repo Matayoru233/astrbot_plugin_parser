@@ -774,24 +774,39 @@ class BilibiliParser(BaseParser):
             raise ParseException(f"获取 B站动态失败: {exc}") from exc
         dynamic_info = convert(info, DynamicData).item
         result = await self._parse_dynamic_info(dynamic_info)
-        if (
+        parent = result
+        seen_ids = {dynamic_info.id_str}
+        original = dynamic_info.orig
+        while (
             dynamic_info.type == "DYNAMIC_TYPE_FORWARD"
-            and (original := dynamic_info.orig)
+            and isinstance(original, dict)
             and original.get("visible", True)
             and original.get("type") != "DYNAMIC_TYPE_NONE"
         ):
-            original_info = convert({**original, "orig": None}, DynamicInfo)
-            original_post = await self._parse_dynamic_info(original_info)
-            result.contents.append(
+            try:
+                dynamic_info = convert({**original, "orig": None}, DynamicInfo)
+            except ValidationError:
+                break
+            if dynamic_info.id_str in seen_ids:
+                break
+            seen_ids.add(dynamic_info.id_str)
+            original_post = await self._parse_dynamic_info(
+                dynamic_info, fetch_comments=parent is result
+            )
+            parent.contents.append(
                 PostReferenceContent(original_post, relation="repost")
             )
+            parent, original = original_post, original.get("orig")
         return result
 
-    async def _parse_dynamic_info(self, dynamic_info: DynamicInfo) -> Post:
+    async def _parse_dynamic_info(
+        self, dynamic_info: DynamicInfo, *, fetch_comments: bool = True
+    ) -> Post:
         """Resolve the content of a single dynamic post.
 
         Args:
             dynamic_info: Details of the post to render.
+            fetch_comments: Whether to request a separate comments page.
 
         Returns:
             The post with lazy media, metadata, and comments.
@@ -855,7 +870,7 @@ class BilibiliParser(BaseParser):
         coin_count = self._dynamic_count(stats, "coin")
         comment_count = self._dynamic_count(stats, "comment")
         comment_thread = None
-        if not video_resolved:
+        if not video_resolved and fetch_comments:
             comments, reported_count, comment_thread = await self._fetch_post_comments(
                 dynamic_info.basic, reported_total=comment_count
             )

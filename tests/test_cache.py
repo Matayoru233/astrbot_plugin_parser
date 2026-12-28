@@ -247,7 +247,7 @@ TRANSLATION_KEY = TranslationKey(
     target_language="简体中文",
     content_digest="digest",
 )
-TRANSLATION = Translation("你好", source_language="英文", language_code="en")
+TRANSLATION = Translation("你好", language_code="en")
 
 
 @pytest.mark.asyncio
@@ -325,3 +325,45 @@ async def test_translation_cache_coalesces_concurrent_loads_and_closes():
         await pending
     with pytest.raises(RuntimeError, match="closed"):
         await cache.get(pending_key, load=load)
+
+
+@pytest.mark.asyncio
+async def test_translation_cache_shares_pending_keys_between_batch_and_single_requests():
+    cache = TranslationCache()
+    batch_key = TranslationKey(
+        provider=TRANSLATION_KEY.provider,
+        target_language=TRANSLATION_KEY.target_language,
+        content_digest="new text",
+    )
+    single_started = asyncio.Event()
+    batch_started = asyncio.Event()
+    release = asyncio.Event()
+    batch_translation = Translation("再见", language_code="en")
+
+    async def load_single():
+        single_started.set()
+        await release.wait()
+        return TRANSLATION
+
+    def prepare(keys):
+        assert keys == [batch_key]
+
+        async def load_batch():
+            batch_started.set()
+            await release.wait()
+            return {batch_key: batch_translation}
+
+        return load_batch
+
+    single = asyncio.create_task(cache.get(TRANSLATION_KEY, load=load_single))
+    await single_started.wait()
+    batch = asyncio.create_task(
+        cache.get_many([TRANSLATION_KEY, batch_key], prepare_load=prepare)
+    )
+    await batch_started.wait()
+    overlapping = asyncio.create_task(cache.get(batch_key, load=load_single))
+    release.set()
+    assert await single == TRANSLATION
+    assert await overlapping == batch_translation
+    assert await batch == {TRANSLATION_KEY: TRANSLATION, batch_key: batch_translation}
+    await cache.aclose()

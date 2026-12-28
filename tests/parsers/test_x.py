@@ -1,9 +1,12 @@
 """Test X status parsing through FxTwitter."""
 
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlsplit
 
 import pytest
+from bs4 import BeautifulSoup
 
+from astrbot.core.message.components import Image
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.models import (
     GalleryContent,
@@ -16,7 +19,15 @@ from data.plugins.astrbot_plugin_parser.core.models import (
     VideoContent,
 )
 from data.plugins.astrbot_plugin_parser.core.parsers.x import XParser
-from data.plugins.astrbot_plugin_parser.core.public_api import MediaParserImpl
+from data.plugins.astrbot_plugin_parser.core.public_api import (
+    MediaParserImpl,
+    serialize_post,
+)
+from data.plugins.astrbot_plugin_parser.core.renderer import (
+    PostCardRenderer,
+    card_renderer,
+)
+from data.plugins.astrbot_plugin_parser.core.sender import MessageSender
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
 from data.plugins.astrbot_plugin_parser.core.utils.markdown import render_markdown
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
@@ -209,7 +220,7 @@ async def test_status_selects_highest_bitrate_trusted_mp4(
 
     result = await parser.parse(*parser.search_url(case.url))
 
-    assert http.get.call_args.args == (f"https://api.fxtwitter.com/2/status/{post_id}",)
+    assert http.get.call_args.args == (f"https://api.fxtwitter.com/2/thread/{post_id}",)
     assert result.url == url
     assert (result.platform.name, result.platform.display_name) == ("x", "X")
     assert body_text(result) == "Example status"
@@ -231,6 +242,7 @@ async def test_status_handles_text_and_quoted_media(
         "type": "status",
         "id": url.rsplit("/", 1)[-1],
         "text": "Main & text",
+        "lang": "en",
         "likes": 0,
         "bookmarks": 3,
         "retweets": 21,
@@ -244,12 +256,19 @@ async def test_status_handles_text_and_quoted_media(
             "id": "42",
             "url": "https://x.com/original/status/42",
             "text": "Original text",
+            "lang": "en-GB",
             "likes": 32,
             "author": {"screen_name": "original"},
             "created_at": "Thu Dec 07 18:09:33 +0000 2023",
             "quote": {
                 "type": "status",
                 "id": "43",
+                "quote": {
+                    "type": "status",
+                    "id": "44",
+                    "text": "Third-level quote",
+                    "quote": {"type": "status", "id": "42", "text": "Repeated quote"},
+                },
                 "media": {
                     "all": [
                         {
@@ -279,6 +298,7 @@ async def test_status_handles_text_and_quoted_media(
     result = await parser.parse(*parser.search_url(url))
 
     assert body_text(result) == "Main & text"
+    assert result.language_code == "en"
     assert (result.like_count, result.favorite_count, result.share_count) == (0, 3, 21)
     assert result.timestamp == 1142974214
     assert result.author and result.author.name == "Author" and result.author.avatar
@@ -287,12 +307,13 @@ async def test_status_handles_text_and_quoted_media(
         assert isinstance(reference := result.contents[-1], PostReferenceContent)
         original = reference.post
         assert body_text(original) == "Original text"
+        assert original.language_code == "en-GB"
         assert original.like_count == 32
         assert original.share_count is None
         assert original.url == "https://x.com/original/status/42"
         assert original.timestamp == 1701972573
         assert original.author and original.author.name == "original"
-        quote_text, album = original.contents
+        quote_text, album, nested_reference = original.contents
         assert (
             isinstance(quote_text, MarkdownContent)
             and quote_text.text == "Original text"
@@ -301,13 +322,102 @@ async def test_status_handles_text_and_quoted_media(
         assert [
             image.alt for image in album.items if isinstance(image, ImageContent)
         ] == ["Quoted image", "Second image"]
+        assert isinstance(nested_reference, PostReferenceContent)
+        assert nested_reference.relation == "quote"
+        assert nested_reference.post.source_id == "43"
+        assert nested_reference.post.url == "https://x.com/i/web/status/43"
+        inner_image, third_reference = nested_reference.post.contents
+        assert isinstance(inner_image, ImageContent)
+        assert isinstance(third_reference, PostReferenceContent)
+        assert body_text(third_reference.post) == "Third-level quote"
+        assert [post.source_id for post in result.iter_referenced_posts()] == [
+            "42",
+            "43",
+            "44",
+        ]
+        assets = {}
+        public = serialize_post(result, assets)
+        nested = public["contents"][-1]["post"]["contents"][-1]
+        assert (nested["kind"], nested["relation"]) == ("post_reference", "quote")
+        image, third = nested["post"]["contents"]
+        assert image["kind"] == "image"
+        assert third["post"]["contents"] == [
+            {"kind": "markdown", "text": "Third-level quote"}
+        ]
+        assert inner_image.source in assets
         assert [request.args[0] for request in download_calls(downloader, ".jpg")] == [
             avatar,
             "https://pbs.twimg.com/media/quoted.jpg",
             "https://pbs.twimg.com/media/second.jpg",
+            "https://pbs.twimg.com/media/inner.jpg",
         ]
+        http.get.assert_called_once()
+        http.request.assert_not_called()
     else:
         assert len(result.contents) == 1 and list(result.iter_referenced_posts()) == []
+
+
+@pytest.mark.asyncio
+async def test_thread_keeps_unavailable_nested_quote_inside_the_card(
+    make_parser, http, response, plugin_dir, monkeypatch
+):
+    parser = make_parser(XParser)
+    case = CASES["x"]["nested_quote"]
+    first_id, unavailable_id = case.reference_ids
+    original_url = f"https://x.com/i/status/{unavailable_id}"
+    post = {
+        "type": "status",
+        "id": case.url.rsplit("/", 1)[-1],
+        "text": "Main post",
+        "quote": {
+            "type": "status",
+            "id": first_id,
+            "text": "Quoted post",
+            "quote": {
+                "type": "tombstone",
+                "id": unavailable_id,
+                "url": original_url,
+                "reason": "unavailable",
+            },
+        },
+    }
+    http.get.side_effect = [response({"code": 200, "status": post})]
+
+    result = await parser.parse(*parser.search_url(case.url))
+
+    first, unavailable = result.iter_referenced_posts()
+    assert body_text(first) == "Quoted post"
+    assert unavailable.source_id == unavailable_id
+    assert unavailable.url == original_url
+    http.get.assert_called_once()
+    http.request.assert_not_called()
+
+    config = parser.cfg
+    config.font_path = plugin_dir / "resources" / "HYSongYunLangHeiW-1.ttf"
+    config.logo_dir = plugin_dir / "views" / "parser" / "logos"
+    service = ParserService(config)
+    sender = MessageSender(config, service, PostCardRenderer(config, service))
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    documents = []
+    render_png = card_renderer.blitz_py.render_png
+
+    def capture(html, **options):
+        documents.append(BeautifulSoup(html, "html.parser"))
+        return render_png(html, **options)
+
+    monkeypatch.setattr(card_renderer.blitz_py, "render_png", capture)
+
+    assert await sender.send_post(event, result)
+
+    event.send.assert_awaited_once()
+    (card,) = event.send.await_args.args[0]
+    assert isinstance(card, Image)
+    (document,) = documents
+    nested = document.select_one(".repost .repost")
+    assert nested is not None
+    assert nested.get_text(strip=True) == original_url
+    href = nested.select_one("a")
+    assert href is not None and href.get_text() == href["href"] == original_url
 
 
 @pytest.mark.asyncio
@@ -382,10 +492,15 @@ async def test_status_keeps_all_ranked_direct_replies_from_first_response(
             {"code": 200, "status": {"type": "status", "id": "20"}, "replies": [
                 {"type": "status", "id": "21", "text": "Nested reply",
                  "replying_to": {"status": "22"}},
-                {"type": "status", "id": "22", "text": " First reply ",
+                {"type": "status", "id": "22",
+                 "text": " @host @guest First reply @friend https://example.com ",
+                 "raw_text": {"text": "@host @guest First reply @friend https://t.co/link",
+                              "display_text_range": [13, 50]},
+                 "lang": "en",
                  "replying_to": {"status": "20"}, "author": {"screen_name": "alice"},
                  "likes": 12, "replies": 1, "created_timestamp": 1142974215},
-                {"type": "status", "id": "23", "text": "Another reply",
+                {"type": "status", "id": "23", "text": "@host Another reply",
+                 "raw_text": {"text": "@host Another reply", "display_text_range": [0, 19]},
                  "replying_to": {"status": "20"}}
             ]}
             """
@@ -395,8 +510,12 @@ async def test_status_keeps_all_ranked_direct_replies_from_first_response(
     result = await parser.parse(*parser.search_url(url))
 
     comment, second = result.comments
-    assert second.text == "Another reply"
-    assert (comment.author, comment.text) == ("alice", "First reply")
+    assert second.text == "@host Another reply"
+    assert (comment.author, comment.text) == (
+        "alice",
+        "First reply @friend https://example.com",
+    )
+    assert comment.language_code == "en"
     assert (comment.like_count, comment.reply_count, comment.timestamp) == (
         12,
         1,

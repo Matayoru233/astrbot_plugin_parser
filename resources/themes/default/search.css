@@ -1,5 +1,5 @@
 * { box-sizing: border-box; }
-body { margin: 0; font-family: "HYSongYunLangHeiW", "Noto Sans", "Yu Gothic Medium", "Meiryo", "MS Gothic", "Arial Unicode MS", sans-serif; }
+body { margin: 0; font-family: "HYSongYunLangHeiW", "Noto Sans", "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Yu Gothic Medium", "Meiryo", "MS Gothic", "Arial Unicode MS", sans-serif; }
 .grid {
     --columns: 3;
     --card-width: 300px;

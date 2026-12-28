@@ -52,6 +52,7 @@ SEARCH_COMMANDS = {
     "NGA搜索": "nga",
     "米游社搜索": "miyoushe",
     "虎扑搜索": "hupu",
+    "贴吧搜索": "tieba",
     "CSDN搜索": "csdn",
     "豆瓣搜索": "douban",
     "Github搜索": "github",
@@ -60,6 +61,8 @@ SEARCH_COMMANDS = {
     "Steam搜索": "steam",
     "TapTap搜索": "taptap",
     "YouTube搜索": "youtube",
+    "V2EX搜索": "v2ex",
+    "今日头条搜索": "toutiao",
 }
 SEARCH_PLATFORM_BY_COMMAND = {
     alias: platform_name

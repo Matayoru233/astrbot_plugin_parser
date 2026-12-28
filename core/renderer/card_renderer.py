@@ -483,7 +483,7 @@ class PostCardRenderer:
         height_limit: int,
         *,
         translations: Mapping[int, Translation],
-        translation_mode: str,
+        translation_mode: str = "original",
     ) -> list[list[_Block]]:
         pages: list[list[_Block]] = []
         pending = deque(blocks)
@@ -511,9 +511,7 @@ class PostCardRenderer:
             if page:
                 pages.append(page)
                 page = []
-            elif split := self._split_block(
-                pending.popleft(), translations, translation_mode
-            ):
+            elif split := self._split_block(pending.popleft(), translations):
                 pending.extendleft(reversed(split))
             else:
                 pages.append(batch[:1])
@@ -530,7 +528,6 @@ class PostCardRenderer:
         content_ids: set[int],
         markup: Any,
         *,
-        include_reference: bool = True,
         translations: Mapping[int, Translation] | None = None,
         translation_mode: str = "original",
     ) -> Iterator[_Block]:
@@ -555,9 +552,6 @@ class PostCardRenderer:
                 published_at,
                 logo_key,
             )
-        if post.title:
-            yield markup.title(self._highlight_html(post.title))
-
         contents = [
             entry
             for item in post.contents or ()
@@ -567,6 +561,22 @@ class PostCardRenderer:
                 else (item,)
             )
         ]
+        if post.title:
+            title_translation = None
+            if (
+                translation_mode != "original"
+                and len(contents) == 1
+                and isinstance(item := contents[0], TextContent)
+                and not item.markdown
+                and item.text.strip() == post.title.strip()
+            ):
+                title_translation = translations.get(id(item))
+            if title_translation is not None and translation_mode == "translation":
+                yield markup.title(self._highlight_html(title_translation.text))
+            elif title_translation is not None and translation_mode == "bilingual":
+                yield markup.title(self._highlight_html(title_translation.text))
+            else:
+                yield markup.title(self._highlight_html(post.title))
         body = [item for item in contents if not isinstance(item, PostReferenceContent)]
         standalone_video = (
             len(body) == 1
@@ -650,7 +660,7 @@ class PostCardRenderer:
                         yield markup.copy_parts(parts)
                 continue
             match item:
-                case PostReferenceContent() if include_reference or item.is_embedded:
+                case PostReferenceContent():
                     label = "" if item.relation == "quote" else reference_heading(item)
                     reference = _Reference(label)
                     children = self._post_blocks(
@@ -660,7 +670,6 @@ class PostCardRenderer:
                         images,
                         content_ids,
                         markup,
-                        include_reference=include_reference and item.is_embedded,
                         translations=translations,
                         translation_mode=translation_mode,
                     )
@@ -676,24 +685,20 @@ class PostCardRenderer:
                         if translation_mode != "original"
                         else None
                     )
-                    original = [
-                        markup.markdown(Markup(html))
-                        for html in render_markdown(markdown)
-                    ]
-                    if translation is None:
-                        yield from original
+                    if translation is not None and translation_mode == "translation":
+                        yield markup.translation_label(translation.source_language)
+                        for html in render_markdown(translation.text):
+                            yield markup.markdown(Markup(html))
+                    elif translation is not None and translation_mode == "bilingual":
+                        yield markup.translation_label(translation.source_language)
+                        for html in render_markdown(translation.text):
+                            yield markup.markdown(Markup(html))
+                        yield markup.translation_divider()
+                        for html in render_markdown(markdown):
+                            yield markup.markdown(Markup(html))
                     else:
-                        translated = [
-                            markup.markdown(Markup(html))
-                            for html in render_markdown(translation.text)
-                        ]
-                        label = markup.translation_label(translation.source_language)
-                        # fork.2 order: translation first, then divider and original.
-                        yield label
-                        yield from translated
-                        if translation_mode == "bilingual":
-                            yield markup.translation_divider()
-                            yield from original
+                        for html in render_markdown(markdown):
+                            yield markup.markdown(Markup(html))
                 case TextContent(text=text) if text.strip():
                     content_ids.add(id(item))
                     if len(contents) > 1 or text.strip() != post.title.strip():
@@ -1012,7 +1017,7 @@ class PostCardRenderer:
         block: Markup | TextContent,
         markup: Any,
         translations: Mapping[int, Translation],
-        translation_mode: str,
+        translation_mode: str = "original",
     ) -> Markup:
         match block:
             case Markup():
@@ -1046,10 +1051,9 @@ class PostCardRenderer:
         self,
         block: _Block,
         translations: Mapping[int, Translation] | None = None,
-        translation_mode: str = "original",
     ) -> tuple[_Block, _Block] | None:
         if isinstance(block, _ReferenceBlock):
-            if split := self._split_block(block.body, translations, translation_mode):
+            if split := self._split_block(block.body, translations):
                 first, second = split
                 return replace(block, body=first), replace(block, body=second)
             return None
@@ -1063,7 +1067,6 @@ class PostCardRenderer:
         second = replace(block, text=text[cut:])
         if (
             isinstance(translations, dict)
-            and translation_mode != "original"
             and (translation := translations.get(id(block))) is not None
         ):
             translated = translation.text

@@ -328,7 +328,7 @@ async def test_pin_uses_json_endpoint_and_extracts_image(
 
 
 @pytest.mark.asyncio
-async def test_pin_keeps_directly_quoted_content_in_its_own_post(
+async def test_pin_keeps_each_level_of_quoted_content_in_its_own_post(
     make_parser, zhihu_get, downloader
 ):
     parser = make_parser(ZhihuParser)
@@ -363,7 +363,7 @@ async def test_pin_keeps_directly_quoted_content_in_its_own_post(
         TextContent,
         PostReferenceContent,
     ]
-    (original,) = result.iter_referenced_posts()
+    original, nested = result.iter_referenced_posts()
     assert original.url == "https://www.zhihu.com/pin/12345"
     assert original.source_id == "12345"
     assert original.author and original.author.name == "Bob"
@@ -374,7 +374,10 @@ async def test_pin_keeps_directly_quoted_content_in_its_own_post(
     assert [video.source.url for video in contents_of_type(original, VideoContent)] == [
         video_url
     ]
-    assert not list(original.iter_referenced_posts())
+    assert nested.source_id == "12346"
+    assert [video.source.url for video in contents_of_type(nested, VideoContent)] == [
+        "https://cdn.example/nested.mp4"
+    ]
     zhihu_get.assert_awaited_once()
 
 

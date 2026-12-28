@@ -417,20 +417,29 @@ class WeiBoParser(BaseParser):
             body = await resp.read()
 
         weibo_data = msgspec.json.decode(body, type=WeiboResponse).data
-        original = None
-        with suppress(msgspec.DecodeError):
-            original = msgspec.json.decode(
-                weibo_data.retweeted_status, type=WeiboData | None
-            )
+        chain = [weibo_data]
+        seen_ids = {weibo_data.bid}
+        while True:
+            try:
+                original = msgspec.json.decode(
+                    chain[-1].retweeted_status, type=WeiboData | None
+                )
+            except msgspec.DecodeError:
+                break
+            if original is None or (original.bid and original.bid in seen_ids):
+                break
+            seen_ids.add(original.bid)
+            chain.append(original)
+
+        # Keep the existing enrichment requests for the main post and direct repost.
+        primary_posts = chain[:2]
         pending_text = [
             self._extend_status_text(status, headers)
-            for status in (weibo_data, original)
-            if status is not None and status.isLongText
+            for status in primary_posts
+            if status.isLongText
         ]
 
-        needs_details = weibo_data.needs_photo_details or (
-            original is not None and original.needs_photo_details
-        )
+        needs_details = any(status.needs_photo_details for status in primary_posts)
         if needs_details:
             details, *_ = await gather(
                 self._fetch_status_details(weibo_data.bid), *pending_text
@@ -439,7 +448,8 @@ class WeiBoParser(BaseParser):
             details = None
             await gather(*pending_text)
         result = self.build_weibo_data(weibo_data, details)
-        if original is not None:
+        parent = result
+        for original in chain[1:]:
             original_details = None
             if details is not None:
                 with suppress(msgspec.DecodeError):
@@ -448,11 +458,11 @@ class WeiBoParser(BaseParser):
                     )
                     if candidate is not None and candidate.mblogid == original.bid:
                         original_details = candidate
-            result.contents.append(
-                PostReferenceContent(
-                    self.build_weibo_data(original, original_details), relation="repost"
-                )
+            original_post = self.build_weibo_data(original, original_details)
+            parent.contents.append(
+                PostReferenceContent(original_post, relation="repost")
             )
+            parent, details = original_post, original_details
         if mid := parse_comment_count(weibo_data.id or weibo_id):
             await self._add_comments(
                 result, f"{self.MOBILE_BASE_URL}/comments/hotflow", {"mid": str(mid)}
