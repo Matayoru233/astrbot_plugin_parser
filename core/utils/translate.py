@@ -11,7 +11,6 @@ from collections.abc import Awaitable, Callable, Hashable, Mapping
 from string import Template
 from textwrap import dedent
 from typing import Any, ClassVar
-from unicodedata import name, normalize
 
 import gcld3
 from langcodes import Language
@@ -22,12 +21,12 @@ from astrbot.api import logger
 from ..cache import TranslationCache, TranslationKey
 from ..config import PluginConfig
 from ..models import (
+    Content,
     MarkdownContent,
     Post,
     TextContent,
     Translation,
 )
-from .markdown import markdown_prose
 
 
 class TranslationService:
@@ -41,27 +40,7 @@ class TranslationService:
     _LANGUAGE_DETECTOR = gcld3.NNetLanguageIdentifier(
         min_num_bytes=0, max_num_bytes=1000
     )
-    _URL = r"(?:https?://|www\.)[^\s<>)。！？、，；：]+(?<![.!?,;:])"
-    _IGNORED_TEXT = re.compile(rf"{_URL}|[#@][\w-]+")
-    _LABELED_LINK_LINE = re.compile(
-        rf"^(?P<label>[^:：\r\n]{{1,32}})[:：][^\S\r\n]*(?:{_URL}|<{_URL}>)[^\S\r\n]*\r?$",
-        re.MULTILINE,
-    )
-    _SENTENCE_BOUNDARY = re.compile(r"(?<=[。！？!?])\s*|(?<=\.)\s+|[\r\n]+")
-    _WORDS = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")
-    _SCRIPT_NAMES = {
-        "Hans": {"CJK"},
-        "Hant": {"CJK"},
-        "Jpan": {"CJK", "HIRAGANA", "KATAKANA"},
-        "Kore": {"CJK", "HANGUL"},
-        "Latn": {"LATIN"},
-        "Cyrl": {"CYRILLIC"},
-        "Arab": {"ARABIC"},
-        "Deva": {"DEVANAGARI"},
-        "Grek": {"GREEK"},
-        "Hebr": {"HEBREW"},
-        "Thai": {"THAI"},
-    }
+
     _LANG_NAMES: ClassVar[dict[str, str]] = {
         "ja": "日文",
         "en": "英文",
@@ -128,6 +107,7 @@ class TranslationService:
         "ne": "尼泊尔文",
         "si": "僧伽罗文",
     }
+
     _SYSTEM_PROMPT = Template(
         dedent(r"""
             直接把原文翻译为 $target_language，只返回 JSON 对象。
@@ -234,139 +214,88 @@ class TranslationService:
     # Text heuristics
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _strip_non_foreign_tokens(text: str) -> str:
+        """Strip domains, alphanumeric codes, and 1–2 letter Latin noise in CJK text."""
+        stripped = re.sub(
+            r"\b[\w-]+\.(?:com|cn|net|org|io|me|jp|co|tv|app)\b\S*"
+            r"|(?<![A-Za-z0-9])(?:[A-Za-z]+\d+[A-Za-z0-9]*|\d+[A-Za-z]+[A-Za-z0-9]*)(?![A-Za-z0-9])"
+            r"|\d+",
+            " ",
+            text,
+        )
+        if any("\u4e00" <= ch <= "\u9fff" for ch in stripped):
+            stripped = re.sub(r"(?<![A-Za-z])[A-Za-z]{1,2}(?![A-Za-z])", " ", stripped)
+        return stripped.strip()
+
+    @classmethod
+    def _is_generic_zh_target(cls, target: Language) -> bool:
+        """Whether target is generic/Simplified Chinese (no explicit Hant script)."""
+        if target.language != "zh":
+            return False
+        script = (target.script or "").lower()
+        region = (target.territory or "").upper()
+        return script != "hant" and region not in ("TW", "HK", "MO")
+
     def needs_translation(
-        self,
-        text: str | tuple[str, ...],
-        target_language: str | None,
-        *,
-        source_language: str = "",
+        self, text: str, target_language: str | None, *, source_language: str = ""
     ) -> bool:
-        """Compare the foreign-letter share of a complete text to the threshold.
+        """Return whether text should be sent to the translation provider.
 
         Args:
-            text: One source text or all the ordered text blocks of one post.
+            text: Source text in its display form, possibly Markdown.
             target_language: Target BCP 47 tag, if valid.
             source_language: BCP 47 tag supplied by the source platform.
 
         Returns:
             Whether translation is likely useful for this text.
         """
-        if isinstance(text, str):
-            if len(text) > self.config.translate.max_input_chars:
-                return False
-            blocks = (text,)
-        elif isinstance(text, tuple):
-            blocks = text
-        else:
+        if (
+            not isinstance(text, str)
+            or len(text) > self.config.translate.max_input_chars
+        ):
+            return False
+        cleaned = re.sub(
+            r"https?://[^\s)]+|www\.[^\s)]+|#\S+|@\w+", " ", text
+        ).strip()
+        if not any(char.isalpha() for char in cleaned):
             return False
         target = self._parse_language_tag(target_language)
         if target is None or target.language is None:
             return False
         target_parts = Language.get(target.to_tag()).to_dict()
-        target_scripts = self._SCRIPT_NAMES.get(target.maximize().script, set())
         source = self._parse_language_tag(source_language)
-        source_parts = (
-            Language.get(source.to_tag()).to_dict()
-            if source is not None and source.language is not None
-            else {}
-        )
-        source_scripts = (
-            self._SCRIPT_NAMES.get(source.maximize().script, set())
-            if source is not None and source_parts
-            else set()
-        )
-        if all(source_parts.get(key) == value for key, value in target_parts.items()):
-            target_scripts = target_scripts | source_scripts
-
-        foreign = total = 0
-        for block in blocks:
-            if any(
-                marker in block for marker in ("`", "[", "~~~", "\n    ", "\n\t")
-            ) or block.startswith(("    ", "\t")):
-                block = markdown_prose(block)
-            block = self._LABELED_LINK_LINE.sub(
-                lambda match: (
-                    "" if len(self._WORDS.findall(match["label"])) <= 3 else match[0]
-                ),
-                block,
+        if source is not None and source.language is not None:
+            sources = [source]
+        else:
+            # For generic/Simplified Chinese targets, filter out short Latin
+            # abbreviations and alphanumeric codes (e.g. mk2, UP, B42) before
+            # invoking gcld3 so it cannot misclassify them as foreign languages.
+            detect_text = (
+                cleaned
+                if not self._is_generic_zh_target(target)
+                else self._strip_non_foreign_tokens(cleaned)
             )
-            prose = normalize("NFKC", self._IGNORED_TEXT.sub(" ", block))
-            for segment in self._SENTENCE_BOUNDARY.split(prose):
-                other, letters = self._segment_letters(
-                    segment, target_parts, target_scripts, source_parts, source_scripts
+            if not detect_text:
+                return False
+            sources = [
+                self._parse_language_tag(result.language)
+                if result.is_reliable
+                else None
+                for result in self._LANGUAGE_DETECTOR.FindTopNMostFreqLangs(
+                    detect_text, 3
                 )
-                foreign += other
-                total += letters
-        setting = self.config.translate.foreign_ratio
-        threshold = (
-            setting if type(setting) in (int, float) and 0 <= setting <= 1 else 0.5
-        )
-        return foreign > 0 and foreign / total >= threshold
-
-    def _segment_letters(
-        self,
-        segment: str,
-        target_parts: dict[str, str],
-        target_scripts: set[str],
-        source_parts: dict[str, str],
-        source_scripts: set[str],
-    ) -> tuple[int, int]:
-        outside = 0
-        shared_words: list[str] = []
-        shared_scripts: set[str] = set()
-        for word in self._WORDS.findall(segment):
-            letters = [
-                (char, name(char, "").partition(" ")[0])
-                for char in word
-                if char.isalpha()
+                if result.proportion > 0
             ]
-            scripts = [script for _, script in letters]
-            if "HIRAGANA" in scripts and (
-                source_parts.get("language") == "ja"
-                or "CJK" in scripts[scripts.index("HIRAGANA") + 1 :]
-            ):
-                # Han and kana interleaved in a word are evidence of Japanese.
-                letters = [
-                    (char, "HIRAGANA" if script == "CJK" else script)
-                    for char, script in letters
-                ]
-            shared = [
-                (char, script)
-                for char, script in letters
-                if not target_scripts or script in target_scripts
-            ]
-            outside += len(letters) - len(shared)
-            if shared:
-                shared_words.append("".join(char for char, _ in shared))
-                shared_scripts.update(script for _, script in shared)
-        if not shared_words:
-            return outside, outside
-
-        shared_count = sum(map(len, shared_words))
-        result = self._LANGUAGE_DETECTOR.FindLanguage(
-            " ".join(shared_words) if outside else segment
-        )
-        parts = {}
-        if result.is_reliable and (
-            language := self._parse_language_tag(result.language)
-        ):
-            language_scripts = self._SCRIPT_NAMES.get(language.maximize().script)
-            if not language_scripts or shared_scripts & language_scripts:
-                parts = Language.get(language.to_tag()).to_dict()
-        if source_parts and (not source_scripts or shared_scripts & source_scripts):
-            if (
-                len(shared_words) == 1
-                or not parts
-                or parts.get("language") == source_parts["language"]
-            ):
-                parts = source_parts
-        foreign = (
-            shared_count
-            if parts
-            and any(parts.get(key) != value for key, value in target_parts.items())
-            else 0
-        )
-        return outside + foreign, outside + shared_count
+        if not sources:
+            return True
+        for language in sources:
+            if language is None or language.language is None:
+                return True
+            parts = Language.get(language.to_tag()).to_dict()
+            if any(parts.get(key) != value for key, value in target_parts.items()):
+                return True
+        return False
 
     # ------------------------------------------------------------------
     # Provider access
@@ -534,9 +463,6 @@ class TranslationService:
             text, target, source_language=source_language
         ):
             return None
-        return await self._translate_text(text, target)
-
-    async def _translate_text(self, text: str, target: str) -> Translation | None:
         provider = await self._get_provider()
         if provider is None:
             logger.debug("Translation skipped: no chat provider is available")
@@ -649,56 +575,35 @@ class TranslationService:
         units: Mapping[Key, str],
         *,
         source_languages: Mapping[Key, str] | None = None,
-        post_bodies: Mapping[Key, tuple[str, ...]] | None = None,
     ) -> dict[Key, Translation]:
         """Translate several labeled texts concurrently.
 
         Args:
             units: Mapping of caller keys to source texts.
             source_languages: Optional source language tags keyed like the input.
-            post_bodies: Complete post bodies for keys representing individual text blocks.
 
         Returns:
             Translations keyed like the input; failed or skipped entries are omitted.
         """
+        if not units or not self.config.translate.enable:
+            return {}
         target = self.target_language
-        if not units or target is None or not self.config.translate.enable:
+        if target is None:
             return {}
         languages = source_languages or {}
-        bodies = post_bodies or {}
-        decisions: dict[tuple[int, str], bool] = {}
-        texts: dict[Key, str] = {}
-        for key, text in units.items():
-            if not isinstance(key, Hashable) or not isinstance(text, str):
-                continue
-            language = languages.get(key, "")
-            body = bodies.get(key)
-            if body is None:
-                eligible = self.needs_translation(
-                    text, target, source_language=language
-                )
-            else:
-                if (
-                    len(text) > self.config.translate.max_input_chars
-                    or not text.strip()
-                ):
-                    continue
-                decision_key = (id(body), language)
-                if decision_key not in decisions:
-                    decisions[decision_key] = self.needs_translation(
-                        body, target, source_language=language
-                    )
-                eligible = decisions[decision_key]
-            if eligible:
-                texts[key] = text
 
+        texts = {key: text for key, text in units.items() if isinstance(key, Hashable)}
         pending = iter(texts.items())
         translations: dict[Key, Translation] = {}
 
         async def translate_pending() -> None:
             for key, text in pending:
                 try:
-                    translation = await self._translate_text(text, target)
+                    translation = await self.translate_text(
+                        text,
+                        target_language=target,
+                        source_language=languages.get(key, ""),
+                    )
                 except Exception:
                     continue
                 if translation is not None:
@@ -725,22 +630,15 @@ class TranslationService:
         )
 
     @staticmethod
-    def post_texts(post: Post) -> dict[TextContent | MarkdownContent, tuple[str, bool]]:
-        """Collect a post's own display text in reading order.
-
-        Args:
-            post: Post whose body will be scored as one unit.
-
-        Returns:
-            Each text component's original text and whether it is Markdown.
-        """
-        return {
-            content: (content.text, True)
-            if isinstance(content, MarkdownContent)
-            else (content.markdown or content.text, bool(content.markdown))
-            for content in post.contents or ()
-            if isinstance(content, (TextContent, MarkdownContent))
-        }
+    def _content_source(content: Content) -> tuple[str, bool] | None:
+        """Return display source text and whether it is Markdown."""
+        if isinstance(content, MarkdownContent):
+            return content.text, True
+        if isinstance(content, TextContent):
+            if content.markdown:
+                return content.markdown, True
+            return content.text, False
+        return None
 
     async def translate_post(self, post: Post) -> dict[int, Translation]:
         """Collect and translate all translatable text in a post presentation.
@@ -757,17 +655,15 @@ class TranslationService:
 
         units: dict[int, str] = {}
         source_languages: dict[int, str] = {}
-        post_bodies: dict[int, tuple[str, ...]] = {}
         comment_units: dict[int, str] = {}
         comment_languages: dict[int, str] = {}
 
         for source in (post, *post.iter_referenced_posts()):
-            post_texts = self.post_texts(source)
-            body = tuple(text for text, _ in post_texts.values())
-            for content, (text, _) in post_texts.items():
-                units.setdefault(id(content), text)
-                source_languages.setdefault(id(content), source.language_code)
-                post_bodies.setdefault(id(content), body)
+            for content in source.contents or ():
+                if extracted := self._content_source(content):
+                    text, _ = extracted
+                    units.setdefault(id(content), text)
+                    source_languages.setdefault(id(content), source.language_code)
             for thread in source.comments:
                 for comment in (thread, *thread.replies):
                     text = self._comment_source_text(comment)
@@ -777,9 +673,7 @@ class TranslationService:
                             id(comment), comment.language_code
                         )
         contents, (comments, _) = await asyncio.gather(
-            self.translate_many(
-                units, source_languages=source_languages, post_bodies=post_bodies
-            ),
+            self.translate_many(units, source_languages=source_languages),
             self.translate_comments(comment_units, source_languages=comment_languages),
         )
         return contents | comments
