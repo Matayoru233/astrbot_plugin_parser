@@ -41,6 +41,16 @@ def make_event(text):
     return event
 
 
+def test_search_command_aliases_include_standard_github_and_gitlab_case():
+    for command, platform in (
+        ("GitHub搜索", "github"),
+        ("Github搜索", "github"),
+        ("GitLab搜索", "gitlab"),
+        ("Gitlab搜索", "gitlab"),
+    ):
+        assert parser_main.SEARCH_PLATFORM_BY_COMMAND[command] == platform
+
+
 @pytest.fixture
 def chat_search():
     plugin = parser_main.ParserPlugin.__new__(parser_main.ParserPlugin)
