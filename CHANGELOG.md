@@ -1,3 +1,19 @@
+## v2.4.6-fork.2
+
+基于 `v2.4.6-fork.1` 按 2026-12-28 代码审查报告修复缺陷，并补齐解析失败反馈：
+
+- **长文合并转发补全引用与图集**：转发内容改为递归展开引用帖（带「引用原帖 / 转发原帖 / 嵌入作品」标题），不再静默丢失引用正文和媒体；保留 `GalleryContent` 结构（含背景配乐与起点），使实况图集合成等发送逻辑继续生效。
+- **Cookie 域规范化与 host-only 区分**：`Set-Cookie` 无前导点的 `Domain` 统一按域 Cookie 存储并与已有 Cookie 原地合并，避免旧配置 Cookie 覆盖新值；Netscape `include_subdomains=FALSE` 记录为 host-only，不再误匹配子域。
+- **QQ 音乐 MV / 作者头像下载头透传**：`create_video_content` 与 `create_author` 正确传递平台 `headers` 并启用 `allow_sensitive=True`，修复带防盗链的 MV 与头像下载失败。
+- **默认主题恢复彩色 Emoji 字体回退**：`default/card.css` 字体链与 `FONT_FAMILY_CHAIN` 对齐（在日文字体前加入 Emoji 字体），并移除不再使用的 `ORIGINAL_FONT_FAMILY_CHAIN`。
+- **WebUI 评论翻译排除表情包 token**：WebUI 与聊天卡片共用 `TranslationService.comment_source_text`，贴图 `alt` 不再误触发翻译。
+- **消息处理异常兜底**：`on_message` 捕获解析异常并回复「解析失败：…」（`ParseException` 给出具体原因，其他异常仅提示稍后重试），避免异常消息在群聊中无任何响应；搜索选择失败提示同步改为中文。
+- **网页响应体上限保护**：`read_page_body` 增加 32 MiB 上限，超限抛 `ParseException("网页内容过大")`，防止异常大响应耗尽内存。
+- **yt-dlp 元数据容错**：`YtDlpVideoInfo` 必填字段改为安全默认值并在转换前清洗字段类型，缺失 `duration` / 频道信息 / 字符串或空值的数值字段不再导致 `ValidationError` 或下载阶段 `TypeError`；TikTok / YouTube 适配空封面、空频道与缺失时长。
+- **圆角主题图片兼容性**：独立单图透明通道合成到暖灰卡片底色；动图保留原文件不再被转成静态 JPEG；发送端仅登记实际新建的样式临时文件。
+- **其他**：补齐网易云音乐 `/#/m/song?id=` 链接匹配；修复域名紧贴中文时的翻译误判；LLM 搜索工具文档补齐 `youtube` / `v2ex` / `toutiao` / `tieba`；WebUI 任务淘汰在无可淘汰项时返回 429 而非抛出 `StopIteration`。
+- **解析失败不再静默**：分享卡片标题搜索无匹配 / 搜索或候选解析失败 / 平台不支持时抛出中文 `ParseException` 并回复用户（保留失败后的防重复冷却）；解析返回空结果改为抛错提示「解析失败：未解析到可发送内容」；音质选择提示发送失败返回 `False` 并提示；音质超时兜底重建/发送失败向用户补发中文提示；搜索选中结果发送失败或解析异常、自动解析结果发送失败均给出中文提示。
+
 ## v2.4.6-fork.1
 
 基于 `rebuild/v2.4.5-fork` 合并上游 `v2.4.6`（含 `78295b3`）：
