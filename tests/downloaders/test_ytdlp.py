@@ -18,6 +18,61 @@ from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
 
 
 @pytest.mark.asyncio
+async def test_ytdlp_accepts_missing_optional_metadata(monkeypatch, make_parser_config):
+    raw = {
+        "title": None,
+        "channel": None,
+        "uploader": None,
+        "duration": None,
+        "timestamp": float("nan"),
+        "thumbnail": None,
+        "description": None,
+        "channel_id": None,
+        "view_count": "N/A",
+    }
+    extractor = MagicMock()
+    extractor.__enter__.return_value.extract_info.return_value = raw
+    monkeypatch.setattr(ytdlp.yt_dlp, "YoutubeDL", lambda _opts: extractor)
+    downloader = YtDlpDownloader(make_parser_config("youtube"))
+
+    info = await downloader.extract_info(CASES["youtube"]["video"].url)
+
+    assert info.title == ""
+    assert info.channel == ""
+    assert info.uploader == ""
+    assert info.duration is None
+    assert info.timestamp is None
+    assert info.thumbnail == ""
+    assert info.description == ""
+    assert info.channel_id == ""
+    assert info.view_count is None
+
+
+@pytest.mark.asyncio
+async def test_ytdlp_download_tolerates_unknown_duration(
+    monkeypatch, make_parser_config
+):
+    downloader = YtDlpDownloader(make_parser_config("youtube"))
+    url = "https://example.invalid/video"
+    downloader.info_cache[url, "best", False] = YtDlpVideoInfo(title="Sample")
+
+    def client(options):
+        def write_video(urls):
+            Path(options["outtmpl"].replace("%(ext)s", "mp4")).write_bytes(b"clip")
+            return 0
+
+        manager = MagicMock()
+        manager.__enter__.return_value.download.side_effect = write_video
+        return manager
+
+    monkeypatch.setattr(downloader, "client", client)
+    source = downloader.download(url)
+    path = await source.get_path()
+
+    assert path.read_bytes() == b"clip"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["single", "merged", "fragmented", "unavailable"])
 async def test_ytdlp_retains_only_complete_media_url(
     mode, monkeypatch, make_parser_config

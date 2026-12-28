@@ -154,9 +154,13 @@ class TikTokParser(BaseParser):
 
         if tikwm_data is None:
             tikwm_data = await self._fetch_tikwm_data(url)
-        author = self._build_author(tikwm_data, video_info.channel)
-        cover = self.downloader.download(
-            url=video_info.thumbnail, default_suffix=".jpg"
+        author = self._build_author(
+            tikwm_data, video_info.channel or video_info.uploader
+        )
+        cover = (
+            self.downloader.download(url=video_info.thumbnail, default_suffix=".jpg")
+            if video_info.thumbnail
+            else None
         )
         cache_key = f"{url}#{self.video_format}"
         video = self.ytdlp.download(
@@ -181,7 +185,7 @@ class TikTokParser(BaseParser):
                 VideoContent(
                     video,
                     cover=cover,
-                    duration=video_info.duration,
+                    duration=video_info.duration or 0.0,
                     title=video_info.title,
                     description=video_info.description,
                     dimensions=dimensions,

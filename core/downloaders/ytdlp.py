@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import yt_dlp
-from msgspec import Struct, convert
+from msgspec import Struct, ValidationError, convert
 from yt_dlp.utils import DownloadCancelled, DownloadError
 
 from astrbot.api import logger
@@ -41,21 +41,28 @@ from .common import defer_media, download_candidates
 
 
 class YtDlpVideoInfo(Struct):
-    title: str
+    """Normalized yt-dlp metadata.
+
+    Extractors are inconsistent about optional fields (e.g. missing channel
+    metadata, numeric fields as strings or null), so the required display
+    fields carry safe defaults and are normalized before ``convert``.
+    """
+
+    title: str = ""
     """标题"""
-    channel: str
+    channel: str = ""
     """频道名称"""
-    uploader: str
+    uploader: str = ""
     """上传者 id"""
-    duration: int
-    """时长"""
-    timestamp: int
+    duration: float | None = None
+    """时长（秒），缺失时为 None"""
+    timestamp: int | None = None
     """发布时间戳"""
-    thumbnail: str
+    thumbnail: str = ""
     """封面图片"""
-    description: str
+    description: str = ""
     """简介"""
-    channel_id: str
+    channel_id: str = ""
     """频道 id"""
     width: int | None = None
     height: int | None = None
@@ -75,6 +82,27 @@ class YtDlpVideoInfo(Struct):
     @property
     def author_name(self) -> str:
         return f"{self.channel}@{self.uploader}"
+
+
+def _as_text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _as_duration(value: object) -> float | None:
+    if (
+        type(value) in (int, float)
+        and 0 <= value < float_info.max
+    ):
+        return float(value)
+    return None
+
+
+def _as_int(value: object) -> int | None:
+    if type(value) is int:
+        return value
+    if type(value) is float and -float_info.max < value < float_info.max:
+        return int(value)
+    return None
 
 
 def read_video_chapters(raw: object) -> tuple[VideoChapter, ...]:
@@ -248,29 +276,44 @@ class YtDlpDownloader(BaseDownloader):
             if isinstance(filesize, int) and filesize > 0:
                 size = filesize
         tags = raw.get("tags")
-        info = convert(
-            {
-                **raw,
-                "url": media_url,
-                "size": size,
-                "view_count": parse_count(raw.get("view_count")),
-                "comment_count": parse_count(raw.get("comment_count")),
-                "tags": tuple(tag for tag in tags if isinstance(tag, str) and tag)
-                if isinstance(tags, (list, tuple))
-                else (),
-                "like_count": parse_count(raw.get("like_count")),
-                "save_count": parse_count(raw.get("save_count")),
-                "repost_count": parse_count(raw.get("repost_count")),
-                "chapters": read_video_chapters(raw.get("chapters")),
-                "subtitles": raw["subtitles"]
-                if isinstance(raw.get("subtitles"), dict)
-                else {},
-                "automatic_captions": raw["automatic_captions"]
-                if isinstance(raw.get("automatic_captions"), dict)
-                else {},
-            },
-            YtDlpVideoInfo,
-        )
+        try:
+            info = convert(
+                {
+                    **raw,
+                    "title": _as_text(raw.get("title")),
+                    "channel": _as_text(raw.get("channel")),
+                    "uploader": _as_text(raw.get("uploader")),
+                    "duration": _as_duration(raw.get("duration")),
+                    "timestamp": _as_int(raw.get("timestamp")),
+                    "thumbnail": _as_text(raw.get("thumbnail")),
+                    "description": _as_text(raw.get("description")),
+                    "channel_id": _as_text(raw.get("channel_id")),
+                    "width": _as_int(raw.get("width")),
+                    "height": _as_int(raw.get("height")),
+                    "webpage_url": _as_text(raw.get("webpage_url")) or None,
+                    "url": media_url,
+                    "size": size,
+                    "view_count": parse_count(raw.get("view_count")),
+                    "comment_count": parse_count(raw.get("comment_count")),
+                    "tags": tuple(tag for tag in tags if isinstance(tag, str) and tag)
+                    if isinstance(tags, (list, tuple))
+                    else (),
+                    "like_count": parse_count(raw.get("like_count")),
+                    "save_count": parse_count(raw.get("save_count")),
+                    "repost_count": parse_count(raw.get("repost_count")),
+                    "chapters": read_video_chapters(raw.get("chapters")),
+                    "subtitles": raw["subtitles"]
+                    if isinstance(raw.get("subtitles"), dict)
+                    else {},
+                    "automatic_captions": raw["automatic_captions"]
+                    if isinstance(raw.get("automatic_captions"), dict)
+                    else {},
+                },
+                YtDlpVideoInfo,
+            )
+        except ValidationError as exc:
+            logger.warning("Failed to normalize yt-dlp metadata: %s", exc)
+            raise ParseException("获取视频信息失败") from exc
         self.info_cache[url, format, node] = info
         if len(self.info_cache) > 20:
             self.info_cache.popitem(last=False)
@@ -354,7 +397,7 @@ class YtDlpDownloader(BaseDownloader):
                 format=download_format,
                 node=node,
             )
-        if info.duration > self.cfg.max_duration:
+        if info.duration is not None and info.duration > self.cfg.max_duration:
             raise DurationLimitException
 
         video_path = self.temp_dir / (file_name or generate_file_name(url, ".mp4"))

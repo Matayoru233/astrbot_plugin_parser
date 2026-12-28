@@ -113,7 +113,11 @@ class YouTubeParser(BaseParser):
         video_info = await self.ytdlp.extract_info(
             url, cookiefile=self.cookiejar.cookie_file, format=_VIDEO_FORMAT, node=True
         )
-        author = await self._fetch_author_info(video_info.channel_id)
+        author = (
+            await self._fetch_author_info(video_info.channel_id)
+            if video_info.channel_id
+            else Author(video_info.channel or video_info.uploader or "YouTube")
+        )
 
         video = self.ytdlp.download(
             url,
@@ -141,7 +145,7 @@ class YouTubeParser(BaseParser):
                     )
                     if video_info.thumbnail
                     else None,
-                    duration=video_info.duration,
+                    duration=video_info.duration or 0.0,
                     title=video_info.title,
                     description=video_info.description,
                     dimensions=dimensions,
@@ -154,7 +158,9 @@ class YouTubeParser(BaseParser):
                     ),
                 )
             ],
-            duration=video_info.duration,
+            duration=round(video_info.duration)
+            if video_info.duration is not None
+            else None,
             view_count=video_info.view_count,
             comment_count=video_info.comment_count,
             tags=video_info.tags,
