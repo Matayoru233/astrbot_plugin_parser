@@ -1616,6 +1616,18 @@ async def test_web_comment_translation_ignores_sticker_alt_tokens(
 
 
 @pytest.mark.asyncio
+async def test_web_parse_returns_busy_when_job_slots_are_not_evictable(controller):
+    controller.jobs = {
+        f"job-{index}": ParseJob(owner="owner", status="done")
+        for index in range(64)
+    }
+    with bind_request({"text": "https://example.org/post"}, username="owner"):
+        response = await controller.parse()
+
+    assert response.status_code == 429
+
+
+@pytest.mark.asyncio
 async def test_web_translate_guards_disabled_owner_and_unregistered_text(
     controller, monkeypatch
 ):

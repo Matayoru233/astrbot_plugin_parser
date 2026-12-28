@@ -654,7 +654,11 @@ class WebController:
         if sum(job.status in {"parsing", "media"} for job in self.jobs.values()) >= 4:
             return error_response("busy", status_code=429)
         if len(self.jobs) >= 64:
-            oldest = next(key for key, job in self.jobs.items() if job.expires)
+            oldest = next(
+                (key for key, job in self.jobs.items() if job.expires), None
+            )
+            if oldest is None:
+                return error_response("busy", status_code=429)
             del self.jobs[oldest]
 
         key = uuid4().hex
