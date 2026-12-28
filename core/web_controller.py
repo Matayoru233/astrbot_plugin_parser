@@ -295,6 +295,7 @@ class _TranslationSource:
     markdown: bool
     language_code: str
     is_comment: bool
+    post_body: tuple[str, ...] | None
 
 
 @dataclass(slots=True)
@@ -834,37 +835,32 @@ class WebController:
         markdown: bool = False,
         source_language: str = "",
         comment: bool = False,
+        post_body: tuple[str, ...] | None = None,
     ) -> str | None:
         """Register parsed text that the view may translate on demand."""
+        settings = self.config.translate
+        if (
+            not settings.enable
+            or not text.strip()
+            or len(text) > settings.max_input_chars
+        ):
+            return None
         translator = self.service.translator
-        if not self.config.translate.enable or not translator.needs_translation(
+        if post_body is None and not translator.needs_translation(
             text, translator.target_language, source_language=source_language
         ):
             return None
-        identity = (text, markdown, source_language, comment)
+        identity = (text, markdown, source_language, comment, id(post_body))
         digest = hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest()[:24]
         if (
             digest not in job.translation_sources
             and len(job.translation_sources) >= _MAX_TRANSLATION_SOURCES
         ):
             return None
-        job.translation_sources[digest] = _TranslationSource(*identity)
-        return digest
-
-    def _register_content_translation(
-        self,
-        job: ParseJob,
-        content: TextContent | MarkdownContent,
-        source_language: str,
-    ) -> str | None:
-        """Register the display source of a text component for translation."""
-        if isinstance(content, MarkdownContent):
-            text, markdown = content.text, True
-        else:
-            text, markdown = content.markdown or content.text, bool(content.markdown)
-        return self._register_translation(
-            job, text, markdown=markdown, source_language=source_language
+        job.translation_sources[digest] = _TranslationSource(
+            text, markdown, source_language, comment, post_body
         )
+        return digest
 
     async def translate(self):
         """Translate registered texts for the parse job owner on demand."""
@@ -910,8 +906,13 @@ class WebController:
                 texts, source_languages=languages
             )
         else:
+            post_bodies = {
+                key: source.post_body
+                for key, source in sources.items()
+                if source.post_body is not None
+            }
             translations = await translator.translate_many(
-                texts, source_languages=languages
+                texts, source_languages=languages, post_bodies=post_bodies
             )
         result = {}
         for key, translation in translations.items():
@@ -1024,6 +1025,16 @@ class WebController:
 
             indexes = []
             cover_index = None
+            translator = self.service.translator
+            post_texts = (
+                translator.post_texts(post) if self.config.translate.enable else {}
+            )
+            post_body = tuple(text for text, _ in post_texts.values())
+            translate_body = bool(post_body) and translator.needs_translation(
+                post_body,
+                translator.target_language,
+                source_language=post.language_code,
+            )
             for content in post.contents or ():
                 if isinstance(content, GalleryContent):
                     if not content.items:
@@ -1072,10 +1083,16 @@ class WebController:
                     continue
                 if isinstance(content, (TextContent, MarkdownContent)):
                     index = add_item(WebItem.from_content(content))
-                    if key := self._register_content_translation(
-                        job, content, post.language_code
-                    ):
-                        job.items[index].fields["translation_key"] = key
+                    if translate_body:
+                        source_text, markdown = post_texts[content]
+                        if key := self._register_translation(
+                            job,
+                            source_text,
+                            markdown=markdown,
+                            source_language=post.language_code,
+                            post_body=post_body,
+                        ):
+                            job.items[index].fields["translation_key"] = key
                     indexes.append(index)
                     continue
                 if isinstance(content, LinkContent):

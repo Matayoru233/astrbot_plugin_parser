@@ -79,6 +79,62 @@ async def test_public_wechat_article_preserves_inline_order(
 
 
 @pytest.mark.asyncio
+async def test_wechat_article_reads_body_after_large_script(
+    make_parser, http, body_response
+):
+    parser = make_parser(WeChatArticleParser)
+    padding = " " * (4 * 1024 * 1024)
+    http.get.side_effect = [
+        body_response(f'<script>/*{padding}*/</script><div id="js_content">Body</div>')
+    ]
+
+    post = await parser.parse(
+        *parser.search_url("https://mp.weixin.qq.com/s/fixture_article")
+    )
+
+    assert body_text(post) == "Body"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("src", "expected_url"),
+    [
+        (
+            "http://mmbiz.qpic.cn/avatar/0?wx_fmt=png",
+            "https://mmbiz.qpic.cn/avatar/0?wx_fmt=png",
+        ),
+        ("https://mmbiz.qpic.cn.example.invalid/avatar", None),
+    ],
+)
+async def test_wechat_article_reads_avatar_from_trusted_host(
+    make_parser, http, body_response, downloader, src, expected_url
+):
+    parser = make_parser(WeChatArticleParser)
+    downloader.download.side_effect = lambda url, **_: MediaSource.from_url(
+        url, AsyncMock()
+    )
+    url = "https://mp.weixin.qq.com/s/fixture_article"
+    http.get.side_effect = [
+        body_response(
+            f'<span id="js_name">Publisher</span><img class="jump_author_avatar" src="{src}">'
+            '<div id="js_content">Body</div>'
+        )
+    ]
+
+    post = await parser.parse(*parser.search_url(url))
+
+    assert post.author and post.author.name == "Publisher"
+    if expected_url:
+        assert post.author.avatar and post.author.avatar.url == expected_url
+        downloader.download.assert_called_once_with(
+            expected_url, default_suffix=".jpg", headers={"Referer": url}
+        )
+    else:
+        assert post.author.avatar is None
+        downloader.download.assert_not_called()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     (
         "quality",
@@ -275,6 +331,7 @@ async def test_wechat_picture_post_reads_caption_and_gallery_in_order(
             <meta property="og:title" content="Gallery">
             <meta property="og:image" content="https://mmbiz.qpic.cn/preview">
             <body class="page_share_common page_share_img">
+            <img class="jump_author_avatar" src="//mmbiz.qpic.cn/gallery-avatar">
             <div id="img_list"></div><div id="js_base_container"></div>
             <div id="js_content"></div>
             <script>
@@ -303,6 +360,9 @@ async def test_wechat_picture_post_reads_caption_and_gallery_in_order(
 
     assert result.title == "Gallery"
     assert result.author and result.author.name == "Publisher"
+    assert result.author.avatar and result.author.avatar.url == (
+        "https://mmbiz.qpic.cn/gallery-avatar"
+    )
     assert result.timestamp == 1700000000
     assert body_text(result) == "#Topic\nFirst line\nIt's sunny & warm. };"
     assert [image.source.url for image in contents_of_type(result, ImageContent)] == [

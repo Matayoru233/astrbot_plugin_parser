@@ -181,10 +181,7 @@ class TiebaParser(BaseParser):
             ) as response:
                 if response.status != 200:
                     raise ContentUnavailableError("贴吧搜索暂不可用")
-                try:
-                    body = await read_page_body(response)
-                except ParseException as exc:
-                    raise ContentUnavailableError("贴吧搜索数据无效") from exc
+                body = await read_page_body(response)
         except (ClientError, TimeoutError) as exc:
             raise ContentUnavailableError("贴吧搜索暂不可用") from exc
         try:

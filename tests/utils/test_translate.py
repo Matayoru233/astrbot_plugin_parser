@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from data.plugins.astrbot_plugin_parser.core.config import TranslateConfig
 from data.plugins.astrbot_plugin_parser.core.models import (
     Author,
     Comment,
@@ -119,15 +120,52 @@ def test_needs_translation_skips_links_and_empty_text(make_parser_config):
     needs_translation = _service(make_parser_config).needs_translation
     assert needs_translation("Hello world", "zh")
     assert needs_translation("中文 mixed with English", "zh")
-    assert needs_translation("今天试用了 Cursor 编辑器", "zh")
-    assert needs_translation("刚看了一部 anime", "zh")
-    assert not needs_translation("这台机器是 mk2 版本", "zh")
-    assert not needs_translation("关注一下 UP 主的新视频", "zh")
-    assert not needs_translation("这是 B42 版本的更新日志，修复了几个问题。", "zh")
+    assert not needs_translation("今天试用了 Cursor 编辑器", "zh")
+    assert needs_translation("刚看了一部 anime", "zh")  # Five letters of each language.
+    assert not needs_translation("今天装了 VS Code，运行正常", "zh")
     assert not needs_translation("", "zh")
     assert not needs_translation("   ", "zh")
     assert not needs_translation("https://example.com @user #话题 123", "zh")
     assert needs_translation("这是中文", "en")
+
+
+@pytest.mark.parametrize(
+    ("threshold", "should_translate"),
+    [(None, True), (0, True), (0.5, True), (0.51, False), (1, False)],
+)
+def test_mixed_language_threshold_counts_visible_letters(
+    make_parser_config, threshold, should_translate
+):
+    service = _service(make_parser_config)
+    if threshold is None:
+        settings = dict(service.config.translate.raw_data())
+        del settings["foreign_ratio"]
+        service.config.translate = TranslateConfig(settings)
+        assert not service.needs_translation("这段中文一共八字 we can go", "zh")
+    else:
+        service.config.translate.foreign_ratio = threshold
+    text = "这段中文一共八字 [we can see](https://example.org) `ignored code here` 123"
+
+    assert service.needs_translation(text, "zh") is should_translate
+    chinese = "这是用来介绍链接解析功能的一段中文正文。"
+    assert not service.needs_translation(chinese, "zh")
+    for text in (
+        f"{chinese}Thanks!",
+        f"{chinese}\nThanks!",
+        (chinese, "Thanks!"),
+        f"{chinese.rstrip('。')}ありがとう",
+    ):
+        assert service.needs_translation(text, "zh", source_language="en") is (
+            threshold == 0
+        )
+    assert service.needs_translation("Thanks!", "zh")
+    assert service.needs_translation("最新情報を共有します。", "zh")
+    assert service.needs_translation("我今天在群里学到一句 ありがとう", "zh") is (
+        threshold == 0
+    )
+    assert not service.needs_translation(
+        "今天更新了\n\n```python\nprint('hello')\n```", "zh"
+    )
 
 
 @pytest.mark.asyncio
@@ -208,9 +246,9 @@ async def test_provider_id_selects_configured_provider_and_reuses_cache(
         make_parser_config,
         context=context,
         provider_id="chosen",
-        target_language="en",
+        target_language="es",
     )
-    await other_target.translate_text("Hello world")
+    await other_target.translate_text("Hello world", source_language="en")
     assert len(specific_provider.calls) == 2
     await service.aclose()
     await other_target.aclose()
@@ -650,25 +688,25 @@ def test_parse_response_rejects_invalid_json_or_translation_fields(raw):
 
 
 @pytest.mark.parametrize(
-    ("source", "target", "needs_translation"),
+    ("text", "source", "target", "needs_translation"),
     [
-        ("zh-Hans", "zh", False),
-        ("zh-Hant-TW", "zh", False),
-        ("zh-Hant-TW", "zh-Hant", False),
-        ("zh-Hans", "zh-Hant", True),
-        ("zh", "zh-Hant", True),
-        ("zh", "yue", True),
-        ("sr-Latn", "sr-Cyrl", True),
-        ("en-GB", "en", False),
-        ("en-US", "en-GB", True),
+        ("这次更新修复了评论加载问题。", "zh-Hans", "zh", False),
+        ("這次更新修復了留言載入問題。", "zh-Hant-TW", "zh", False),
+        ("這次更新修復了留言載入問題。", "zh-Hant-TW", "zh-Hant", False),
+        ("这次更新修复了评论加载问题。", "zh-Hans", "zh-Hant", True),
+        ("这次更新修复了评论加载问题。", "zh", "zh-Hant", True),
+        ("这次更新修复了评论加载问题。", "zh", "yue", True),
+        ("Dobar dan", "sr-Latn", "sr-Cyrl", True),
+        ("Lovely!", "en-GB", "en", False),
+        ("The update fixed a problem.", "en-US", "en-GB", True),
     ],
 )
 def test_source_language_matches_only_the_subtags_requested_by_target(
-    make_parser_config, source, target, needs_translation
+    make_parser_config, text, source, target, needs_translation
 ):
     service = _service(make_parser_config)
     assert (
-        service.needs_translation("a", target, source_language=source)
+        service.needs_translation(text, target, source_language=source)
         is needs_translation
     )
 
@@ -818,24 +856,51 @@ async def test_none_provider_id_uses_default_chat_provider(make_parser_config):
 
 
 @pytest.mark.asyncio
-async def test_mixed_chinese_post_with_foreign_terms_is_translated(
+async def test_card_applies_the_threshold_to_each_complete_body_and_comment(
     make_parser_config,
 ):
     provider = _Provider()
-    provider.response_text = json.dumps(
-        {"language_code": "zh", "text": "刚看了一部动画"}
-    )
     service = _service(make_parser_config, context=_Context(provider), card_auto=True)
-    text = MarkdownContent("刚看了一部 anime")
-    post = Post(PLATFORM, contents=[text])
+    chinese = MarkdownContent(
+        "链接解析插件支持常见平台，发送链接即可查看对应的正文和评论。"
+    )
+    term = MarkdownContent("GitHub")
+    mixed_comment = Comment(
+        "Reader", contents=(TextContent("这次修好了评论区的加载问题。\nGitHub"),)
+    )
+    post = Post(PLATFORM, contents=[chinese, term], comments=[mixed_comment])
+
+    assert await service.translate_post(post) == {}
+    assert provider.calls == []
+
+    foreign_comment = Comment("Reader", contents=(TextContent("Thanks!"),))
+    post.comments.append(foreign_comment)
 
     translations = await service.translate_post(post)
+    assert set(translations) == {id(foreign_comment)}
+    assert [call["prompt"] for call in provider.calls] == ['{"0":"Thanks!"}']
+    await service.aclose()
 
-    translation = translations[id(text)]
-    assert translation.text == "刚看了一部动画"
-    assert translation.language_code == "zh"
-    assert provider.calls and provider.calls[0]["prompt"] == "刚看了一部 anime"
-    assert text.text == "刚看了一部 anime"
+
+@pytest.mark.asyncio
+async def test_translate_comments_skips_standalone_link_labels(make_parser_config):
+    provider = _Provider()
+    service = _service(make_parser_config, context=_Context(provider))
+    labeled_link = (
+        "**AstrBot Parser** 可以解析常见平台的分享链接。\r\n\r\n"
+        "⭐ GitHub：https://github.com/example/astrbot_plugin_parser\r\n\r\n"
+        "在群里发送链接，就能看到解析结果。"
+    )
+    foreign_comment = "Read the parser setup guide: https://example.org/parser/setup"
+
+    translations, too_large = await service.translate_comments(
+        {"project": labeled_link, "guide": foreign_comment}
+    )
+
+    assert set(translations) == {"guide"}
+    assert not too_large
+    assert len(provider.calls) == 1
+    assert json.loads(str(provider.calls[0]["prompt"])) == {"0": foreign_comment}
     await service.aclose()
 
 

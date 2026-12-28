@@ -239,6 +239,7 @@ class TranslateConfig(ConfigNode):
     card_auto: bool
     card_mode: Literal["original", "translation", "bilingual"]
     target_language: str
+    foreign_ratio: float
     provider_id: str
     timeout: int
     max_concurrency: int

@@ -4,10 +4,8 @@ import json
 
 import pytest
 from aiohttp import ClientConnectionError, ClientResponseError
-from data.plugins.astrbot_plugin_parser.core.exception import (
-    ContentUnavailableError,
-    ParseException,
-)
+
+from data.plugins.astrbot_plugin_parser.core.exception import ContentUnavailableError
 from data.plugins.astrbot_plugin_parser.core.models import ImageContent, MediaSource
 from data.plugins.astrbot_plugin_parser.core.parsers import ToutiaoParser
 from data.plugins.astrbot_plugin_parser.core.utils.webpage import MOBILE_PAGE_HEADERS
@@ -345,17 +343,6 @@ async def test_search_converts_transport_errors(make_parser, http, error):
         await parser.search("python")
 
     assert exc_info.value.__cause__ is error
-
-
-@pytest.mark.asyncio
-async def test_search_converts_oversized_response(make_parser, http, body_response):
-    parser = make_parser(ToutiaoParser)
-    http.get.side_effect = [body_response("x" * (8 * 1024 * 1024 + 1))]
-
-    with pytest.raises(ContentUnavailableError, match="暂不可用") as exc_info:
-        await parser.search("python")
-
-    assert isinstance(exc_info.value.__cause__, ParseException)
 
 
 @pytest.mark.asyncio

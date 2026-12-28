@@ -278,7 +278,7 @@
             },
             "card_auto": {
                 "description": "信息卡自动翻译",
-                "hint": "开启后，发送信息卡前自动翻译含外文的正文、引用帖和评论，并保留原始解析结果。翻译失败或超时时仍展示原文。",
+                "hint": "开启后，发送信息卡前自动翻译符合语言判定规则的正文、引用帖和评论。翻译失败或超时时仍展示原文。",
                 "type": "bool",
                 "default": true
             },
@@ -579,6 +579,17 @@
                     "奥塞梯语 (Ирон)"
                 ],
                 "default": "zh"
+            },
+            "foreign_ratio": {
+                "description": "全文外语占比阈值",
+                "hint": "取值范围为 0 到 1，整篇正文或整条评论的外语文字占比达到此值时才翻译。0 表示检测到外语就翻译，1 表示只翻译纯外语内容。",
+                "type": "float",
+                "slider": {
+                    "min": 0,
+                    "max": 1,
+                    "step": 0.01
+                },
+                "default": 0.5
             },
             "provider_id": {
                 "description": "翻译模型提供商",
@@ -1031,7 +1042,7 @@
                     "enable": {
                         "description": "启用",
                         "type": "bool",
-                        "default": false
+                        "default": true
                     },
                     "use_proxy": {
                         "description": "使用代理",
@@ -1785,7 +1796,7 @@
             },
             {
                 "__template_key": "hongguo",
-                "enable": false,
+                "enable": true,
                 "use_proxy": false,
                 "cookies": ""
             },

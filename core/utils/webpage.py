@@ -16,22 +16,17 @@ MOBILE_PAGE_HEADERS = {
 
 
 async def read_page_body(response: ClientResponse) -> bytearray:
-    """Read a public page or detail response within the shared size limit.
+    """Read the body of a public page or detail response.
 
     Args:
         response: The open HTTP response.
 
     Returns:
         The decoded transfer body.
-
-    Raises:
-        ParseException: The response exceeds the size limit.
     """
     body = bytearray()
     async for chunk in response.content.iter_chunked(64 * 1024):
         body.extend(chunk)
-        if len(body) > 8 * 1024 * 1024:
-            raise ParseException("网页内容过大")
     return body
 
 
@@ -42,7 +37,7 @@ async def fetch_public_page(
     *,
     headers: dict[str, str] | None = None,
 ) -> tuple[str, str]:
-    """Fetch a bounded public page and follow trusted redirects.
+    """Fetch a public page and follow trusted redirects.
 
     Args:
         session: Parser session for the request.
@@ -54,7 +49,7 @@ async def fetch_public_page(
         The decoded page and its final URL.
 
     Raises:
-        ParseException: The response exceeds the page or redirect limits.
+        ParseException: The request exceeds the redirect limit.
         ContentUnavailableError: The page is missing or redirects off site.
     """
     for _ in range(6):

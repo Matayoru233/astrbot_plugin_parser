@@ -46,3 +46,30 @@ def render_markdown(text: str) -> list[str]:
         _PARSER.renderer.render(tokens[start:end], _PARSER.options, env)
         for start, end in pairwise([*starts, len(tokens)])
     ]
+
+
+def markdown_prose(text: str) -> str:
+    """Extract readable Markdown text and line breaks, omitting code and URLs.
+
+    Args:
+        text: Markdown source in reading order.
+
+    Returns:
+        Text suitable for language detection, including link labels.
+    """
+    lines = []
+    for token in _PARSER.parse(text):
+        if token.type == "inline":
+            lines.append(
+                "".join(
+                    child.content
+                    if child.type in {"text", "text_special"}
+                    else "\n"
+                    if child.type in {"softbreak", "hardbreak"}
+                    else " "
+                    if child.type == "code_inline"
+                    else ""
+                    for child in token.children or ()
+                )
+            )
+    return "\n".join(lines)

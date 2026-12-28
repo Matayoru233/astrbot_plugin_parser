@@ -1452,7 +1452,10 @@ async def test_web_comment_batch_preserves_partial_translations_and_reuses_cache
                         language_code="en",
                     ),
                 ),
-            )
+            ),
+            Comment(
+                "Another reader", contents=(TextContent("今天试用了 Cursor 编辑器"),)
+            ),
         ],
     )
     monkeypatch.setattr(controller.service, "parse_url", AsyncMock(return_value=post))
@@ -1464,6 +1467,7 @@ async def test_web_comment_batch_preserves_partial_translations_and_reuses_cache
     comment = job.result["comments"][0]
     first = comment["translation_key"]
     second = comment["replies"][0]["translation_key"]
+    assert job.result["comments"][1]["translation_key"] is None
     request = {"id": "post", "keys": [first, second, body_key], "comments": True}
     with bind_request(request, username="other-user"):
         assert (await controller.translate()).status_code == 404
@@ -1500,6 +1504,50 @@ async def test_web_comment_batch_preserves_partial_translations_and_reuses_cache
         response = await controller.translate()
     assert json.loads(bytes(response.body)) == {"translations": expected}
     assert len(provider.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_web_checks_each_post_body_before_registering_its_blocks(
+    controller, monkeypatch
+):
+    controller.config.translate.enable = True
+    provider = _TranslationProvider()
+    monkeypatch.setattr(
+        controller.service.translator, "_get_provider", AsyncMock(return_value=provider)
+    )
+    platform = Platform("x", "X")
+    mixed_block = TextContent("解析结果也会保留原始 URL")
+    quote = Post(
+        platform,
+        contents=[
+            mixed_block,
+            MarkdownContent(
+                "The parser loads the article and collects its visible comments."
+            ),
+        ],
+    )
+    post = Post(
+        platform,
+        contents=[
+            TextContent("链接解析插件支持常见平台，发送链接即可查看对应的正文和评论。"),
+            MarkdownContent("GitHub"),
+            PostReferenceContent(quote, relation="quote"),
+        ],
+    )
+    monkeypatch.setattr(controller.service, "parse_url", AsyncMock(return_value=post))
+    job = ParseJob(owner="owner")
+    controller.jobs["post"] = job
+    await controller._parse_job(job, "https://x.com/a/status/1")
+
+    main, name, reference = (job.items[index] for index in job.result["items"])
+    assert "translation_key" not in main.fields
+    assert "translation_key" not in name.fields
+    mixed_index = reference.fields["post"]["items"][0]
+    key = job.items[mixed_index].fields["translation_key"]
+    with bind_request({"id": "post", "keys": [key]}, username="owner"):
+        response = await controller.translate()
+    assert key in json.loads(bytes(response.body))["translations"]
+    assert [call["prompt"] for call in provider.calls] == [mixed_block.text]
 
 
 @pytest.mark.asyncio
