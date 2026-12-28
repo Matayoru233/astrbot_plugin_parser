@@ -225,6 +225,7 @@ class TranslationService:
             r"|\d+",
             " ",
             text,
+            flags=re.IGNORECASE,
         )
         if any("\u4e00" <= ch <= "\u9fff" for ch in stripped):
             stripped = re.sub(r"(?<![A-Za-z])[A-Za-z]{1,2}(?![A-Za-z])", " ", stripped)

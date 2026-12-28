@@ -855,6 +855,14 @@ async def test_pure_chinese_post_does_not_call_provider_for_chinese_target(
     await service.aclose()
 
 
+def test_domain_filter_ignores_uppercase_suffix_for_chinese_detection(
+    make_parser_config,
+):
+    service = _service(make_parser_config, context=None, card_auto=True)
+
+    assert service._strip_non_foreign_tokens("中文 EXAMPLE.COM/path") == "中文"
+
+
 @pytest.mark.asyncio
 async def test_comment_sticker_alt_with_english_does_not_trigger_translation(
     make_parser_config,
