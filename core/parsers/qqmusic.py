@@ -89,7 +89,12 @@ class QQMusicParser(BaseParser):
         headers: dict[str, str] | None = None,
     ) -> Author:
         avatar = (
-            self.downloader.download(avatar_url, default_suffix=".jpg")
+            self.downloader.download(
+                avatar_url,
+                default_suffix=".jpg",
+                headers=headers or None,
+                allow_sensitive=True,
+            )
             if avatar_url
             else None
         )
@@ -127,12 +132,22 @@ class QQMusicParser(BaseParser):
         headers: dict[str, str] | None = None,
     ) -> VideoContent:
         cover = (
-            self.downloader.download(cover_url, default_suffix=".jpg")
+            self.downloader.download(
+                cover_url,
+                default_suffix=".jpg",
+                headers=headers or None,
+                allow_sensitive=True,
+            )
             if cover_url
             else None
         )
         return VideoContent(
-            self.downloader.download(url, default_suffix=".mp4"),
+            self.downloader.download(
+                url,
+                default_suffix=".mp4",
+                headers=headers or None,
+                allow_sensitive=True,
+            ),
             cover=cover,
             duration=duration,
         )
@@ -242,6 +257,7 @@ class QQMusicParser(BaseParser):
         author = self.create_author(
             " / ".join(singers) or "QQ音乐",
             self._singer_avatar(track),
+            headers=self.headers,
         )
         title = f"{name} - {' / '.join(singers)}" if singers else name
         title = title or songmid
@@ -343,7 +359,9 @@ class QQMusicParser(BaseParser):
                 f"related_singers={info.get('related_singers')!r} "
                 f"uploader_nick={info.get('uploader_nick')!r}"
             )
-        author = self.create_author(author_name or "QQ音乐", avatar)
+        author = self.create_author(
+            author_name or "QQ音乐", avatar, headers=self.headers
+        )
 
         video = self.create_video_content(
             video_url,

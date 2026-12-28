@@ -371,6 +371,45 @@ class TestSongidResolve(unittest.TestCase):
         self.assertEqual(len(result.contents), 1)
 
 
+class TestVideoAndAuthorDownload(unittest.TestCase):
+    def test_video_download_keeps_platform_headers_and_allow_sensitive(self):
+        parser = _parser()
+        parser.downloader = SimpleNamespace(
+            download=Mock(
+                side_effect=lambda url, **kw: _fake_source(
+                    url, kw.get("download_filename") or "out.jpg"
+                )
+            )
+        )
+        headers = {"Referer": "https://y.qq.com/", "Cookie": "uin=1"}
+
+        parser.create_video_content(
+            "https://dl.stream.qqmusic.qq.com/a.mp4",
+            cover_url="https://dl.stream.qqmusic.qq.com/a.jpg",
+            duration=100,
+            headers=headers,
+        )
+
+        calls = parser.downloader.download.call_args_list
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertEqual(call.kwargs["headers"], headers)
+            self.assertTrue(call.kwargs["allow_sensitive"])
+
+    def test_author_avatar_download_keeps_platform_headers(self):
+        parser = _parser()
+        parser.downloader = SimpleNamespace(
+            download=Mock(return_value=_fake_source("https://dl/avatar.jpg"))
+        )
+        headers = {"Referer": "https://y.qq.com/", "Cookie": "uin=1"}
+
+        parser.create_author("Singer", "https://dl/avatar.jpg", headers=headers)
+
+        kwargs = parser.downloader.download.call_args.kwargs
+        self.assertEqual(kwargs["headers"], headers)
+        self.assertTrue(kwargs["allow_sensitive"])
+
+
 class TestAudioDownload(unittest.TestCase):
     def test_audio_download_keeps_platform_headers_and_allow_sensitive(self):
         """QQ 音乐 CDN 需要 Cookie/Referer，必须透传 headers 与 allow_sensitive=True。"""
