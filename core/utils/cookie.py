@@ -26,6 +26,8 @@ class Cookie:
         value: Cookie value.
         secure: Whether the cookie requires HTTPS.
         expires: Unix timestamp in seconds, with zero for a session cookie.
+        host_only: Whether the cookie is restricted to its exact host
+            (Netscape ``include_subdomains=FALSE`` or host-only Set-Cookie).
     """
 
     domain: str
@@ -34,6 +36,7 @@ class Cookie:
     value: str = field(repr=False)
     secure: bool
     expires: int
+    host_only: bool = False
 
     def __post_init__(self) -> None:
         self.domain = self.domain.lower()
@@ -69,13 +72,13 @@ class Cookie:
         return self._path_matches(path)
 
     def _domain_matches(self, request_domain: str) -> bool:
-        cookie_domain = self.domain
+        cookie_domain = self.domain.lstrip(".")
 
-        if cookie_domain.startswith("."):
-            suffix = cookie_domain[1:]
-            return request_domain == suffix or request_domain.endswith(f".{suffix}")
-
-        return request_domain == cookie_domain
+        if self.host_only:
+            return request_domain == cookie_domain
+        return request_domain == cookie_domain or request_domain.endswith(
+            f".{cookie_domain}"
+        )
 
     def _path_matches(self, request_path: str) -> bool:
         if request_path == self.path:
@@ -296,10 +299,20 @@ class CookieJar:
         except ValueError:
             return None
 
+        include_subdomains_value = include_subdomains.upper()
+        host_only = include_subdomains_value == "FALSE"
         domain = domain.lstrip(".")
-        if include_subdomains.upper() == "TRUE":
+        if not host_only:
             domain = f".{domain}"
-        return Cookie(domain, path, name, value, secure.upper() == "TRUE", expires_at)
+        return Cookie(
+            domain,
+            path,
+            name,
+            value,
+            secure.upper() == "TRUE",
+            expires_at,
+            host_only,
+        )
 
     def _load_from_cookies_str(self, cookies_str: str) -> None:
         cookies_str = cookies_str.strip()
@@ -392,7 +405,11 @@ class CookieJar:
             for name, morsel in sc.items():
                 value = morsel.value
                 path = morsel["path"] or "/"
-                domain = morsel["domain"] or f".{self.domain}"
+                # A Domain attribute without a leading dot still applies to its
+                # subdomains (RFC 6265); normalize it to the jar's dotted form so
+                # it merges with configured cookies instead of shadowing them.
+                raw_domain = (morsel["domain"] or "").strip().lstrip(".")
+                domain = f".{raw_domain.lower()}" if raw_domain else f".{self.domain}"
                 secure = bool(morsel["secure"])
 
                 expires = 0
@@ -412,7 +429,9 @@ class CookieJar:
                     (
                         c
                         for c in cookies
-                        if c.name == name and c.domain == domain and c.path == path
+                        if c.name == name
+                        and c.path == path
+                        and c.domain.lstrip(".") == domain.lstrip(".")
                     ),
                     None,
                 )
@@ -422,6 +441,8 @@ class CookieJar:
                         existing.value == value
                         and existing.secure == secure
                         and existing.expires == expires
+                        and existing.domain == domain
+                        and not existing.host_only
                     ):
                         unchanged += 1
                         continue
@@ -429,6 +450,8 @@ class CookieJar:
                     existing.value = value
                     existing.secure = secure
                     existing.expires = expires
+                    existing.domain = domain
+                    existing.host_only = False
                     changed += 1
                 else:
                     cookies.append(

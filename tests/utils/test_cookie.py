@@ -19,6 +19,30 @@ def test_debug_logs_omit_cookie_values(make_parser_config, caplog):
     assert "secret-after" not in caplog.text
 
 
+def test_set_cookie_domain_without_dot_replaces_manual_cookie(make_parser_config):
+    config = make_parser_config("qzone", cookies="uin=OLD")
+    jar = CookieJar(config, config.parser.qzone, domain="qq.com")
+
+    jar.update_from_response(["uin=NEW; Domain=qq.com; Path=/; Secure"])
+
+    assert jar.get_cookie_header_for_url("https://y.qq.com/") == "uin=NEW"
+    cookies = [cookie for cookie in jar.cookies if cookie.name == "uin"]
+    assert len(cookies) == 1
+    assert cookies[0].domain == ".qq.com"
+
+
+def test_netscape_host_only_cookie_does_not_match_subdomains(make_parser_config):
+    raw = (
+        "qq.com\tFALSE\t/\tFALSE\t\thostonly\tYES\n"
+        ".qq.com\tTRUE\t/\tFALSE\t\tdomain\tALL"
+    )
+    config = make_parser_config("qzone", cookies=raw)
+    jar = CookieJar(config, config.parser.qzone, domain="qq.com")
+
+    assert jar.get_cookie_header_for_url("https://qq.com/") == "hostonly=YES; domain=ALL"
+    assert jar.get_cookie_header_for_url("https://y.qq.com/") == "domain=ALL"
+
+
 def test_cookie_file_follows_configuration(make_parser_config):
     raw = ".youtube.com\tTRUE\t/watch\tTRUE\t\tSID\tfirst"
     config = make_parser_config("youtube", cookies=raw)
