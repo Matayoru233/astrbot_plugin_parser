@@ -152,30 +152,19 @@ def _note_body(description: str, topics: dict[str, str]) -> TextContent:
         return TextContent(description)
 
     parts.append((description[start:], "", False))
-    text_chunks: list[str] = []
-    highlight_spans: list[tuple[int, int]] = []
-    cursor = 0
-    for part, _, is_topic in parts:
-        if is_topic and part:
-            highlight_spans.append((cursor, cursor + len(part)))
-        text_chunks.append(part)
-        cursor += len(part)
-    text = "".join(text_chunks)
-    spans = tuple(highlight_spans)
-    if not any(url for _, url, _ in parts):
-        return TextContent(text, highlight_spans=spans)
+    text = "".join(part for part, _, _ in parts)
 
     fragments = []
-    for part, url, _ in parts:
-        # The source description is literal text. Only matched topics add links.
+    for part, url, is_topic in parts:
+        # The source description is literal text. Matched topics become Markdown links.
         escaped = re.sub(r"([!-/:-@\[-`{-~])", r"\\\1", part)
-        if url:
-            href = quote(url, safe=":/?#[]@!$&'()*+,;=%")
+        if is_topic:
+            href = quote(url, safe=":/?#[]@!$&'()*+,;=%") if url else "#"
             escaped = f"[{escaped}](<{href}>)"
         fragments.append(escaped)
     markdown = "".join(fragments).replace("\r\n", "\n").replace("\r", "\n")
     markdown = re.sub(r"(?<=\S)[ \t]*\n(?=[^\n])", "  \n", markdown)
-    return TextContent(text, markdown=markdown, highlight_spans=spans)
+    return TextContent(text, markdown=markdown)
 
 
 class XiaohongshuParser(BaseParser):
@@ -381,7 +370,6 @@ class XiaohongshuParser(BaseParser):
                     else None,
                     description=body.text,
                     description_markdown=body.markdown,
-                    description_highlight_spans=body.highlight_spans,
                     title=note_detail.title,
                     dimensions=video_format.dimensions,
                 )
@@ -509,7 +497,6 @@ class XiaohongshuParser(BaseParser):
                     else None,
                     description=body.text,
                     description_markdown=body.markdown,
-                    description_highlight_spans=body.highlight_spans,
                     title=note_data.title,
                     dimensions=video_format.dimensions,
                 )

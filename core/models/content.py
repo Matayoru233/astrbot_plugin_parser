@@ -46,8 +46,6 @@ class TextContent(Content):
     """正文"""
     markdown: str = ""
     """Optional Markdown rendition of the same text."""
-    highlight_spans: tuple[tuple[int, int], ...] = ()
-    """Exact character ranges in ``text`` (start, end) to highlight as topics/tags."""
     translation: Translation | None = None
     """Machine translation for display; set on presentation copies only."""
 
@@ -187,8 +185,6 @@ class VideoContent(MediaContent):
     subtitle_tracks: tuple[SubtitleTrack, ...] = ()
     description_markdown: str = ""
     """Optional Markdown rendition of the video description."""
-    description_highlight_spans: tuple[tuple[int, int], ...] = ()
-    """Exact character ranges in ``description`` (start, end) to highlight as topics/tags."""
 
 
 @dataclass(slots=True, kw_only=True)

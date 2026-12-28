@@ -25,102 +25,87 @@ from data.plugins.astrbot_plugin_parser.core.service import ParserService
 from data.plugins.astrbot_plugin_parser.scripts.migrate_config import migrate
 
 
-def test_highlight_html_colors_links_tags_and_mentions():
+def test_plain_text_markdown_links_links_tags_and_mentions():
     rendered = str(
-        PostCardRenderer._highlight_html("看 https://a.com/x。和 #话题 以及 @某人")
+        PostCardRenderer._inline_markdown("看 https://a.com/x。和 #话题 以及 @某人")
     )
 
-    assert '<span class="hl">https://a.com/x</span>。' in rendered
-    assert '<span class="hl">#话题</span>' in rendered
-    assert '<span class="hl">@某人</span>' in rendered
+    assert (
+        rendered
+        == '看 <a href="https://a.com/x">https://a.com/x</a>。和 '
+        '<a href="#">#话题</a> 以及 <a href="#">@某人</a>'
+    )
+    assert 'class="hl"' not in rendered
 
 
-def test_highlight_html_escapes_html_and_highlights_tags():
-    rendered = str(PostCardRenderer._highlight_html("<b>原文</b> #标签"))
+def test_plain_text_markdown_escapes_html_and_literal_markdown():
+    rendered = str(
+        PostCardRenderer._inline_markdown("<b>原文</b> *原样* #标签")
+    )
 
-    assert "&lt;b&gt;原文&lt;/b&gt;" in rendered
-    assert '<span class="hl">#标签</span>' in rendered
+    assert "&lt;b&gt;原文&lt;/b&gt; *原样*" in rendered
+    assert '<a href="#">#标签</a>' in rendered
 
 
-def test_highlight_html_handles_adjacent_and_punctuated_hashtags():
-    adjacent = str(PostCardRenderer._highlight_html("#搞笑#开心#动图#视频#"))
+def test_plain_text_markdown_handles_adjacent_and_punctuated_hashtags():
+    adjacent = str(PostCardRenderer._inline_markdown("#搞笑#开心#动图#视频#"))
     assert adjacent == (
-        '<span class="hl">#搞笑</span>'
-        '<span class="hl">#开心</span>'
-        '<span class="hl">#动图</span>'
-        '<span class="hl">#视频#</span>'
+        '<a href="#">#搞笑</a>'
+        '<a href="#">#开心</a>'
+        '<a href="#">#动图</a>'
+        '<a href="#">#视频#</a>'
     )
 
-    closed = str(PostCardRenderer._highlight_html("#搞笑#，然后#开心!"))
-    assert '<span class="hl">#搞笑#</span>，然后' in closed
-    assert '<span class="hl">#开心!</span>' in closed
+    closed = str(PostCardRenderer._inline_markdown("#搞笑#，然后#开心!"))
+    assert '<a href="#">#搞笑#</a>，然后' in closed
+    assert '<a href="#">#开心!</a>' in closed
 
-    with_emoji = str(PostCardRenderer._highlight_html("#搞笑#😊"))
-    assert with_emoji == '<span class="hl">#搞笑</span><span class="hl">#😊</span>'
+    with_emoji = str(PostCardRenderer._inline_markdown("#搞笑#😊"))
+    assert with_emoji == '<a href="#">#搞笑</a><a href="#">#😊</a>'
 
 
-def test_highlight_html_uses_exact_spans_for_spaced_and_adjacent_tags():
-    text = "#Poppin Party#日常#搞笑#后面正文"
-    # Only "#Poppin Party" and "#搞笑" are exact topic spans; trailing text stays plain.
-    rendered = str(
-        PostCardRenderer._highlight_html(text, spans=((0, 13), (16, 19)))
+def test_plain_text_markdown_handles_cjk_punctuation_and_trailing_close():
+    assert str(PostCardRenderer._inline_markdown("#搞笑#。")) == '<a href="#">#搞笑#</a>。'
+    assert str(PostCardRenderer._inline_markdown("#搞笑#，")) == '<a href="#">#搞笑#</a>，'
+    assert str(PostCardRenderer._inline_markdown("#搞笑#！")) == '<a href="#">#搞笑#</a>！'
+    assert str(PostCardRenderer._inline_markdown("#搞笑#、#开心#")) == (
+        '<a href="#">#搞笑#</a>、<a href="#">#开心#</a>'
     )
-    assert '<span class="hl">#Poppin Party</span>' in rendered
-    assert '<span class="hl">#日常</span>' in rendered
-    assert '<span class="hl">#搞笑</span>' in rendered
-    assert rendered.endswith("#后面正文") or '<span class="hl">#后面正文</span>' in rendered
+    assert str(PostCardRenderer._inline_markdown("#搞笑#…")) == '<a href="#">#搞笑#</a>…'
+    assert str(PostCardRenderer._inline_markdown("#搞笑#」")) == '<a href="#">#搞笑#</a>」'
+    assert str(PostCardRenderer._inline_markdown("#搞笑#!")) == '<a href="#">#搞笑#</a>!'
+    assert str(PostCardRenderer._inline_markdown("#搞笑#.")) == '<a href="#">#搞笑#</a>.'
 
 
-def test_highlight_html_handles_cjk_punctuation_and_trailing_close():
-    assert str(PostCardRenderer._highlight_html("#搞笑#。")) == '<span class="hl">#搞笑#</span>。'
-    assert str(PostCardRenderer._highlight_html("#搞笑#，")) == '<span class="hl">#搞笑#</span>，'
-    assert str(PostCardRenderer._highlight_html("#搞笑#！")) == '<span class="hl">#搞笑#</span>！'
-    assert str(PostCardRenderer._highlight_html("#搞笑#、#开心#")) == (
-        '<span class="hl">#搞笑#</span>、<span class="hl">#开心#</span>'
+def test_markdown_blocks_linkify_text_nodes_and_skip_links_and_code():
+    markdown = (
+        "[#好物分享](https://www.xiaohongshu.com/page/topics/1)"
+        " #睡眠 #日常 `#代码里不变` https://example.com/a @某人"
     )
-    assert str(PostCardRenderer._highlight_html("#搞笑#…")) == '<span class="hl">#搞笑#</span>…'
-    assert str(PostCardRenderer._highlight_html("#搞笑#」")) == '<span class="hl">#搞笑#</span>」'
-    assert str(PostCardRenderer._highlight_html("#搞笑#!")) == '<span class="hl">#搞笑#</span>!'
-    assert str(PostCardRenderer._highlight_html("#搞笑#.")) == '<span class="hl">#搞笑#</span>.'
+    rendered = "".join(PostCardRenderer._markdown_blocks(markdown))
 
-
-def test_highlight_markdown_html_skips_anchors_and_code_and_highlights_text_nodes():
-    raw = (
-        '<p><a href="https://www.xiaohongshu.com/page/topics/1">#好物分享</a>'
-        '#睡眠 #Poppin Party <code>#代码里不变</code> https://example.com/a @某人</p>'
+    assert (
+        '<a href="https://www.xiaohongshu.com/page/topics/1">#好物分享</a>'
+        in rendered
     )
-    rendered = str(
-        PostCardRenderer._highlight_markdown_html(
-            raw, span_texts=("#睡眠", "#Poppin Party")
-        )
-    )
-    assert '<a href="https://www.xiaohongshu.com/page/topics/1">#好物分享</a>' in rendered
-    assert rendered.count("<a ") == 1
-    assert '<span class="hl">#睡眠</span>' in rendered
-    assert '<span class="hl">#Poppin Party</span>' in rendered
+    assert rendered.count("<a ") == 5
+    assert '<a href="#">#睡眠</a>' in rendered
+    assert '<a href="#">#日常</a>' in rendered
     assert "<code>#代码里不变</code>" in rendered
-    assert '<span class="hl">https://example.com/a</span>' in rendered
-    assert '<span class="hl">@某人</span>' in rendered
+    assert '<a href="https://example.com/a">https://example.com/a</a>' in rendered
+    assert '<a href="#">@某人</a>' in rendered
+    assert 'class="hl"' not in rendered
 
 
-def test_xiaohongshu_note_body_records_exact_spans_with_and_without_links():
+def test_xiaohongshu_note_body_builds_markdown_without_highlight_spans():
     plain_body = _note_body(
         "#搞笑[话题]##Poppin Party[话题]#后面正文",
         {"搞笑": "", "Poppin Party": ""},
     )
     assert plain_body.text == "#搞笑#Poppin Party后面正文"
-    assert plain_body.markdown == ""
-    assert plain_body.highlight_spans == ((0, 3), (3, 16))
-    plain_html = str(
-        PostCardRenderer._highlight_html(
-            plain_body.text, spans=plain_body.highlight_spans
-        )
-    )
-    assert plain_html == (
-        '<span class="hl">#搞笑</span>'
-        '<span class="hl">#Poppin Party</span>'
-        "后面正文"
-    )
+    assert not hasattr(plain_body, "highlight_spans")
+    plain_html = "".join(PostCardRenderer._markdown_blocks(plain_body.markdown))
+    assert '<a href="#">#搞笑</a><a href="#">#Poppin Party</a>后面正文' in plain_html
 
     mixed_body = _note_body(
         "#好物分享[话题]##睡眠[话题]# #Poppin Party[话题]#正文",
@@ -132,13 +117,14 @@ def test_xiaohongshu_note_body_records_exact_spans_with_and_without_links():
     )
     assert mixed_body.text == "#好物分享#睡眠 #Poppin Party正文"
     assert mixed_body.markdown
-    assert mixed_body.highlight_spans == ((0, 5), (5, 8), (9, 22))
-
-
-def test_slice_spans_projects_spans_across_page_split():
-    # "#搞笑#开心" split at index 4 -> "#搞笑#" and "开心"
-    assert PostCardRenderer._slice_spans(((0, 3), (3, 6)), 0, 4) == ((0, 3), (3, 4))
-    assert PostCardRenderer._slice_spans(((0, 3), (3, 6)), 4, 6) == ((0, 2),)
+    mixed_html = "".join(PostCardRenderer._markdown_blocks(mixed_body.markdown))
+    assert (
+        '<a href="https://www.xiaohongshu.com/page/topics/6a1234567890abcdef123456">'
+        "#好物分享</a>"
+    ) in mixed_html
+    assert '<a href="#">#睡眠</a>' in mixed_html
+    assert '<a href="#">#Poppin Party</a>' in mixed_html
+    assert "正文" in mixed_html
 
 
 @pytest.mark.asyncio
@@ -177,9 +163,12 @@ async def test_comment_body_highlights_links_tags_and_mentions(
 
     assert rendered is not None
     (markup,) = captured
-    assert '<span class="hl">https://b23.tv/Rd3t4ee</span>' in markup
-    assert '<span class="hl">#话题</span>' in markup
-    assert '<span class="hl">@某人</span>' in markup
+    assert (
+        '<a href="https://b23.tv/Rd3t4ee">https://b23.tv/Rd3t4ee</a>' in markup
+    )
+    assert '<a href="#">#话题</a>' in markup
+    assert '<a href="#">@某人</a>' in markup
+    assert 'class="hl"' not in markup
 
 
 @pytest.mark.asyncio

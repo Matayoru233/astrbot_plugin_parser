@@ -96,9 +96,11 @@ async def test_note_topics_keep_inline_links_and_plain_fallback(
     assert result.tags == ("好物分享", "睡眠", "护肤")
     link = f'<a href="https://www.xiaohongshu.com/page/topics/{topic_id}">#好物分享</a>'
     assert link in html
-    assert html.count("<a ") == 1
+    assert '<a href="#">#睡眠</a>' in html
+    assert '<a href="#">#护肤</a>' in html
+    assert html.count("<a ") == 3
     assert "<br" in html and "*原样* &lt;例&gt;" in html
-    assert "#睡眠 #未知[话题]# #护肤" in html
+    assert "#未知[话题]#" in html
 
     documents = []
     render_png = blitz_py.render_png
