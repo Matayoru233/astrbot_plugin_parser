@@ -741,6 +741,9 @@ class ParserPlugin(Star):
         """
         try:
             post = await self.service.parse_url(url)
+            prompt = (post.extra or {}).get("quality_prompt")
+            if prompt:
+                post = await prompt["rebuild"](prompt["default"])
             sent = await self.sender.send_post(event, post)
             if not sent:
                 return "Media parsing completed, but sending failed."

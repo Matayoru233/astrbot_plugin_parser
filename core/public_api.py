@@ -96,6 +96,9 @@ class MediaParserImpl(MediaParser):
             raise ValueError("A URL or supported identifier is required.")
         try:
             post = await self._service.parse_url(url, platform_name=platform)
+            prompt = (post.extra or {}).get("quality_prompt")
+            if prompt:
+                post = await prompt["rebuild"](prompt["default"])
         except ParseException as exc:
             raise RuntimeError(str(exc)) from exc
 

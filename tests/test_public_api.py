@@ -175,6 +175,36 @@ async def test_parse_exposes_markdown_through_the_text_contract():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("platform_name", ["ncm", "qqmusic"])
+async def test_parse_rebuilds_default_quality_for_noninteractive_music(
+    platform_name: str,
+):
+    source = MediaSource.from_url(
+        f"https://cdn.example.invalid/{platform_name}.mp3", AsyncMock()
+    )
+    rebuild = AsyncMock(
+        return_value=Post(
+            Platform(platform_name, platform_name),
+            title="Song",
+            contents=[AudioContent(source)],
+        )
+    )
+    prompt_post = Post(
+        Platform(platform_name, platform_name),
+        title="Song",
+        extra={"quality_prompt": {"default": "320", "rebuild": rebuild}},
+    )
+    service = Mock(spec=ParserService)
+    service.parse_url.return_value = prompt_post
+
+    result = await MediaParserImpl(service).parse("https://example.invalid/song")
+
+    rebuild.assert_awaited_once_with("320")
+    assert result["platform"]["name"] == platform_name
+    assert result["contents"][0]["kind"] == "audio"
+
+
+@pytest.mark.asyncio
 async def test_parse_preserves_live_room_fields_and_approximate_counts():
     image = ImageContent(
         MediaSource.from_url("https://example.invalid/live.jpg", AsyncMock())

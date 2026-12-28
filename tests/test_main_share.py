@@ -203,6 +203,30 @@ async def test_quality_prompt_send_failure_returns_false_and_reports(plugin):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("platform_name", ["ncm", "qqmusic"])
+async def test_llm_parse_media_url_rebuilds_default_quality(plugin, platform_name):
+    rebuilt = Post(
+        Platform(platform_name, platform_name), contents=[TextContent("audio")]
+    )
+    rebuild = AsyncMock(return_value=rebuilt)
+    plugin.service.parse_url = AsyncMock(
+        return_value=Post(
+            Platform(platform_name, platform_name),
+            extra={"quality_prompt": {"default": "320", "rebuild": rebuild}},
+        )
+    )
+    plugin.sender.send_post.return_value = True
+
+    result = await plugin.llm_parse_media_url(
+        Mock(spec=AstrMessageEvent), "https://example.invalid/song"
+    )
+
+    assert result == "Media parsed and sent successfully."
+    rebuild.assert_awaited_once_with("320")
+    plugin.sender.send_post.assert_awaited_once_with(ANY, rebuilt)
+
+
+@pytest.mark.asyncio
 async def test_parse_share_card_failures_raise_user_facing_parse_exception(plugin):
     card = QQShareCard("bilibili", "A Video")
     plugin.cfg.collection = SimpleNamespace(search_count=10)
