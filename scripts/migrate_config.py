@@ -99,7 +99,9 @@ def migrate(config: dict[str, Any], schema: dict[str, Any]) -> list[str]:
     had_legacy_translate = False
     if isinstance(parsers_raw, list):
         had_legacy_translate = any(
-            isinstance(entry, dict) and entry.get("enable_translate") is True
+            isinstance(entry, dict)
+            and entry.get("enable") is True
+            and entry.get("enable_translate") is True
             for entry in parsers_raw
         )
 
@@ -108,12 +110,18 @@ def migrate(config: dict[str, Any], schema: dict[str, Any]) -> list[str]:
         src = config.get(old_sec)
         if not isinstance(src, dict) or old_key not in src:
             continue
-        dst = config.setdefault(new_sec, {})
-        val = src.pop(old_key)
+        dst = config.get(new_sec)
+        if not isinstance(dst, dict):
+            dst = {}
+            config[new_sec] = dst
+            changes.append(f"normalize {new_sec} to an object")
+        val = src[old_key]
         if new_key not in dst:
             dst[new_key] = val
+            src.pop(old_key)
             changes.append(f"{old_sec}.{old_key} -> {new_sec}.{new_key} ({val!r})")
         else:
+            src.pop(old_key)
             changes.append(f"remove legacy {old_sec}.{old_key} (kept {new_sec}.{new_key})")
 
     # 2. Ensure top-level sections exist and fill missing defaults from schema
@@ -167,6 +175,11 @@ def migrate(config: dict[str, Any], schema: dict[str, Any]) -> list[str]:
     parsers = config.get("parsers_template")
     if isinstance(parsers, list):
         templates = schema.get("parsers_template", {}).get("templates", {})
+        defaults = {
+            entry.get("__template_key"): entry
+            for entry in schema.get("parsers_template", {}).get("default", [])
+            if isinstance(entry, dict) and isinstance(entry.get("__template_key"), str)
+        }
         present: set[str] = set()
         for entry in parsers:
             if not isinstance(entry, dict):
@@ -178,9 +191,12 @@ def migrate(config: dict[str, Any], schema: dict[str, Any]) -> list[str]:
 
             # Fill missing schema defaults for existing platform entries
             tpl_items = templates.get(key, {}).get("items", {})
+            default_entry = defaults.get(key, {})
             for item_key, meta in tpl_items.items():
                 if isinstance(meta, dict) and item_key not in entry and "default" in meta:
-                    entry[item_key] = copy.deepcopy(meta["default"])
+                    entry[item_key] = copy.deepcopy(
+                        default_entry.get(item_key, meta["default"])
+                    )
                     changes.append(
                         f"parsers_template[{key}].{item_key} = {entry[item_key]!r}"
                     )

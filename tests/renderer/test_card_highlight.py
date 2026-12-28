@@ -308,3 +308,59 @@ def test_migrate_config_moves_keys_enables_translate_and_is_idempotent(
     snapshot = copy.deepcopy(legacy)
     assert migrate(legacy, schema) == []
     assert legacy == snapshot
+
+
+def test_migrate_config_only_infers_translation_from_enabled_legacy_parser(
+    plugin_dir: Path,
+):
+    schema = json.loads((plugin_dir / "_conf_schema.json").read_text(encoding="utf-8"))
+    legacy = {
+        "parsers_template": [
+            {"__template_key": "x", "enable": False, "enable_translate": True},
+            {"__template_key": "pixiv", "enable": True, "enable_translate": True},
+        ]
+    }
+
+    migrate(legacy, schema)
+
+    assert legacy["translate"]["enable"] is True
+    assert legacy["translate"]["card_auto"] is True
+
+    explicit = {
+        "translate": {"enable": False, "card_auto": False},
+        "parsers_template": [
+            {"__template_key": "x", "enable": False, "enable_translate": True}
+        ],
+    }
+    migrate(explicit, schema)
+    assert explicit["translate"]["enable"] is False
+    assert explicit["translate"]["card_auto"] is False
+
+
+def test_migrate_config_uses_initial_platform_defaults_for_missing_fields(
+    plugin_dir: Path,
+):
+    schema = json.loads((plugin_dir / "_conf_schema.json").read_text(encoding="utf-8"))
+    legacy = {
+        "parsers_template": [
+            {"__template_key": "pixiv", "cookies": "keep"},
+            {"__template_key": "github"},
+        ]
+    }
+
+    migrate(legacy, schema)
+
+    by_key = {entry["__template_key"]: entry for entry in legacy["parsers_template"]}
+    assert by_key["pixiv"]["enable"] is False
+    assert by_key["github"]["use_proxy"] is True
+
+
+def test_migrate_config_normalizes_null_destination_group(plugin_dir: Path):
+    schema = json.loads((plugin_dir / "_conf_schema.json").read_text(encoding="utf-8"))
+    legacy = {"rules": {"max_comments": 3}, "collection": None}
+
+    changes = migrate(legacy, schema)
+
+    assert legacy["collection"]["max_comments"] == 3
+    assert legacy["rules"].get("max_comments") is None
+    assert any("normalize collection" in change for change in changes)
