@@ -184,23 +184,11 @@ def build_forwarded_contents(post: Post, contents: list[Content]) -> list[Conten
             text = item.text.strip()
             if text:
                 ordered.append(TextContent(text))
-        elif isinstance(item, ImageContent):
-            desc = item.description.strip()
-            if desc:
-                ordered.append(TextContent(desc))
-                ordered.append(replace(item, description=""))
-            else:
-                ordered.append(item)
-        elif isinstance(item, GalleryContent):
-            entries: list[Content] = []
-            for entry in item.items:
-                if isinstance(entry, ImageContent) and entry.description.strip():
-                    ordered.append(TextContent(entry.description.strip()))
-                    entries.append(replace(entry, description=""))
-                else:
-                    entries.append(entry)
-            ordered.append(replace(item, items=tuple(entries)))
         else:
+            # Keep media captions attached to their images. The sender renders
+            # ImageContent.description immediately after each image (including
+            # images flattened out of a GalleryContent), so forwarding them as
+            # leading text would detach captions from their pictures.
             ordered.append(item)
 
     forwarded: list[Content] = []

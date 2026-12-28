@@ -104,8 +104,9 @@ def test_extract_and_forward_preserve_image_caption_order(tmp_path: Path):
     forwarded = build_forwarded_contents(post, post.contents)
     assert len(forwarded) == 3
     assert isinstance(forwarded[0], TextContent)
-    assert "配图说明文字" in forwarded[0].text
-    assert isinstance(forwarded[1], ImageContent) and forwarded[1].description == ""
+    assert forwarded[0].text == "标题\n\n开篇段"
+    assert isinstance(forwarded[1], ImageContent)
+    assert forwarded[1].description == "配图说明文字"
     assert isinstance(forwarded[2], TextContent) and forwarded[2].text == "结尾段"
 
     preview_post = build_truncated_card_post(post, post.contents, limit=10)
@@ -154,19 +155,66 @@ def test_forward_expands_quoted_post_and_keeps_gallery_soundtrack(tmp_path: Path
     joined = "\n".join(texts)
     assert "引用原帖" in joined
     assert "QUOTED_TEXT_SHOULD_APPEAR" in joined
-    assert "引用配图说明" in joined
-    assert "图集说明" in joined
-    quoted_images = [
-        item
-        for item in forwarded
-        if isinstance(item, ImageContent) and item.description == ""
-    ]
-    assert quoted_images
+    quoted_images = [item for item in forwarded if isinstance(item, ImageContent)]
+    assert len(quoted_images) == 1
+    assert quoted_images[0].description == "引用配图说明"
     galleries = [item for item in forwarded if isinstance(item, GalleryContent)]
     assert len(galleries) == 1
     assert galleries[0].background_audio is soundtrack
     assert galleries[0].background_start == 3.5
-    assert galleries[0].items[0].description == ""
+    assert galleries[0].items[0].description == "图集说明"
+    assert galleries[0].items[1].description == ""
+
+
+@pytest.mark.asyncio
+async def test_over_2000_forward_keeps_gallery_captions_after_each_image(
+    make_parser_config, monkeypatch, tmp_path: Path
+):
+    config = make_parser_config("lofter")
+    config.send.card_text_limit = 2000
+    config.send.markdown_threshold = 5000
+    config.send.forward_threshold = 10
+    sender = _make_sender(config)
+    monkeypatch.setattr(sender_module, "AiocqhttpMessageEvent", _FakeAioEvent)
+
+    card_path = tmp_path / "card.jpg"
+    card_path.write_bytes(b"card")
+    monkeypatch.setattr(
+        sender.renderer,
+        "render_card_styled",
+        AsyncMock(return_value=RenderedCard((card_path,), frozenset())),
+    )
+    first = tmp_path / "first.png"
+    first.write_bytes(b"first")
+    second = tmp_path / "second.png"
+    second.write_bytes(b"second")
+    gallery = GalleryContent(
+        (
+            ImageContent(MediaSource.from_path(first), description="图注 A"),
+            ImageContent(MediaSource.from_path(second), description="图注 B"),
+        )
+    )
+    post = Post(
+        Platform("lofter", "LOFTER"),
+        title="长文标题",
+        contents=[TextContent("正文内容。" * 700), gallery],
+    )
+    event = _FakeAioEvent()
+
+    assert await sender.send_post(cast(AstrMessageEvent, event), post)
+
+    nodes = event.sent[1][0].nodes
+    order = []
+    for node in nodes:
+        for segment in node.content:
+            if isinstance(segment, Image):
+                order.append("image")
+            elif isinstance(segment, Plain) and segment.text.strip() in {
+                "图注 A",
+                "图注 B",
+            }:
+                order.append(segment.text.strip())
+    assert order == ["image", "图注 A", "image", "图注 B"]
 
 
 @pytest.mark.asyncio
