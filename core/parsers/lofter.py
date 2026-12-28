@@ -82,47 +82,67 @@ class LofterParser(BaseParser):
         if not tag or count <= 0:
             return []
 
-        offset = (max(1, page) - 1) * count
-        results: dict[str, Post] = {}
-        while len(results) < count:
-            async with self.session.post(
-                "https://api.lofter.com/newapi/tagPosts.json",
-                data={
-                    "product": "lofter-android-8.1.20",
-                    "tag": tag,
-                    "type": "total",
-                    "offset": str(offset),
-                },
-                headers=MOBILE_PAGE_HEADERS,
-                allow_redirects=False,
-            ) as response:
-                if response.status != 200:
+        offset = 0
+        seen: set[str] = set()
+        target_page = max(1, page)
+        page_results: list[Post] = []
+
+        # Replaying the preceding result pages makes the next request follow
+        # the platform cursor actually consumed by those pages. This matters
+        # when a fixed-size batch contains invalid rows or duplicate posts.
+        for current_page in range(1, target_page + 1):
+            page_results = []
+            while len(page_results) < count:
+                async with self.session.post(
+                    "https://api.lofter.com/newapi/tagPosts.json",
+                    data={
+                        "product": "lofter-android-8.1.20",
+                        "tag": tag,
+                        "type": "total",
+                        "offset": str(offset),
+                    },
+                    headers=MOBILE_PAGE_HEADERS,
+                    allow_redirects=False,
+                ) as response:
+                    if response.status != 200:
+                        raise ContentUnavailableError("老福特标签搜索暂不可用")
+                    try:
+                        payload = json.loads(await read_page_body(response))
+                    except (ValueError, RecursionError) as exc:
+                        raise ParseException("老福特搜索响应格式无效") from exc
+
+                if not isinstance(payload, dict) or parse_count(payload.get("code")) != 0:
                     raise ContentUnavailableError("老福特标签搜索暂不可用")
-                try:
-                    payload = json.loads(await read_page_body(response))
-                except (ValueError, RecursionError) as exc:
-                    raise ParseException("老福特搜索响应格式无效") from exc
+                data = payload.get("data")
+                if data is None:
+                    break
+                if not isinstance(data, dict) or not isinstance(data.get("list"), list):
+                    raise ParseException("老福特搜索结果格式无效")
+                rows = data["list"]
+                if not rows:
+                    break
+                for row in rows:
+                    candidate = self._search_candidate(row)
+                    if candidate is not None and candidate.url not in seen:
+                        # The permalink path contains both blog and post IDs;
+                        # keying by URL avoids collapsing identical post IDs
+                        # from different blogs.
+                        seen.add(candidate.url)
+                        page_results.append(candidate)
 
-            if not isinstance(payload, dict) or parse_count(payload.get("code")) != 0:
-                raise ContentUnavailableError("老福特标签搜索暂不可用")
-            data = payload.get("data")
-            if data is None:
-                break
-            if not isinstance(data, dict) or not isinstance(data.get("list"), list):
-                raise ParseException("老福特搜索结果格式无效")
-            rows = data["list"]
-            if not rows:
-                break
-            for row in rows:
-                candidate = self._search_candidate(row)
-                if candidate is not None and candidate.source_id is not None:
-                    results.setdefault(candidate.source_id, candidate)
+                next_offset = parse_count(data.get("offset"))
+                if next_offset is None or next_offset <= offset:
+                    break
+                offset = next_offset
 
-            next_offset = parse_count(data.get("offset"))
-            if next_offset is None or next_offset <= offset:
-                break
-            offset = next_offset
-        return list(results.values())
+                if len(page_results) >= count:
+                    break
+
+            if current_page == target_page:
+                return page_results
+            if not page_results:
+                return []
+        return page_results
 
     def _search_candidate(self, row: object) -> Post | None:
         match row:

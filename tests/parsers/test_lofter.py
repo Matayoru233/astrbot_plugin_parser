@@ -28,9 +28,9 @@ def _detail(**post):
     }
 
 
-def _tag_post(permalink: str, **view):
+def _tag_post(permalink: str, *, blog_name: str = "example", **view):
     return {
-        "blogInfo": {"blogName": "example", "blogNickName": "作者"},
+        "blogInfo": {"blogName": blog_name, "blogNickName": "作者"},
         "postData": {"postView": {"permalink": permalink, **view}},
     }
 
@@ -97,6 +97,39 @@ async def test_lofter_tag_search_keeps_the_full_batch_and_opens_the_post(
 
 
 @pytest.mark.asyncio
+async def test_lofter_tag_search_keeps_same_post_id_from_different_blogs(
+    make_parser, http, body_response
+):
+    parser = make_parser(LofterParser)
+    http.post.side_effect = [
+        body_response(
+            json.dumps(
+                {
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            _tag_post("1a_2b"),
+                            _tag_post("1b_2b", blog_name="other"),
+                            _tag_post("1a_2b"),
+                        ],
+                        "offset": 3,
+                    },
+                }
+            )
+        ),
+        body_response(json.dumps({"code": 0, "data": {"list": [], "offset": 3}})),
+    ]
+
+    results = await parser.search("插画", count=2)
+
+    assert [result.url for result in results] == [
+        "https://example.lofter.com/post/1a_2b",
+        "https://other.lofter.com/post/1b_2b",
+    ]
+    assert [result.source_id for result in results] == ["43", "43"]
+
+
+@pytest.mark.asyncio
 async def test_lofter_tag_search_follows_the_cursor_and_stops_if_it_stalls(
     make_parser, http, body_response
 ):
@@ -118,14 +151,51 @@ async def test_lofter_tag_search_follows_the_cursor_and_stops_if_it_stalls(
                 }
             )
         ),
+        body_response(
+            json.dumps(
+                {
+                    "code": 0,
+                    "data": {
+                        "list": [_tag_post("1a_2d"), _tag_post("1a_2e")],
+                        "offset": 36,
+                    },
+                }
+            )
+        ),
     ]
 
-    results = await parser.search("插画", page=2, count=4)
+    results = await parser.search("插画", page=2, count=2)
 
-    assert [result.source_id for result in results] == ["43", "44"]
+    assert [result.source_id for result in results] == ["45", "46"]
     assert [call.kwargs["data"]["offset"] for call in http.post.call_args_list] == [
-        "4",
+        "0",
         "18",
+        "18",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_lofter_page_replays_invalid_first_batch_to_reach_next_results(
+    make_parser, http, body_response
+):
+    parser = make_parser(LofterParser)
+    invalid = _tag_post("bad")
+    first_batch = [invalid, invalid, invalid, _tag_post("1a_2b")]
+    second_batch = [_tag_post("1a_2c"), _tag_post("1a_2d")]
+    third_batch = [_tag_post("1a_2e"), _tag_post("1a_2f")]
+    http.post.side_effect = [
+        body_response(json.dumps({"code": 0, "data": {"list": first_batch, "offset": 4}})),
+        body_response(json.dumps({"code": 0, "data": {"list": second_batch, "offset": 6}})),
+        body_response(json.dumps({"code": 0, "data": {"list": third_batch, "offset": 8}})),
+    ]
+
+    results = await parser.search("插画", page=2, count=2)
+
+    assert [result.source_id for result in results] == ["46", "47"]
+    assert [call.kwargs["data"]["offset"] for call in http.post.call_args_list] == [
+        "0",
+        "4",
+        "6",
     ]
 
 
