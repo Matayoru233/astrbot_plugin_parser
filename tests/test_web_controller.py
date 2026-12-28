@@ -1342,6 +1342,57 @@ async def test_selected_search_post_fills_missing_parse_metadata(
 
 
 @pytest.mark.asyncio
+async def test_expired_search_candidate_falls_back_to_url_parse(
+    controller: WebController, monkeypatch: pytest.MonkeyPatch
+):
+    platform = Platform("bilibili", "Bilibili")
+    candidate = Post(
+        platform,
+        title="Search title",
+        url="https://www.bilibili.com/video/BV1xx411c7mD",
+        contents=None,
+    )
+    parsed = Post(platform, title="Parsed title", contents=[TextContent("Parsed body")])
+    parse_url = AsyncMock(return_value=parsed)
+    parse_search_result = AsyncMock()
+    monkeypatch.setattr(controller.service, "parse_url", parse_url)
+    monkeypatch.setattr(controller.service, "parse_search_result", parse_search_result)
+    monkeypatch.setattr(controller.service, "searchable_platforms", lambda: [platform])
+    monkeypatch.setattr(controller.service, "enabled_platforms", lambda: [platform])
+    monkeypatch.setattr(
+        controller.service, "search", AsyncMock(return_value=[candidate])
+    )
+    clock = [100.0]
+    monkeypatch.setattr(web_controller, "monotonic", lambda: clock[0])
+
+    with bind_request({"platform": platform.name, "keyword": "query"}):
+        response = await controller.search()
+    (item,) = json.loads(bytes(response.body))["items"]
+    key = item["candidate_id"]
+    clock[0] += controller.config.result_ttl + 1
+
+    with bind_request(query=f"id={key}"):
+        thumbnail = await controller.search_thumbnail()
+    assert thumbnail.status_code == 404
+    assert json.loads(bytes(thumbnail.body))["message"] == "expiredResult"
+
+    payload = {
+        "text": candidate.url,
+        "platform": platform.name,
+        "candidate_id": key,
+    }
+    with bind_request(payload):
+        response = await controller.parse()
+    job = controller.jobs[json.loads(bytes(response.body))["id"]]
+    await job.task
+
+    parse_search_result.assert_not_awaited()
+    parse_url.assert_awaited_once_with(candidate.url, platform_name=platform.name)
+    assert job.result["title"] == "Parsed title"
+    assert job.items[0].to_payload()["text"] == "Parsed body"
+
+
+@pytest.mark.asyncio
 async def test_samples_returns_every_case_for_enabled_platforms(
     controller: WebController, monkeypatch: pytest.MonkeyPatch, plugin_dir: Path
 ):
