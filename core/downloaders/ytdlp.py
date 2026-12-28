@@ -6,6 +6,7 @@ from collections import OrderedDict
 from contextlib import suppress
 from gc import collect
 from io import StringIO
+from math import isfinite
 from pathlib import Path
 from re import fullmatch
 from sys import float_info
@@ -89,12 +90,16 @@ def _as_text(value: object) -> str:
 
 
 def _as_duration(value: object) -> float | None:
-    if (
-        type(value) in (int, float)
-        and 0 <= value < float_info.max
-    ):
-        return float(value)
-    return None
+    if type(value) in (int, float):
+        number = float(value)
+    elif isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except ValueError:
+            return None
+    else:
+        return None
+    return number if isfinite(number) and 0 <= number < float_info.max else None
 
 
 def _as_int(value: object) -> int | None:

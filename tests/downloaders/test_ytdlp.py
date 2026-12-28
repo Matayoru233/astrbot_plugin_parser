@@ -12,9 +12,22 @@ import pytest
 from aiohttp import web
 
 from data.plugins.astrbot_plugin_parser.core.downloaders import YtDlpDownloader, ytdlp
-from data.plugins.astrbot_plugin_parser.core.downloaders.ytdlp import YtDlpVideoInfo
+from data.plugins.astrbot_plugin_parser.core.downloaders.ytdlp import (
+    YtDlpVideoInfo,
+    _as_duration,
+)
 from data.plugins.astrbot_plugin_parser.core.exception import SizeLimitException
 from data.plugins.astrbot_plugin_parser.tests.parsers.cases import CASES
+
+
+@pytest.mark.parametrize("value", ["60", "60.5", 60, 60.5])
+def test_ytdlp_normalizes_numeric_string_duration(value):
+    assert _as_duration(value) == float(value)
+
+
+@pytest.mark.parametrize("value", [True, False, "", "unknown", "-1", float("inf")])
+def test_ytdlp_rejects_invalid_duration(value):
+    assert _as_duration(value) is None
 
 
 @pytest.mark.asyncio
