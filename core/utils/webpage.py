@@ -13,6 +13,8 @@ MOBILE_PAGE_HEADERS = {
         "(KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
     )
 }
+MAX_PAGE_BODY_BYTES = 32 * 1024 * 1024
+"""Upper bound for streamed HTML/JSON bodies to prevent unbounded memory growth."""
 
 
 async def read_page_body(response: ClientResponse) -> bytearray:
@@ -23,10 +25,15 @@ async def read_page_body(response: ClientResponse) -> bytearray:
 
     Returns:
         The decoded transfer body.
+
+    Raises:
+        ParseException: The response body exceeds ``MAX_PAGE_BODY_BYTES``.
     """
     body = bytearray()
     async for chunk in response.content.iter_chunked(64 * 1024):
         body.extend(chunk)
+        if len(body) > MAX_PAGE_BODY_BYTES:
+            raise ParseException("网页内容过大")
     return body
 
 
