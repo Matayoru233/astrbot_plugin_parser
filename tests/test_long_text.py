@@ -22,10 +22,12 @@ from data.plugins.astrbot_plugin_parser.core.long_text import (
     truncate_text,
 )
 from data.plugins.astrbot_plugin_parser.core.models import (
+    GalleryContent,
     ImageContent,
     MediaSource,
     Platform,
     Post,
+    PostReferenceContent,
     TextContent,
 )
 from data.plugins.astrbot_plugin_parser.core.renderer import (
@@ -112,6 +114,59 @@ def test_extract_and_forward_preserve_image_caption_order(tmp_path: Path):
     assert "完整内容见下方合并转发" in preview_post.contents[0].text
     assert isinstance(preview_post.contents[1], ImageContent)
     assert preview_post.contents[1].description == ""
+
+
+def test_forward_expands_quoted_post_and_keeps_gallery_soundtrack(tmp_path: Path):
+    pic = tmp_path / "p.png"
+    pic.write_bytes(b"img")
+    quoted_pic = tmp_path / "q.png"
+    quoted_pic.write_bytes(b"q")
+    quoted = Post(
+        Platform("weibo", "Weibo"),
+        title="被引用的帖子",
+        contents=[
+            TextContent("QUOTED_TEXT_SHOULD_APPEAR"),
+            ImageContent(MediaSource.from_path(quoted_pic), description="引用配图说明"),
+        ],
+    )
+    soundtrack = MediaSource.from_path(tmp_path / "bgm.mp3")
+    gallery = GalleryContent(
+        (
+            ImageContent(MediaSource.from_path(pic), description="图集说明"),
+            ImageContent(MediaSource.from_path(pic)),
+        ),
+        background_audio=soundtrack,
+        background_start=3.5,
+    )
+    post = Post(
+        Platform("weibo", "Weibo"),
+        title="主帖",
+        contents=[
+            TextContent("主帖正文"),
+            PostReferenceContent(quoted, relation="quote"),
+            gallery,
+        ],
+    )
+
+    forwarded = build_forwarded_contents(post, post.contents)
+
+    texts = [item.text for item in forwarded if isinstance(item, TextContent)]
+    joined = "\n".join(texts)
+    assert "引用原帖" in joined
+    assert "QUOTED_TEXT_SHOULD_APPEAR" in joined
+    assert "引用配图说明" in joined
+    assert "图集说明" in joined
+    quoted_images = [
+        item
+        for item in forwarded
+        if isinstance(item, ImageContent) and item.description == ""
+    ]
+    assert quoted_images
+    galleries = [item for item in forwarded if isinstance(item, GalleryContent)]
+    assert len(galleries) == 1
+    assert galleries[0].background_audio is soundtrack
+    assert galleries[0].background_start == 3.5
+    assert galleries[0].items[0].description == ""
 
 
 @pytest.mark.asyncio

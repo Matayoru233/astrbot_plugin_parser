@@ -19,6 +19,7 @@ from .models import (
     Post,
     TextContent,
 )
+from .utils.chat import iter_chat_contents
 
 CARD_TEXT_LIMIT = 2000
 """默认的卡片正文字数上限，0 表示不限制。"""
@@ -169,12 +170,16 @@ def build_forwarded_contents(post: Post, contents: list[Content]) -> list[Conten
     Preserves the original reading order between text paragraphs and media items
     while coalescing adjacent text blocks into ``FORWARD_TEXT_LIMIT`` chunks so
     QQ won't truncate long messages or create excessive tiny forward nodes.
+    Referenced (quoted/reposted/embedded) posts are expanded in place with their
+    reference heading, and galleries keep their structure (and soundtrack) so
+    live-photo combining still applies.
     """
     ordered: list[Content] = []
     title = (post.title or "").strip()
     if title:
         ordered.append(TextContent(title))
-    for item in contents:
+    expanded = replace(post, contents=list(contents))
+    for item in iter_chat_contents(expanded, describe_reference=True):
         if isinstance(item, (TextContent, MarkdownContent)):
             text = item.text.strip()
             if text:
@@ -187,12 +192,14 @@ def build_forwarded_contents(post: Post, contents: list[Content]) -> list[Conten
             else:
                 ordered.append(item)
         elif isinstance(item, GalleryContent):
+            entries: list[Content] = []
             for entry in item.items:
                 if isinstance(entry, ImageContent) and entry.description.strip():
                     ordered.append(TextContent(entry.description.strip()))
-                    ordered.append(replace(entry, description=""))
+                    entries.append(replace(entry, description=""))
                 else:
-                    ordered.append(entry)
+                    entries.append(entry)
+            ordered.append(replace(item, items=tuple(entries)))
         else:
             ordered.append(item)
 
