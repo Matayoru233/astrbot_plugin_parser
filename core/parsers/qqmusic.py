@@ -79,6 +79,16 @@ class QQMusicParser(BaseParser):
         )
         self._resources.push_async_callback(self.downloader.close)
 
+    def _sync_cookie_state(self) -> None:
+        """Refresh headers and account fields after WebUI credentials change."""
+        cookies = self.cookiejar.cookies_str
+        if cookies:
+            self.headers["cookie"] = cookies
+        else:
+            self.headers.pop("cookie", None)
+        self.uin = self._extract_uin(cookies)
+        self.has_cookie = bool(cookies)
+
     # ---- 内容构造 ----
 
     def create_author(
@@ -165,6 +175,7 @@ class QQMusicParser(BaseParser):
     @handle("c6.y.qq.com", r"c6\.y\.qq\.com/base/fcgi-bin/u\?__=(?P<key>[A-Za-z0-9]+)")
     async def _parse_short_link(self, searched: re.Match[str]) -> Post:
         """分享短链：服务器 302 到 i2.y.qq.com 的移动页，单跳即可拿到目标。"""
+        self._sync_cookie_state()
         url = f"https://c6.y.qq.com/base/fcgi-bin/u?__={searched.group('key')}"
         return await self.parse_with_redirect(url, self.headers)
 
@@ -500,6 +511,7 @@ class QQMusicParser(BaseParser):
         }
 
     async def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self._sync_cookie_state()
         async with self.session.post(
             self._API_URL, json=payload, headers=self.headers
         ) as resp:

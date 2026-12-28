@@ -370,6 +370,22 @@ class TestSongidResolve(unittest.TestCase):
         self.assertTrue(result.extra.get("audio_only"))
         self.assertEqual(len(result.contents), 1)
 
+    def test_cookie_refresh_updates_headers_and_uin(self):
+        obj = _parser()
+        obj.cookiejar = SimpleNamespace(cookies_str="uin=o00123; p_skey=key")
+        obj.headers = {}
+        obj._sync_cookie_state()
+
+        self.assertEqual(obj.headers["cookie"], "uin=o00123; p_skey=key")
+        self.assertEqual(obj.uin, "123")
+        self.assertTrue(obj.has_cookie)
+
+        obj.cookiejar.cookies_str = ""
+        obj._sync_cookie_state()
+        self.assertNotIn("cookie", obj.headers)
+        self.assertEqual(obj.uin, "0")
+        self.assertFalse(obj.has_cookie)
+
 
 class TestVideoAndAuthorDownload(unittest.TestCase):
     def test_video_download_keeps_platform_headers_and_allow_sensitive(self):

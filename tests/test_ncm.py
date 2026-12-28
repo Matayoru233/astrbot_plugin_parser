@@ -137,6 +137,19 @@ def test_song_detail_cache_is_bounded():
     assert "0" not in parser._song_details
 
 
+def test_ncm_refreshes_cookie_header_after_configuration_change():
+    parser = object.__new__(NCMParser)
+    parser.headers = {"Accept": "application/json"}
+    parser.cookiejar = SimpleNamespace(cookies_str="MUSIC_U=new")
+
+    parser._sync_cookie_state()
+
+    assert parser.headers["cookie"] == "MUSIC_U=new"
+    parser.cookiejar.cookies_str = ""
+    parser._sync_cookie_state()
+    assert "cookie" not in parser.headers
+
+
 def test_quality_rebuild_reuses_song_detail():
     """先问音质、再按选择重建时，歌曲信息只查一次。"""
     parser = _offline_parser()

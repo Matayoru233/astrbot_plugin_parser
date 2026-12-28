@@ -64,6 +64,17 @@ class NCMParser(BaseParser):
         self._song_details: dict[str, dict[str, Any]] = {}
         """Song metadata, so choosing a quality does not fetch it again."""
 
+    def _sync_cookie_state(self) -> None:
+        """Refresh request headers after WebUI credentials are changed."""
+        cookiejar = getattr(self, "cookiejar", None)
+        if cookiejar is None:
+            return
+        cookies = cookiejar.cookies_str
+        if cookies:
+            self.headers["cookie"] = cookies
+        else:
+            self.headers.pop("cookie", None)
+
     _DETAIL_CACHE_LIMIT = 16
 
     def _remember_song(self, song_id: str, song: dict[str, Any]) -> None:
@@ -152,6 +163,7 @@ class NCMParser(BaseParser):
         quality: str | None = None,
         dry_run: bool | None = None,
     ) -> Post:
+        self._sync_cookie_state()
         if dry_run is None:
             dry_run = getattr(self.mycfg, "ask_quality", True) is not False
 
@@ -316,6 +328,7 @@ class NCMParser(BaseParser):
         r"music\.163\.com/event\?[^\s]*?id=(?P<event_id>\d+)[^\s]*",
     )
     async def _parse_event(self, searched: Match[str]) -> Post:
+        self._sync_cookie_state()
         url = f"https://{searched.group(0)}"
         query = parse_qs(urlparse(url).query)
         event_id = query.get("id", [""])[0] or searched.group("event_id")
@@ -397,6 +410,7 @@ class NCMParser(BaseParser):
         r"music\.163\.com/mv\?[^\s]*?id=(?P<mv_id>\d+)[^\s]*",
     )
     async def _parse_mv(self, searched: Match[str]) -> Post:
+        self._sync_cookie_state()
         return await self._fetch_mv(searched.group("mv_id"))
 
     @handle(
@@ -404,9 +418,11 @@ class NCMParser(BaseParser):
         r"fn\.music\.163\.com/[^\s]*?/mv\?[^\s]*?id=(?P<mv_id>\d+)[^\s]*",
     )
     async def _parse_mv_share(self, searched: Match[str]) -> Post:
+        self._sync_cookie_state()
         return await self._fetch_mv(searched.group("mv_id"))
 
     async def _fetch_mv(self, mv_id: str) -> Post:
+        self._sync_cookie_state()
         api = f"https://music.163.com/api/mv/detail/?id={mv_id}&type=mp4"
         async with self.session.get(api, headers=self.headers, proxy=self.proxy) as resp:
             if resp.status >= 400:
@@ -466,6 +482,7 @@ class NCMParser(BaseParser):
         r"fn\.music\.163\.com/[^\s]*?/mlog\?[^\s]*?id=(?P<mlog_id>[A-Za-z0-9]+)[^\s]*",
     )
     async def _parse_mlog(self, searched: Match[str]) -> Post:
+        self._sync_cookie_state()
         mlog_id = searched.group("mlog_id")
         page_url = (
             f"https://fn.music.163.com/g/mlog/mlog-mobile/landing/mlog?id={mlog_id}"
@@ -578,6 +595,7 @@ class NCMParser(BaseParser):
         r"(https?://music\.163\.com/song/media/outer/url\?[^>\s]+)",
     )
     async def _parse_private_outer(self, searched: Match[str]) -> Post:
+        self._sync_cookie_state()
         private_url = searched.group(0)
         name = await self._song_name_by_id(private_url) or "网易云音乐.mp3"
         audio = self.create_audio_content(private_url, name=name)
@@ -592,6 +610,7 @@ class NCMParser(BaseParser):
 
     async def _song_name_by_id(self, url: str) -> str | None:
         """从含 id 参数的直链里取歌曲 ID，查详情拿到「歌名（别名）.mp3」"""
+        self._sync_cookie_state()
         query = parse_qs(urlparse(url).query)
         song_id = (query.get("id") or [""])[0].strip()
         if not song_id.isdigit():
