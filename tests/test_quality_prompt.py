@@ -201,6 +201,52 @@ class TestManager(unittest.TestCase):
 
         self.assertTrue(asyncio.run(run()))
 
+    def test_special_digit_reply_is_not_treated_as_a_choice(self):
+        self.assertIsNone(match_quality("²", QQ_OPTIONS))
+
+    def test_cancel_all_waits_for_timeout_rebuild_already_in_progress(self):
+        async def run():
+            manager = QualityPromptManager(timeout=0.01)
+            started = asyncio.Event()
+            release = asyncio.Event()
+            cancelled = asyncio.Event()
+
+            async def rebuild(quality):
+                started.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    cancelled.set()
+                    raise
+                return SimpleNamespace(quality=quality)
+
+            async def send(event, result):
+                return True
+
+            manager.register(
+                QualityChoice(
+                    umo="g1",
+                    sender_id="u1",
+                    title="t",
+                    options=QQ_OPTIONS,
+                    default="320",
+                    rebuild=rebuild,
+                    event=None,
+                    send=send,
+                )
+            )
+            await asyncio.wait_for(started.wait(), timeout=1)
+            cancel = asyncio.create_task(manager.cancel_all())
+            await asyncio.sleep(0)
+            assert not cancel.done()
+            release.set()
+            await cancel
+            return cancelled.is_set(), manager._tasks
+
+        cancelled, tasks = asyncio.run(run())
+        self.assertTrue(cancelled)
+        self.assertFalse(tasks)
+
 
 LABELS = {
     "128": "标准 128k",

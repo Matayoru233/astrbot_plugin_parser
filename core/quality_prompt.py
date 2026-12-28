@@ -89,7 +89,7 @@ def match_quality(text: str, options: list[tuple[str, str]]) -> str | None:
     keys = {key for key, _ in options}
 
     # 纯数字按展示顺序取第 n 项
-    if cleaned.isdigit() and len(cleaned) <= 2:
+    if cleaned.isdecimal() and len(cleaned) <= 2:
         index = int(cleaned)
         if 1 <= index <= len(options):
             return options[index - 1][0]
@@ -116,6 +116,7 @@ class QualityChoice:
     rebuild: Callable[[str], Awaitable[Post]]
     event: Any
     send: Callable[[Any, Post], Awaitable[Any]]
+    finalize: Callable[[bool], Awaitable[None]] | None = None
     task: asyncio.Task | None = None
 
 
@@ -125,6 +126,7 @@ class QualityPromptManager:
     def __init__(self, timeout: float = 30.0):
         self.timeout = timeout
         self._pending: dict[tuple[str, str], QualityChoice] = {}
+        self._tasks: set[asyncio.Task] = set()
 
     @staticmethod
     def key(umo: str, sender_id: str) -> tuple[str, str]:
@@ -140,6 +142,8 @@ class QualityPromptManager:
             old.task.cancel()
         self._pending[key] = choice
         choice.task = asyncio.create_task(self._expire(key, choice))
+        self._tasks.add(choice.task)
+        choice.task.add_done_callback(self._tasks.discard)
         return choice
 
     def match_reply(self, umo: str, sender_id: str, text: str) -> str | None:
@@ -158,7 +162,7 @@ class QualityPromptManager:
 
     async def cancel_all(self) -> None:
         """Drop every pending choice and wait for its timer to stop."""
-        tasks = [choice.task for choice in self._pending.values() if choice.task]
+        tasks = tuple(self._tasks)
         self._pending.clear()
         for task in tasks:
             task.cancel()
@@ -174,6 +178,15 @@ class QualityPromptManager:
             choice.task.cancel()
         return await choice.rebuild(quality)
 
+    @staticmethod
+    async def _finalize(choice: QualityChoice, success: bool) -> None:
+        if choice.finalize is None:
+            return
+        try:
+            await choice.finalize(success)
+        except Exception as exc:  # noqa: BLE001 - cleanup must not break delivery
+            logger.warning("[音质选择] 更新发送状态失败: %s", exc)
+
     async def _expire(self, key: tuple[str, str], choice: QualityChoice) -> None:
         try:
             await asyncio.sleep(self.timeout)
@@ -188,6 +201,7 @@ class QualityPromptManager:
             raise
         except Exception as exc:  # noqa: BLE001 - 超时兜底不能再抛
             logger.warning(f"[音质选择] 超时按默认音质发送失败: {exc}")
+            await self._finalize(choice, False)
             await self._notify_failure(choice, self._failure_text(exc))
             return
         try:
@@ -196,11 +210,15 @@ class QualityPromptManager:
             raise
         except Exception as exc:  # noqa: BLE001 - 超时兜底不能再抛
             logger.warning(f"[音质选择] 超时按默认音质发送失败: {exc}")
+            await self._finalize(choice, False)
             await self._notify_failure(choice, self._failure_text(exc))
             return
         if sent is False:
             logger.warning("[音质选择] 超时按默认音质发送失败: 发送结果为 False")
+            await self._finalize(choice, False)
             await self._notify_failure(choice, "发送失败，请稍后再试")
+            return
+        await self._finalize(choice, True)
 
     @staticmethod
     def _failure_text(exc: Exception | None) -> str:

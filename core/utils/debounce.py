@@ -57,3 +57,13 @@ class Debouncer:
         if self.interval > 0:
             now = time.monotonic()
             self._cache.setdefault(session, {}).update(dict.fromkeys(keys, now))
+
+    def forget(self, session: str, *keys: str) -> None:
+        """Remove previously recorded keys so a failed delivery can retry."""
+        bucket = self._cache.get(session)
+        if not bucket:
+            return
+        for key in keys:
+            bucket.pop(key, None)
+        if not bucket:
+            self._cache.pop(session, None)

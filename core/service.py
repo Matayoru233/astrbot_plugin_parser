@@ -543,9 +543,24 @@ class ParserService:
                     if used_fallback:
                         self._debouncer.record(session_id, link_key)
                     return None
-                if send_post is not None and not await send_post(post):
-                    return None
-                self._debouncer.record(session_id, link_key, post_key)
+                prompt = (post.extra or {}).get("quality_prompt")
+                if prompt and send_post is not None:
+                    async def finalize_quality(success: bool) -> None:
+                        if success:
+                            self._debouncer.record(session_id, link_key, post_key)
+                        else:
+                            self._debouncer.forget(session_id, link_key, post_key)
+
+                    prompt["finalize"] = finalize_quality
+                    if not await send_post(post):
+                        return None
+                    # The menu is pending, so only suppress another menu for
+                    # the same link until the eventual delivery is resolved.
+                    self._debouncer.record(session_id, link_key)
+                else:
+                    if send_post is not None and not await send_post(post):
+                        return None
+                    self._debouncer.record(session_id, link_key, post_key)
         return post
 
     def get_parser(self, platform_name: str) -> BaseParser | None:

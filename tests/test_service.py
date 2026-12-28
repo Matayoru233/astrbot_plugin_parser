@@ -172,6 +172,31 @@ async def test_link_debounce_only_records_success(
 
 
 @pytest.mark.asyncio
+async def test_quality_prompt_debounce_waits_for_final_delivery(
+    make_parser_config,
+):
+    config = make_parser_config("example")
+    config.rules.debounce_interval = 10
+    service = ParserService(config)
+    service._key_patterns = [("example", re.compile(r"https://example\.com/\w+"))]
+    prompt = {"default": "320", "rebuild": AsyncMock()}
+    result = Post(Platform("example", "Example"), extra={"quality_prompt": prompt})
+    service._parser_map["example"] = Mock(
+        spec=BaseParser, platform=result.platform, parse=AsyncMock(return_value=result)
+    )
+    delivered = AsyncMock(return_value=True)
+    url = "https://example.com/song"
+
+    assert await service.parse_message(url, "session", send_post=delivered) is result
+    assert await service.parse_message(url, "session", send_post=delivered) is None
+    await prompt["finalize"](False)
+    assert await service.parse_message(url, "session", send_post=delivered) is result
+    await prompt["finalize"](True)
+    assert await service.parse_message(url, "session", send_post=delivered) is None
+    assert delivered.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_login_persists_cookie_in_astrbot_config(make_parser_config, tmp_path):
     defaults = {
         "parsers_template": [{"__template_key": "bilibili", "cookies": "SESSDATA=old"}]

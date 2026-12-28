@@ -151,6 +151,7 @@ class ParserPlugin(Star):
                 rebuild=prompt["rebuild"],
                 event=event,
                 send=self.sender.send_post,
+                finalize=prompt.get("finalize"),
             )
         )
         return True
@@ -169,15 +170,23 @@ class ParserPlugin(Star):
         if not quality:
             # Not a choice: let the message through and keep the timeout fallback.
             return False
+        choice = prompts.get(umo, sender_id)
         try:
             post = await prompts.choose(umo, sender_id, quality)
         except Exception as exc:  # noqa: BLE001 - 回复错误不应中断消息流
             logger.warning(f"[音质选择] 按 {quality} 重新解析失败: {exc}")
+            if choice is not None:
+                await prompts._finalize(choice, False)
             await self._send_error_notice(event, self._failure_text(exc))
             return True
         if post is None:
+            if choice is not None:
+                await prompts._finalize(choice, False)
             return False
-        if await self.sender.send_post(event, post):
+        sent = await self.sender.send_post(event, post)
+        if choice is not None:
+            await prompts._finalize(choice, sent)
+        if sent:
             return True
         logger.warning("[音质选择] 发送所选音质结果失败")
         await self._send_error_notice(event, "发送失败，请稍后再试")
