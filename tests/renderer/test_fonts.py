@@ -19,6 +19,7 @@ from data.plugins.astrbot_plugin_parser.core.renderer import (
 from data.plugins.astrbot_plugin_parser.core.renderer.theme import (
     FALLBACK_FONT_FILENAME,
     FONT_FAMILY_CHAIN,
+    ORIGINAL_FONT_FAMILY_CHAIN,
 )
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
 
@@ -27,10 +28,18 @@ def test_bundled_fallback_font_and_theme_font_chain(plugin_dir: Path):
     font = plugin_dir / "resources" / FALLBACK_FONT_FILENAME
     assert font.is_file()
     assert font.stat().st_size > 100_000
-    for name in ("card.css", "search.css"):
-        css = (plugin_dir / "resources" / "themes" / "default" / name).read_text(
-            encoding="utf-8"
-        )
+    search_css = (
+        plugin_dir / "resources" / "themes" / "default" / "search.css"
+    ).read_text(encoding="utf-8")
+    card_css = (
+        plugin_dir / "resources" / "themes" / "default" / "card.css"
+    ).read_text(encoding="utf-8")
+    rounded_css = (
+        plugin_dir / "resources" / "themes" / "comfortable_rounded" / "card.css"
+    ).read_text(encoding="utf-8")
+    assert ORIGINAL_FONT_FAMILY_CHAIN in card_css
+    assert '"Segoe UI Emoji"' not in card_css
+    for css in (search_css, rounded_css):
         assert FONT_FAMILY_CHAIN in css
         assert '"Noto Sans"' in css
         assert '"Segoe UI Emoji"' in css

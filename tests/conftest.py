@@ -1,6 +1,7 @@
 """Shared fixtures for parser plugin tests."""
 
 import json
+import os
 from collections.abc import Callable
 from datetime import UTC
 from pathlib import Path
@@ -65,6 +66,7 @@ def make_parser_config(tmp_path: Path, plugin_dir: Path) -> Callable[..., Plugin
                 card_text_limit=2000,
                 markdown_threshold=5000,
                 single_media_mode="smart",
+                card_theme=os.environ.get("PARSER_TEST_CARD_THEME", "original"),
                 forward_threshold=4,
                 forward_batch_size=10,
                 show_download_fail_tip=True,

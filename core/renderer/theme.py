@@ -15,6 +15,12 @@ FONT_FAMILY_CHAIN = (
 )
 """CSS font-family chain: bundled Noto Sans, color emoji, then Japanese and Unicode system fonts."""
 
+ORIGINAL_FONT_FAMILY_CHAIN = (
+    '"HYSongYunLangHeiW", "Noto Sans", "Yu Gothic Medium", "Meiryo", '
+    '"MS Gothic", "Arial Unicode MS", sans-serif'
+)
+"""CSS font-family chain of the author's original card theme."""
+
 
 def load_fallback_font(font_path: Path) -> bytes | None:
     """Read the bundled fallback font next to the configured main font.
@@ -32,12 +38,16 @@ def load_fallback_font(font_path: Path) -> bytes | None:
 
 
 @cache
-def load_theme(resource_dir: Path, name: str) -> tuple[Template, str]:
-    """Load the template and CSS for a card in the default theme.
+def load_theme(
+    resource_dir: Path, name: str, theme: str = "original"
+) -> tuple[Template, str]:
+    """Load the template and CSS for a card, appending a theme's CSS overlay.
 
     Args:
         resource_dir: Plugin resources directory.
         name: Base filename shared by the HTML template and stylesheet.
+        theme: Card theme key; non-default themes may add
+            ``themes/<theme>/<name>.css`` overrides on top of the base styles.
 
     Returns:
         The compiled template and stylesheet text.
@@ -46,7 +56,9 @@ def load_theme(resource_dir: Path, name: str) -> tuple[Template, str]:
     environment = Environment(
         loader=FileSystemLoader(directory), autoescape=select_autoescape(("html",))
     )
-    return (
-        environment.get_template(f"{name}.html"),
-        (directory / f"{name}.css").read_text(encoding="utf-8"),
-    )
+    css = (directory / f"{name}.css").read_text(encoding="utf-8")
+    if theme != "original":
+        overlay = resource_dir / "themes" / theme / f"{name}.css"
+        if overlay.is_file():
+            css += "\n" + overlay.read_text(encoding="utf-8")
+    return environment.get_template(f"{name}.html"), css

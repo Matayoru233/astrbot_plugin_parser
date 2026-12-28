@@ -117,6 +117,20 @@
                 ],
                 "default": "smart"
             },
+            "card_theme": {
+                "description": "信息卡主题",
+                "hint": "简约原版保持插件默认的信息卡外观；舒适圆角会为信息卡和独立单图增加留白、圆角与柔和阴影，并使用圆角引用卡片与统一字体回退。",
+                "type": "string",
+                "options": [
+                    "original",
+                    "comfortable_rounded"
+                ],
+                "labels": [
+                    "简约原版",
+                    "舒适圆角"
+                ],
+                "default": "original"
+            },
             "card_page_height": {
                 "description": "信息卡分页高度",
                 "hint": "信息卡的目标单页高度（像素）。整卡过高时优先拆出评论区，正文过高时按内容块分页。设为 0 关闭分页。",

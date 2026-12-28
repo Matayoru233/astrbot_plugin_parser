@@ -128,6 +128,7 @@ class PostCardRenderer:
     CARD_MARGIN = 28
     CARD_RADIUS = 24
     CARD_BACKDROP = (243, 244, 246)
+    CARD_THEMES = ("original", "comfortable_rounded")
 
     _HIGHLIGHT_PATTERN = re.compile(
         r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*[A-Za-z0-9\-_~/#\[\]@$&*+=%]"
@@ -251,9 +252,22 @@ class PostCardRenderer:
                 sliced.append((clipped_start - start, clipped_end - start))
         return tuple(sliced)
 
+    @property
+    def card_theme(self) -> str:
+        """Return the configured card theme, falling back to the original theme."""
+        try:
+            theme = self.cfg.send.card_theme
+        except (AttributeError, TypeError):
+            theme = None
+        return theme if theme in self.CARD_THEMES else "original"
+
+    def uses_rounded_theme(self) -> bool:
+        """Return whether the comfortable rounded card theme is active."""
+        return self.card_theme == "comfortable_rounded"
+
     @classmethod
     def _apply_card_style(cls, image: Image.Image) -> Image.Image:
-        """Add fork.2 rounded frame (28px margin, 24px radius, soft drop shadow)."""
+        """Add the comfortable rounded theme frame (28px margin, 24px radius, soft shadow)."""
         w, h = image.size
         margin, radius = cls.CARD_MARGIN, cls.CARD_RADIUS
         canvas_w, canvas_h = w + margin * 2, h + margin * 2
@@ -283,12 +297,12 @@ class PostCardRenderer:
         *,
         translations: Mapping[int, Translation] | None = None,
     ) -> RenderedCard | None:
-        """Render a card and apply fork.2's rounded frame for chat delivery."""
+        """Render a card and apply the rounded frame when the rounded theme is active."""
         if translations:
             card = await self.render_card(post, translations=translations)
         else:
             card = await self.render_card(post)
-        if card is None or not card.paths:
+        if card is None or not card.paths or not self.uses_rounded_theme():
             return card
         styled_paths: list[Path] = []
         comment_set = set(card.comment_paths)
@@ -317,6 +331,20 @@ class PostCardRenderer:
         styled.save(out, format="JPEG", quality=88, optimize=True)
         return out
 
+    async def style_standalone_image(self, path: Path) -> Path:
+        """Wrap a standalone image in the rounded card frame when the theme is active."""
+        if not self.uses_rounded_theme():
+            return path
+
+        def work() -> Path:
+            with Image.open(path) as image:
+                styled = self._apply_card_style(image.convert("RGB"))
+            out = self.cfg.temp_dir / f"card_{uuid4().hex}.jpg"
+            styled.save(out, format="JPEG", quality=88, optimize=True)
+            return out
+
+        return await asyncio.to_thread(work)
+
     def __init__(
         self,
         config: PluginConfig,
@@ -331,7 +359,7 @@ class PostCardRenderer:
 
     def load_resources(self) -> None:
         """Read the template, font and platform logos for card rendering."""
-        load_theme(self.cfg.resource_dir, "card")
+        load_theme(self.cfg.resource_dir, "card", self.card_theme)
         font = self.cfg.font_path.read_bytes()
         fallback = load_fallback_font(self.cfg.font_path)
         logos = {
@@ -463,7 +491,9 @@ class PostCardRenderer:
         assets: dict[MediaSource, _Asset],
         translations: dict[int, Translation] | None = None,
     ) -> RenderedCard:
-        template, css = load_theme(self.cfg.resource_dir, "card")
+        template, css = load_theme(
+            self.cfg.resource_dir, "card", theme=self.card_theme
+        )
         # Jinja adds the exported macros as attributes at runtime.
         markup: Any = template.module
         resources = {asset.key: asset.image.data for asset in assets.values()}

@@ -189,6 +189,7 @@ async def test_bilingual_card_places_translation_above_original(
     config = make_parser_config("x")
     config.font_path = plugin_dir / "resources" / "HYSongYunLangHeiW-1.ttf"
     config.logo_dir = plugin_dir / "views" / "parser" / "logos"
+    config.send.card_theme = "comfortable_rounded"
     config.translate.enable = True
     config.translate.card_auto = True
     config.translate.card_mode = "bilingual"

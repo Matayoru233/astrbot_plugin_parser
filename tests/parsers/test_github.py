@@ -1,21 +1,14 @@
 """Exercise GitHub repository parsing and search."""
 
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
-from astrbot.core.message.components import Image
 from data.plugins.astrbot_plugin_parser.core.exception import ParseException
-from data.plugins.astrbot_plugin_parser.core.models import (
-    ImageContent,
-    MediaSource,
-    Post,
-)
+from data.plugins.astrbot_plugin_parser.core.models import MediaSource, Post
 from data.plugins.astrbot_plugin_parser.core.parsers import GitHubParser
-from data.plugins.astrbot_plugin_parser.core.renderer import PostCardRenderer
-from data.plugins.astrbot_plugin_parser.core.sender import MessageSender
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
-from data.plugins.astrbot_plugin_parser.tests.parsers.cases import contents_of_type
+from data.plugins.astrbot_plugin_parser.tests.parsers.cases import body_text
 
 
 @pytest.mark.asyncio
@@ -78,11 +71,17 @@ async def test_github_search_returns_parseable_repositories(
 
 
 @pytest.mark.asyncio
-async def test_selected_repository_sends_the_original_preview(
-    make_parser, http, response, body_response, downloader, monkeypatch, tmp_path
+async def test_selected_repository_parses_repo_card(
+    make_parser, http, response, downloader, monkeypatch, tmp_path
 ):
     parser = make_parser(GitHubParser)
     url = "https://github.com/example/project"
+    avatar_url = "https://avatars.githubusercontent.com/u/42?v=4"
+    avatar_path = tmp_path / "avatar.jpg"
+    avatar_path.write_bytes(b"avatar")
+    downloader.download.return_value = MediaSource.from_url(
+        avatar_url, AsyncMock(return_value=avatar_path)
+    )
     http.get.side_effect = [
         response(
             {
@@ -96,30 +95,36 @@ async def test_selected_repository_sends_the_original_preview(
                 ]
             }
         ),
-        body_response(
-            '<meta property="og:image" content="https://opengraph.githubassets.com/code/example/project">'
+        response(
+            {
+                "full_name": "example/project",
+                "html_url": url,
+                "description": "Repository description",
+                "stargazers_count": 29,
+                "forks_count": 14,
+                "owner": {"login": "example", "avatar_url": avatar_url},
+            }
         ),
     ]
-    path = tmp_path / "preview.jpg"
-    path.write_bytes(b"image")
-    downloader.download.return_value = MediaSource.from_path(path)
     service = ParserService(parser.cfg)
     monkeypatch.setattr(
         service, "get_parser", lambda name: parser if name == "github" else None
     )
-    renderer = PostCardRenderer(parser.cfg, service)
-    render_card = AsyncMock(return_value=None)
-    monkeypatch.setattr(renderer, "render_card", render_card)
-    sender = MessageSender(parser.cfg, service, renderer)
-    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
 
     [candidate] = await parser.search("project")
-    assert await sender.send_post(event, await service.parse_search_result(candidate))
+    result = await service.parse_search_result(candidate)
 
-    render_card.assert_not_awaited()
-    event.send.assert_awaited_once()
-    (image,) = event.send.await_args.args[0]
-    assert isinstance(image, Image) and image.file == path.as_uri()
+    assert result.title == "example/project"
+    assert result.url == url
+    assert result.author is not None and result.author.name == "example"
+    assert result.author.avatar is not None
+    assert result.author.avatar.url == avatar_url
+    assert body_text(result) == "Repository description"
+    assert result.favorite_count == 29
+    assert result.share_count == 14
+    downloader.download.assert_called_once_with(avatar_url, default_suffix=".jpg")
+    args, _kwargs = http.get.call_args
+    assert args == ("https://api.github.com/repos/example/project",)
 
 
 @pytest.mark.asyncio
@@ -149,17 +154,24 @@ async def test_github_search_reports_rate_limit(
 
 @pytest.mark.asyncio
 async def test_github_only_accepts_repository_homepage(
-    make_parser, http, body_response
+    make_parser, http, response, downloader
 ):
     parser = make_parser(GitHubParser)
     url = "https://github.com/example/project"
     with pytest.raises(ParseException):
         parser.search_url(f"{url}/issues/1")
     http.get.side_effect = [
-        body_response(
-            '<meta property="og:image" content="https://opengraph.githubassets.com/code/example/project">'
+        response(
+            {
+                "full_name": "example/project",
+                "description": None,
+                "owner": {"login": "example"},
+            }
         )
     ]
     result = await parser.parse(*parser.search_url(url))
     assert result.title == "example/project"
-    assert len(contents_of_type(result, ImageContent)) == 1
+    assert result.author is not None and result.author.name == "example"
+    assert result.author.avatar is None
+    assert result.contents == []
+    downloader.download.assert_not_called()

@@ -320,6 +320,7 @@ class MessageSender:
         covered_images: frozenset[MediaSource] = frozenset(),
         attachment_images: set[int] | None = None,
         post_cover: MediaSource | None = None,
+        style_image: bool = False,
     ) -> list[BaseMessageComponent]:
         """Build chat segments in send order, skipping failed attachments.
 
@@ -330,6 +331,7 @@ class MessageSender:
             covered_images: Media already visible in an information card.
             attachment_images: Image entries selected for independent delivery.
             post_cover: Cover to use when the selected video has no usable cover.
+            style_image: Wrap a standalone single image in the rounded card frame.
 
         Returns:
             The prepared chat segments, including optional failure notices.
@@ -416,6 +418,7 @@ class MessageSender:
                             and id(cont) not in attachment_images
                         ),
                         post_cover=post_cover,
+                        style_image=style_image,
                     )
                 )
 
@@ -431,6 +434,7 @@ class MessageSender:
         text_in_card: bool,
         image_in_card: bool,
         post_cover: MediaSource | None,
+        style_image: bool = False,
     ) -> list[BaseMessageComponent]:
         description = ""
         if not text_in_card and isinstance(
@@ -452,6 +456,17 @@ class MessageSender:
         error = update.error
         if path is not None:
             try:
+                if (
+                    style_image
+                    and isinstance(item, ImageContent)
+                    and self.renderer.uses_rounded_theme()
+                ):
+                    try:
+                        styled = await self.renderer.style_standalone_image(path)
+                        event.track_temporary_local_file(str(styled))
+                        path = styled
+                    except Exception:
+                        logger.exception("Failed to style parser standalone image")
                 segment = await self._media_segment(item, path, event)
                 if isinstance(item, ImageContent):
                     sent_images.add(item.source)
@@ -1313,6 +1328,7 @@ class MessageSender:
             covered_images=card.images if card else frozenset(),
             attachment_images=attachment_images,
             post_cover=post.cover.source if post.cover else None,
+            style_image=card is None and card_post is None and single_image is not None,
         )
         if not card and (
             card_post is not None
