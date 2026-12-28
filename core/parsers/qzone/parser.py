@@ -41,11 +41,66 @@ from .share_page import extract_post
 def _merge_comment_metadata(comment: Comment, other: Comment) -> Comment:
     return replace(
         comment,
+        avatar=comment.avatar or other.avatar,
+        contents=comment.contents or other.contents,
         source_id=comment.source_id or other.source_id,
+        reply_id=comment.reply_id or other.reply_id,
         reply_name=comment.reply_name or other.reply_name,
         pinned=comment.pinned or other.pinned,
+        timestamp=(comment.timestamp if comment.timestamp is not None else other.timestamp),
+        reply_count=(
+            comment.reply_count
+            if comment.reply_count is not None
+            else other.reply_count
+        ),
+        like_count=(
+            comment.like_count
+            if comment.like_count is not None
+            else other.like_count
+        ),
         device=comment.device or other.device,
     )
+
+
+def _comment_content_key(comment: Comment) -> tuple[str, str]:
+    """Return the stable fallback key used when an endpoint omits IDs."""
+    return comment.author, comment.text
+
+
+def _find_comment_match(
+    comments: list[Comment], incoming: Comment
+) -> int | None:
+    """Find an unambiguous existing comment represented by ``incoming``.
+
+    IDs are authoritative. Content matching is only used when at least one
+    side lacks an ID and exactly one compatible candidate exists.
+    """
+    if incoming.source_id is not None:
+        for index, existing in enumerate(comments):
+            if existing.source_id == incoming.source_id:
+                return index
+
+    key = _comment_content_key(incoming)
+    candidates = [
+        index
+        for index, existing in enumerate(comments)
+        if _comment_content_key(existing) == key
+        and (existing.source_id is None or incoming.source_id is None)
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _merge_comment_tree(existing: Comment, incoming: Comment) -> Comment:
+    """Merge one comment and its replies while preserving source order."""
+    merged = _merge_comment_metadata(existing, incoming)
+    replies = list(existing.replies)
+    for incoming_reply in incoming.replies:
+        index = _find_comment_match(replies, incoming_reply)
+        if index is None:
+            replies.append(incoming_reply)
+        else:
+            replies[index] = _merge_comment_tree(replies[index], incoming_reply)
+    return replace(merged, replies=tuple(replies))
 
 
 class QZoneParser(BaseParser):
@@ -206,32 +261,14 @@ class QZoneParser(BaseParser):
             if (total := parse_comment_count(detail.get("cmtnum"))) is not None:
                 comment_count = total
             if isinstance(rows := detail.get("commentlist"), list):
-                positions = {
-                    (comment.author, comment.timestamp, comment.text): index
-                    for index, comment in enumerate(comments)
-                }
                 for row in rows:
                     if (comment := self._read_comment(row, sticker_sources)) is None:
                         continue
-                    key = (comment.author, comment.timestamp, comment.text)
-                    index = positions.get(key)
+                    index = _find_comment_match(comments, comment)
                     if index is None:
                         comments.append(comment)
                         continue
-                    original = comments[index]
-                    replies = {
-                        (reply.author, reply.timestamp, reply.text): reply
-                        for reply in original.replies
-                    }
-                    for reply in comment.replies:
-                        reply_key = (reply.author, reply.timestamp, reply.text)
-                        if previous := replies.get(reply_key):
-                            reply = _merge_comment_metadata(reply, previous)
-                        replies[reply_key] = reply
-                    comments[index] = replace(
-                        _merge_comment_metadata(original, comment),
-                        replies=tuple(replies.values()),
-                    )
+                    comments[index] = _merge_comment_tree(comments[index], comment)
         if text:
             contents.insert(0, TextContent(text))
         return Post(

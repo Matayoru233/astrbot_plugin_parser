@@ -16,6 +16,10 @@ from data.plugins.astrbot_plugin_parser.core.models import (
     VideoContent,
 )
 from data.plugins.astrbot_plugin_parser.core.parsers.qzone import QZoneParser
+from data.plugins.astrbot_plugin_parser.core.parsers.qzone.parser import (
+    _find_comment_match,
+    _merge_comment_tree,
+)
 from data.plugins.astrbot_plugin_parser.core.parsers.qzone.api import qzone_gtk
 from data.plugins.astrbot_plugin_parser.core.parsers.qzone.share_page import (
     extract_post,
@@ -28,6 +32,63 @@ from data.plugins.astrbot_plugin_parser.tests.parsers.cases import (
 )
 
 SHARE_URL = CASES["qzone"]["public_share"].url
+
+
+def _comment(author: str, text: str, source_id: str | None = None, **kwargs):
+    from data.plugins.astrbot_plugin_parser.core.models import Comment, TextContent
+
+    return Comment(
+        author,
+        source_id=source_id,
+        contents=(TextContent(text),),
+        **kwargs,
+    )
+
+
+def test_comment_merge_uses_ids_and_only_unique_content_fallbacks():
+    first = _comment("Same", "same", "1")
+    second = _comment("Same", "same", "2")
+    assert _find_comment_match([first], second) is None
+
+    missing_id = _comment("Same", "same")
+    assert _find_comment_match([first], missing_id) == 0
+    assert (
+        _find_comment_match([missing_id, _comment("Same", "same", "2")], missing_id)
+        is None
+    )
+
+
+def test_comment_tree_merge_keeps_replies_and_fills_missing_metadata():
+    existing = _comment(
+        "Alice",
+        "body",
+        "10",
+        timestamp=None,
+        like_count=0,
+        reply_count=None,
+        replies=(_comment("Bob", "reply", "20"),),
+    )
+    incoming = _comment(
+        "Alice",
+        "body",
+        "10",
+        timestamp=1700000000,
+        like_count=3,
+        reply_count=2,
+        replies=(
+            _comment("Bob", "reply", "20"),
+            _comment("Carol", "reply two", "21"),
+        ),
+    )
+
+    merged = _merge_comment_tree(existing, incoming)
+
+    assert (merged.timestamp, merged.like_count, merged.reply_count) == (
+        1700000000,
+        0,
+        2,
+    )
+    assert [reply.source_id for reply in merged.replies] == ["20", "21"]
 
 
 def test_share_page_extracts_images_and_video_from_frontpage():
