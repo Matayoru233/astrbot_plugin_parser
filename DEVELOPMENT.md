@@ -301,7 +301,7 @@ class SampleParser(BaseParser):
 | `get_cookie_header(path="/", secure=True, domain=None)` | 已知请求路径、HTTPS 和主机名时使用。省略主机名时使用默认域名。结果按 Cookie 路径长度降序排列并保留同名项。 |
 | `get(path="/", secure=True, domain=None)` | 以字典返回匹配项。存在同名 Cookie 时，优先保留路径最长的项。 |
 | `cookie_file` | 按需生成或复用 Netscape 文件，可传给 yt-dlp 的 `cookiefile` 或 gallery-dl 的 `--cookies`。配置为空或没有未过期的 Cookie 时返回 `None`。 |
-| `update_from_response(set_cookie_headers)` | 把可信平台响应的多个 `Set-Cookie` 值合并到当前内存。缺少 `Domain` 时使用默认域名及其子域，缺少 `Path` 时使用 `/`。修改平台配置会重置这些记录。 |
+| `update_from_response(set_cookie_headers)` | 把可信平台响应的多个 `Set-Cookie` 值合并到当前内存。缺少 `Domain` 时使用默认域名及其子域，缺少 `Path` 时使用 `/`。`Max-Age` 优先于 `Expires`，非正值删除对应记录，带时区的 `Expires` 统一换算为 UTC 时间戳。修改平台配置会重置这些记录。 |
 | `cookies` | 查看当前 Cookie 记录。列表及其中的 `Cookie` 对象按只读使用。可用 `Cookie.is_expired()` 检查过期时间，或用 `Cookie.match(domain, path, secure)` 检查请求匹配情况。 |
 | `cookies_str` | 获取所有域名和路径下未过期的 Cookie 文本。构造 HTTP 请求时使用按 URL 匹配的接口。 |
 

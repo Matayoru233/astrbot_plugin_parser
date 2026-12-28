@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from http import cookiejar
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -412,17 +414,24 @@ class CookieJar:
                 domain = f".{raw_domain.lower()}" if raw_domain else f".{self.domain}"
                 secure = bool(morsel["secure"])
 
-                expires = 0
-                if morsel["expires"]:
+                max_age: int | None = None
+                if morsel["max-age"]:
                     try:
-                        expires = int(
-                            time.mktime(
-                                time.strptime(
-                                    morsel["expires"], "%a, %d-%b-%Y %H:%M:%S %Z"
-                                )
-                            )
-                        )
-                    except (ValueError, OverflowError):
+                        max_age = int(morsel["max-age"].strip())
+                    except (TypeError, ValueError):
+                        logger.debug("Ignoring invalid cookie Max-Age")
+
+                expires = 0
+                if max_age is not None:
+                    if max_age > 0:
+                        expires = int(time.time()) + max_age
+                elif morsel["expires"]:
+                    try:
+                        expires_at = parsedate_to_datetime(morsel["expires"])
+                        if expires_at.tzinfo is None:
+                            expires_at = expires_at.replace(tzinfo=timezone.utc)
+                        expires = int(expires_at.timestamp())
+                    except (TypeError, ValueError, OverflowError):
                         logger.debug("Ignoring invalid cookie expiration")
 
                 existing = next(
@@ -435,6 +444,21 @@ class CookieJar:
                     ),
                     None,
                 )
+
+                if max_age is not None and max_age <= 0:
+                    before = len(cookies)
+                    cookies[:] = [
+                        c
+                        for c in cookies
+                        if not (
+                            c.name == name
+                            and c.path == path
+                            and c.domain.lstrip(".") == domain.lstrip(".")
+                        )
+                    ]
+                    if len(cookies) != before:
+                        changed += 1
+                    continue
 
                 if existing:
                     if (
