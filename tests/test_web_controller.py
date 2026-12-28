@@ -1572,6 +1572,50 @@ async def test_web_translate_registered_text_and_reuses_cache(controller, monkey
 
 
 @pytest.mark.asyncio
+async def test_web_comment_translation_ignores_sticker_alt_tokens(
+    controller, monkeypatch
+):
+    controller.config.translate.enable = True
+    sticker = MediaSource.from_path(Path("sticker.webp"))
+    post = Post(
+        Platform("kuaishou", "Kuaishou"),
+        comments=[
+            Comment(
+                "中文贴图",
+                contents=(
+                    TextContent("哈哈 "),
+                    StickerContent(sticker, "[Poppin Party表情包_微笑]"),
+                    TextContent(" 太好笑了"),
+                ),
+            ),
+            Comment(
+                "纯贴图",
+                contents=(StickerContent(sticker, "[Poppin Party表情包_微笑]"),),
+            ),
+            Comment(
+                "English sticker",
+                contents=(
+                    TextContent("So funny "),
+                    StickerContent(sticker, "[Poppin Party表情包_笑]"),
+                ),
+            ),
+        ],
+    )
+    monkeypatch.setattr(controller.service, "parse_url", AsyncMock(return_value=post))
+    job = ParseJob(owner="owner")
+    controller.jobs["post"] = job
+    await controller._parse_job(job, "https://example.org/post")
+
+    assert job.result is not None
+    comments = job.result["comments"]
+    assert comments[0]["translation_key"] is None
+    assert comments[1]["translation_key"] is None
+    key = comments[2]["translation_key"]
+    assert isinstance(key, str) and key
+    assert job.translation_sources[key].text == "So funny "
+
+
+@pytest.mark.asyncio
 async def test_web_translate_guards_disabled_owner_and_unregistered_text(
     controller, monkeypatch
 ):

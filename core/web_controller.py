@@ -984,7 +984,7 @@ class WebController:
                 "author_replied": comment.author_replied,
                 "translation_key": self._register_translation(
                     job,
-                    comment.text,
+                    self.service.translator.comment_source_text(comment),
                     source_language=comment.language_code,
                     comment=True,
                 ),

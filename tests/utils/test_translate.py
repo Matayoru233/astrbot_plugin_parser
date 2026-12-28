@@ -127,6 +127,8 @@ def test_needs_translation_skips_links_and_empty_text(make_parser_config):
     assert not needs_translation("", "zh")
     assert not needs_translation("   ", "zh")
     assert not needs_translation("https://example.com @user #话题 123", "zh")
+    assert not needs_translation("大家访问example.com看看这个网站吧", "zh")
+    assert not needs_translation("网址example.com/path?q=1打开看看", "zh")
     assert needs_translation("这是中文", "en")
 
 

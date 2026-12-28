@@ -218,7 +218,9 @@ class TranslationService:
     def _strip_non_foreign_tokens(text: str) -> str:
         """Strip domains, alphanumeric codes, and 1–2 letter Latin noise in CJK text."""
         stripped = re.sub(
-            r"\b[\w-]+\.(?:com|cn|net|org|io|me|jp|co|tv|app)\b\S*"
+            r"(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9-]+\.)+"
+            r"(?:com|cn|net|org|io|me|jp|co|tv|app)(?![A-Za-z0-9-])"
+            r"(?:/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*)?"
             r"|(?<![A-Za-z0-9])(?:[A-Za-z]+\d+[A-Za-z0-9]*|\d+[A-Za-z]+[A-Za-z0-9]*)(?![A-Za-z0-9])"
             r"|\d+",
             " ",
@@ -616,12 +618,13 @@ class TranslationService:
         return {key: translations[key] for key in texts if key in translations}
 
     @staticmethod
-    def _comment_source_text(comment: Any) -> str:
-        """Return comment text without sticker alt placeholders.
+    def comment_source_text(comment: Any) -> str:
+        """Return plain comment text without sticker alt placeholders.
 
         Stickers are rendered as images rather than translated text, so tokens
         such as ``[Poppin Party表情包_微笑]`` must not trigger translation or
-        be rewritten into plain text by the model.
+        be rewritten into plain text by the model. Both chat card translation
+        and WebUI on-demand translation use this same source text.
         """
         return "".join(
             part.text
@@ -666,7 +669,7 @@ class TranslationService:
                     source_languages.setdefault(id(content), source.language_code)
             for thread in source.comments:
                 for comment in (thread, *thread.replies):
-                    text = self._comment_source_text(comment)
+                    text = self.comment_source_text(comment)
                     if text:
                         comment_units.setdefault(id(comment), text)
                         comment_languages.setdefault(
