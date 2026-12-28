@@ -521,11 +521,18 @@ class ParserService:
             if not link_claimed:
                 logger.warning(f"[parser] Skipping duplicate link: {link}")
                 return None
-            post = await parse()
+            try:
+                post = await parse()
+            except Exception:
+                # Keep the cooldown behavior for fallback cards even when the
+                # lookup fails, matching the previous None-return path.
+                if used_fallback:
+                    self._debouncer.record(session_id, link_key)
+                raise
             if post is None:
                 if used_fallback:
                     self._debouncer.record(session_id, link_key)
-                return None
+                raise ParseException("未解析到可发送内容，请稍后再试")
             fingerprint = self._post_fingerprint(post)
             post_key = f"res:{fingerprint}"
             with self._debouncer.claim(session_id, post_key) as post_claimed:

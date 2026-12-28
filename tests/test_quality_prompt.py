@@ -7,6 +7,7 @@ import asyncio
 import unittest
 from types import SimpleNamespace
 
+from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.quality_prompt import (
     QualityChoice,
     QualityPromptManager,
@@ -94,6 +95,82 @@ class TestManager(unittest.TestCase):
             return sent
 
         self.assertEqual(asyncio.run(run()), ["320"])
+
+    def test_timeout_rebuild_failure_reports_error_text(self):
+        async def run():
+            manager = QualityPromptManager(timeout=0.05)
+            sent_messages: list[str] = []
+
+            class _Event:
+                def is_stopped(self) -> bool:
+                    return False
+
+                def plain_result(self, text: str) -> str:
+                    return text
+
+                async def send(self, result: str) -> None:
+                    sent_messages.append(result)
+
+            async def rebuild(quality: str):
+                raise ParseException("媒体下载失败")
+
+            async def send(event, result):
+                raise AssertionError("should not send a failed result")
+
+            manager.register(
+                QualityChoice(
+                    umo="g1",
+                    sender_id="u1",
+                    title="t",
+                    options=QQ_OPTIONS,
+                    default="320",
+                    rebuild=rebuild,
+                    event=_Event(),
+                    send=send,
+                )
+            )
+            await asyncio.sleep(0.12)
+            return sent_messages
+
+        self.assertEqual(asyncio.run(run()), ["解析失败：媒体下载失败"])
+
+    def test_timeout_send_false_reports_error_text(self):
+        async def run():
+            manager = QualityPromptManager(timeout=0.05)
+            sent_messages: list[str] = []
+
+            class _Event:
+                def is_stopped(self) -> bool:
+                    return False
+
+                def plain_result(self, text: str) -> str:
+                    return text
+
+                async def send(self, result: str) -> None:
+                    sent_messages.append(result)
+
+            async def rebuild(quality: str):
+                return SimpleNamespace(quality=quality)
+
+            async def send(event, result):
+                return False
+
+            manager.register(
+                QualityChoice(
+                    umo="g1",
+                    sender_id="u1",
+                    title="t",
+                    options=QQ_OPTIONS,
+                    default="320",
+                    rebuild=rebuild,
+                    event=_Event(),
+                    send=send,
+                )
+            )
+            await asyncio.sleep(0.12)
+            return sent_messages
+
+        self.assertEqual(asyncio.run(run()), ["发送失败，请稍后再试"])
 
     def test_state_isolated_per_sender(self):
         async def run():

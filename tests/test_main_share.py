@@ -21,6 +21,7 @@ from astrbot.core.platform.sources.qqofficial_webhook.qo_webhook_event import (
     QQOfficialWebhookMessageEvent,
 )
 from data.plugins.astrbot_plugin_parser.core.config import PluginConfig
+from data.plugins.astrbot_plugin_parser.core.exception import ParseException
 from data.plugins.astrbot_plugin_parser.core.models import (
     Platform,
     Post,
@@ -30,7 +31,10 @@ from data.plugins.astrbot_plugin_parser.core.parsers import BaseParser, QQChanne
 from data.plugins.astrbot_plugin_parser.core.renderer import PostCardRenderer
 from data.plugins.astrbot_plugin_parser.core.sender import MessageSender
 from data.plugins.astrbot_plugin_parser.core.service import ParserService
-from data.plugins.astrbot_plugin_parser.core.utils.share import QQChannelCard
+from data.plugins.astrbot_plugin_parser.core.utils.share import (
+    QQChannelCard,
+    QQShareCard,
+)
 from data.plugins.astrbot_plugin_parser.main import ParserPlugin
 
 TARGET_URL = "https://www.bilibili.com/video/BV1xx411c7mD?share=a%26b"
@@ -151,6 +155,109 @@ async def test_qq_official_share_card(
 
 
 @pytest.mark.asyncio
+async def test_send_post_failure_reports_error_text(plugin):
+    plugin.sender.send_post = AsyncMock(return_value=False)
+    event = Mock(
+        spec=AstrMessageEvent,
+        unified_msg_origin="session",
+        is_stopped=Mock(return_value=False),
+        plain_result=Mock(side_effect=lambda text: text),
+        send=AsyncMock(),
+    )
+
+    sent = await plugin._send_or_prompt(
+        event, Post(Platform("x", "X"), contents=[TextContent("Post")])
+    )
+
+    assert sent is False
+    event.send.assert_awaited_once_with("发送失败，请稍后再试")
+
+
+@pytest.mark.asyncio
+async def test_quality_prompt_send_failure_returns_false_and_reports(plugin):
+    plugin.quality_prompts = SimpleNamespace(timeout=30)
+    event = Mock(
+        spec=AstrMessageEvent,
+        unified_msg_origin="session",
+        is_stopped=Mock(return_value=False),
+        plain_result=Mock(side_effect=lambda text: text),
+        chain_result=Mock(side_effect=lambda chain: chain),
+        send=AsyncMock(side_effect=[RuntimeError("send failed"), None]),
+    )
+    prompt = {
+        "title": "Song",
+        "options": [("128", "标准 128k"), ("320", "高品质 320k")],
+        "default": "320",
+        "rebuild": AsyncMock(),
+    }
+
+    sent = await plugin._send_or_prompt(
+        event, Post(Platform("x", "X"), extra={"quality_prompt": prompt})
+    )
+
+    assert sent is False
+    assert event.send.await_count == 2
+    assert event.send.await_args.args[0] == (
+        "解析失败：发送音质选择提示失败，请稍后再试"
+    )
+
+
+@pytest.mark.asyncio
+async def test_parse_share_card_failures_raise_user_facing_parse_exception(plugin):
+    card = QQShareCard("bilibili", "A Video")
+    plugin.cfg.collection = SimpleNamespace(search_count=10)
+
+    plugin.service.get_parser.return_value = None
+    with pytest.raises(ParseException, match="暂不支持解析该分享卡片"):
+        await plugin._parse_share_card(card, "a video")
+
+    parser = Mock(spec=BaseParser, supports_search=True)
+    plugin.service.get_parser.return_value = parser
+    plugin.service.search = AsyncMock(return_value=[])
+    with pytest.raises(ParseException, match="未找到该分享卡片对应的内容"):
+        await plugin._parse_share_card(card, "a video")
+
+    plugin.service.search = AsyncMock(side_effect=RuntimeError("network down"))
+    with pytest.raises(ParseException, match="分享卡片搜索失败"):
+        await plugin._parse_share_card(card, "a video")
+
+    result = Post(
+        Platform("bilibili", "Bilibili"), title="A Video", url=TARGET_URL
+    )
+    plugin.service.search = AsyncMock(return_value=[result])
+    plugin.service.parse_search_result = AsyncMock(
+        side_effect=ParseException("原帖已删除")
+    )
+    with pytest.raises(ParseException, match="原帖已删除"):
+        await plugin._parse_share_card(card, "a video")
+
+
+@pytest.mark.asyncio
+async def test_on_message_reports_parse_exception_and_generic_errors(plugin):
+    event = Mock(
+        spec=AstrMessageEvent,
+        unified_msg_origin="session",
+        message_str="https://example.org/post",
+        get_messages=Mock(return_value=[Plain("https://example.org/post")]),
+        is_stopped=Mock(return_value=False),
+        plain_result=Mock(side_effect=lambda text: text),
+        send=AsyncMock(),
+    )
+    plugin.service.parse_message = AsyncMock(
+        side_effect=ParseException("媒体下载失败")
+    )
+    await plugin.on_message(event)
+    event.send.assert_awaited_once_with("解析失败：媒体下载失败")
+
+    event.send.reset_mock()
+    plugin.service.parse_message = AsyncMock(
+        side_effect=RuntimeError("internal https://secret.example/token")
+    )
+    await plugin.on_message(event)
+    event.send.assert_awaited_once_with("解析失败：请稍后再试")
+
+
+@pytest.mark.asyncio
 async def test_onebot_json_share_card(plugin):
     url = "https://www.bilibili.com/video/BV1xx411c7mD"
     event = Mock(
@@ -218,7 +325,7 @@ async def test_qqchannel_message_passes_public_card_fields(plugin):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_exact_match", [True, False])
 async def test_title_only_share_card_uses_exact_match_and_cools_down(
-    plugin, make_parser_config, has_exact_match
+    plugin, make_parser_config, has_exact_match, monkeypatch
 ):
     config = make_parser_config("bilibili")
     config.rules.debounce_interval = 60
@@ -263,6 +370,9 @@ async def test_title_only_share_card_uses_exact_match_and_cools_down(
     parsed = await QQOfficialPlatformAdapter._parse_from_qqofficial(
         message, MessageType.GROUP_MESSAGE
     )
+    if not has_exact_match:
+        send = AsyncMock()
+        monkeypatch.setattr(QQOfficialMessageEvent, "send", send)
     event = QQOfficialMessageEvent(
         parsed.message_str,
         parsed,
@@ -291,6 +401,8 @@ async def test_title_only_share_card_uses_exact_match_and_cools_down(
     else:
         parser.parse.assert_not_awaited()
         plugin.sender.send_post.assert_not_awaited()
+        send.assert_awaited_once()
+        assert "未找到该分享卡片对应的内容" in send.await_args.args[0].get_plain_text()
 
 
 @pytest.mark.asyncio

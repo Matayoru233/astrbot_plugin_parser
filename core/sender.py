@@ -40,6 +40,7 @@ from .config import PluginConfig
 from .exception import (
     DownloadLimitException,
     DurationLimitException,
+    ParseException,
     SizeLimitException,
     ZeroSizeException,
 )
@@ -970,7 +971,7 @@ class MessageSender:
                 standalone_chains.add(id(txt_chain))
             if not chains:
                 logger.warning("Parser result is empty. Skipping send.")
-                return False
+                raise ParseException("未解析到可发送内容")
             return await self._send_chains(
                 event,
                 post,
@@ -1025,7 +1026,7 @@ class MessageSender:
             chains.append([novel_zh_file])
         if not chains:
             logger.warning("Parser result is empty. Skipping send.")
-            return False
+            raise ParseException("未解析到可发送内容")
 
         return await self._send_chains(
             event, post, chains, markdown, card_chains=card_chains

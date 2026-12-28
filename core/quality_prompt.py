@@ -184,8 +184,39 @@ class QualityPromptManager:
         self._pending.pop(key, None)
         try:
             result = await choice.rebuild(choice.default)
-            await choice.send(choice.event, result)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - 超时兜底不能再抛
             logger.warning(f"[音质选择] 超时按默认音质发送失败: {exc}")
+            await self._notify_failure(choice, self._failure_text(exc))
+            return
+        try:
+            sent = await choice.send(choice.event, result)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 超时兜底不能再抛
+            logger.warning(f"[音质选择] 超时按默认音质发送失败: {exc}")
+            await self._notify_failure(choice, self._failure_text(exc))
+            return
+        if sent is False:
+            logger.warning("[音质选择] 超时按默认音质发送失败: 发送结果为 False")
+            await self._notify_failure(choice, "发送失败，请稍后再试")
+
+    @staticmethod
+    def _failure_text(exc: Exception | None) -> str:
+        detail = getattr(exc, "message", None)
+        detail = detail.strip() if isinstance(detail, str) else ""
+        return f"解析失败：{detail or '请稍后再试'}"
+
+    @staticmethod
+    async def _notify_failure(choice: QualityChoice, text: str) -> None:
+        event = choice.event
+        if event is None:
+            return
+        is_stopped = getattr(event, "is_stopped", None)
+        if callable(is_stopped) and is_stopped():
+            return
+        try:
+            await event.send(event.plain_result(text))
+        except Exception as exc:  # noqa: BLE001 - 兜底通知失败只记录
+            logger.warning(f"[音质选择] 发送失败提示失败: {exc}")

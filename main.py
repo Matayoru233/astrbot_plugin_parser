@@ -19,6 +19,7 @@ from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
 from astrbot.core.star.filter.command import GreedyStr
 
 from .core.config import PluginConfig
+from .core.exception import ParseException
 from .core.models import LoginStatus, Post
 from .core.parsers import QQChannelParser
 from .core.quality_prompt import QualityChoice, QualityPromptManager
@@ -109,13 +110,16 @@ class ParserPlugin(Star):
         """Send a parsed post, or ask for the audio quality first."""
         prompt = (post.extra or {}).get("quality_prompt")
         if prompt:
-            await self._ask_quality(event, event.unified_msg_origin, prompt)
+            return await self._ask_quality(event, event.unified_msg_origin, prompt)
+        if await self.sender.send_post(event, post):
             return True
-        return await self.sender.send_post(event, post)
+        logger.warning("[parser] Sending parsed post failed")
+        await self._send_error_notice(event, "发送失败，请稍后再试")
+        return False
 
     async def _ask_quality(
         self, event: AstrMessageEvent, umo: str, prompt: dict
-    ) -> None:
+    ) -> bool:
         """Send the quality menu and hold this parse until the user picks one."""
         options: list[tuple[str, str]] = prompt["options"]
         default: str = prompt["default"]
@@ -133,7 +137,10 @@ class ParserPlugin(Star):
             await event.send(event.chain_result([Plain("\n".join(lines))]))
         except Exception as exc:  # noqa: BLE001 - 发不出提示就别挂起
             logger.warning(f"[音质选择] 发送选择提示失败: {exc}")
-            return
+            await self._send_error_notice(
+                event, "解析失败：发送音质选择提示失败，请稍后再试"
+            )
+            return False
         self.quality_prompts.register(
             QualityChoice(
                 umo=umo,
@@ -146,6 +153,7 @@ class ParserPlugin(Star):
                 send=self.sender.send_post,
             )
         )
+        return True
 
     async def _handle_quality_reply(
         self, event: AstrMessageEvent, umo: str
@@ -165,11 +173,14 @@ class ParserPlugin(Star):
             post = await prompts.choose(umo, sender_id, quality)
         except Exception as exc:  # noqa: BLE001 - 回复错误不应中断消息流
             logger.warning(f"[音质选择] 按 {quality} 重新解析失败: {exc}")
-            await event.send(event.plain_result(f"解析失败：{exc}"))
+            await self._send_error_notice(event, self._failure_text(exc))
             return True
         if post is None:
             return False
-        await self.sender.send_post(event, post)
+        if await self.sender.send_post(event, post):
+            return True
+        logger.warning("[音质选择] 发送所选音质结果失败")
+        await self._send_error_notice(event, "发送失败，请稍后再试")
         return True
 
     async def _compete(self, event: AiocqhttpMessageEvent) -> bool:
@@ -345,12 +356,17 @@ class ParserPlugin(Star):
     ) -> bool:
         try:
             post = await self.service.parse_search_result(candidate)
-            return not selection.replaced and await self.sender.send_post(event, post)
+            if selection.replaced:
+                return False
+            if await self.sender.send_post(event, post):
+                return True
+            await self._send_error_notice(event, "发送失败，请稍后再试")
+            return False
         except Exception as exc:
             logger.warning("Failed to deliver selected search item: %s", exc)
             if not selection.replaced:
-                await event.send(
-                    event.plain_result("The selected media could not be parsed.")
+                await self._send_error_notice(
+                    event, self._failure_text(exc, "所选内容解析失败")
                 )
             return False
 
@@ -401,7 +417,11 @@ class ParserPlugin(Star):
             session_id in rules.blacklist
         ):
             return
-        if await self._handle_quality_reply(event, session_id):
+        try:
+            if await self._handle_quality_reply(event, session_id):
+                return
+        except Exception as exc:
+            await self._notify_parse_failure(event, exc)
             return
 
         chain = event.get_messages()
@@ -520,26 +540,71 @@ class ParserPlugin(Star):
                     f"search:{search_card.platform}:{target}",
                     partial(self._parse_share_card, search_card, target),
                 )
-        await self.service.parse_message(
-            text,
-            session_id,
-            before_parse=before_parse,
-            preferred=preferred,
-            fallback=fallback,
-            send_post=partial(self._send_or_prompt, event),
-        )
+        try:
+            await self.service.parse_message(
+                text,
+                session_id,
+                before_parse=before_parse,
+                preferred=preferred,
+                fallback=fallback,
+                send_post=partial(self._send_or_prompt, event),
+            )
+        except Exception as exc:
+            await self._notify_parse_failure(event, exc)
 
-    async def _parse_share_card(self, card: QQShareCard, target: str) -> Post | None:
-        """Resolve a title-only QQ share card using an exact title match."""
+    @staticmethod
+    def _failure_text(exc: Exception | None, prefix: str = "解析失败") -> str:
+        detail = (
+            getattr(exc, "message", None)
+            if isinstance(exc, ParseException)
+            else None
+        )
+        detail = detail.strip() if isinstance(detail, str) else ""
+        return f"{prefix}：{detail or '请稍后再试'}"
+
+    async def _send_error_notice(self, event: AstrMessageEvent, text: str) -> None:
+        is_stopped = getattr(event, "is_stopped", None)
+        if callable(is_stopped) and is_stopped():
+            return
+        try:
+            await event.send(event.plain_result(text))
+        except Exception as send_exc:
+            logger.warning(
+                "[parser] Failed to report error (%s): %s",
+                type(send_exc).__name__,
+                send_exc,
+            )
+
+    async def _notify_parse_failure(
+        self, event: AstrMessageEvent, exc: Exception
+    ) -> None:
+        logger.warning(
+            "[parser] Failed to handle message (%s): %s", type(exc).__name__, exc
+        )
+        await self._send_error_notice(event, self._failure_text(exc))
+
+    async def _parse_share_card(self, card: QQShareCard, target: str) -> Post:
+        """Resolve a title-only QQ share card using an exact title match.
+
+        Raises:
+            ParseException: The card cannot be resolved; the message is shown to
+                the user so a failed share-card parse never ends silently.
+        """
         parser = self.service.get_parser(card.platform)
-        if parser is None or not parser.supports_search or not target:
-            return None
+        if parser is None:
+            raise ParseException("暂不支持解析该分享卡片，请发送原链接")
+        if not parser.supports_search or not target:
+            raise ParseException("无法识别分享卡片内容，请发送原链接")
+        search_failed = False
+        matched = False
+        last_error: Exception | None = None
         for keyword in search_title_keywords(card.title):
             try:
                 results = await self.service.search(
                     card.platform, keyword, count=self.cfg.collection.search_count
                 )
             except Exception as exc:
+                search_failed = True
                 logger.warning(
                     "[parser] Share card title search failed for %s (%r): %s",
                     card.platform,
@@ -554,10 +619,12 @@ class ParserPlugin(Star):
             ]
             if not matches:
                 continue
+            matched = True
             for result in matches:
                 try:
                     parsed = await self.service.parse_search_result(result)
                 except Exception as exc:
+                    last_error = exc
                     logger.warning(
                         "[parser] Share card candidate parse failed for %s: %s",
                         result.url,
@@ -566,13 +633,22 @@ class ParserPlugin(Star):
                     continue
                 if parsed is not None:
                     return parsed
-            return None
+            break
+        if matched or last_error is not None:
+            detail = (
+                last_error.message
+                if isinstance(last_error, ParseException)
+                else ""
+            )
+            raise ParseException(detail or "分享卡片解析失败，请稍后再试")
+        if search_failed:
+            raise ParseException("分享卡片搜索失败，请稍后再试")
         logger.info(
             "[parser] No exact title match for %s share card: %s",
             card.platform,
             card.title,
         )
-        return None
+        raise ParseException("未找到该分享卡片对应的内容")
 
     @filter.llm_tool(name="search_media")
     async def llm_search_media(
