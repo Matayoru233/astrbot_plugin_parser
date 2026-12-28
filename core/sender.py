@@ -463,8 +463,9 @@ class MessageSender:
                 ):
                     try:
                         styled = await self.renderer.style_standalone_image(path)
-                        event.track_temporary_local_file(str(styled))
-                        path = styled
+                        if styled != path:
+                            event.track_temporary_local_file(str(styled))
+                            path = styled
                     except Exception:
                         logger.exception("Failed to style parser standalone image")
                 segment = await self._media_segment(item, path, event)

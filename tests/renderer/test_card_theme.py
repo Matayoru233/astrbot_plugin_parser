@@ -49,7 +49,7 @@ def test_theme_styles_keep_author_original_and_append_rounded_overlay(plugin_dir
     _, rounded_css = load_theme(resources, "card", "comfortable_rounded")
     assert ".repost { border-left: 4px solid #bdcdd9;" in original_css
     assert "background: #f7f7f7" not in original_css
-    assert '"Segoe UI Emoji"' not in original_css
+    assert '"Segoe UI Emoji"' in original_css
     assert ".repost {" in rounded_css
     assert "border-radius: 24px" in rounded_css
     assert "background: #f7f7f7" in rounded_css
@@ -99,6 +99,40 @@ async def test_comfortable_rounded_theme_styles_card_and_standalone_image(
     assert styled != image_path and styled.name.startswith("card_")
     with Image.open(styled) as image:
         assert image.size == (120 + 56, 80 + 56)
+
+
+@pytest.mark.asyncio
+async def test_rounded_standalone_transparent_image_uses_backdrop_and_gif_is_untouched(
+    make_parser_config, plugin_dir: Path, tmp_path: Path
+):
+    renderer = _make_renderer(
+        make_parser_config, plugin_dir, "comfortable_rounded"
+    )
+    transparent = tmp_path / "transparent.png"
+    Image.new("RGBA", (120, 80), (0, 0, 0, 0)).save(transparent)
+
+    styled = await renderer.style_standalone_image(transparent)
+
+    assert styled != transparent
+    with Image.open(styled) as image:
+        pixel = image.getpixel((40, 40))
+        assert all(
+            abs(channel - expected) <= 8
+            for channel, expected in zip(pixel, (243, 244, 246), strict=True)
+        )
+
+    animation = tmp_path / "animation.gif"
+    frames = [
+        Image.new("RGB", (40, 30), color) for color in ("red", "blue")
+    ]
+    frames[0].save(
+        animation,
+        save_all=True,
+        append_images=frames[1:],
+        duration=100,
+        loop=0,
+    )
+    assert await renderer.style_standalone_image(animation) == animation
 
 
 def test_unknown_theme_falls_back_to_author_original(make_parser_config, plugin_dir: Path):

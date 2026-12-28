@@ -169,7 +169,8 @@ class PostCardRenderer:
         shadow = shadow.filter(ImageFilter.GaussianBlur(10))
         canvas = Image.alpha_composite(canvas, shadow)
 
-        card = image.convert("RGBA")
+        card = Image.new("RGBA", (w, h), (*cls.CARD_BACKDROP, 255))
+        card.alpha_composite(image.convert("RGBA"))
         mask = Image.new("L", (w, h), 0)
         ImageDraw.Draw(mask).rounded_rectangle(
             [0, 0, w - 1, h - 1], radius=radius, fill=255
@@ -213,7 +214,7 @@ class PostCardRenderer:
     @classmethod
     def _style_card_file(cls, path: Path) -> Path:
         with Image.open(path) as image:
-            styled = cls._apply_card_style(image.convert("RGB"))
+            styled = cls._apply_card_style(image)
         out = path.with_suffix(".jpg")
         styled.save(out, format="JPEG", quality=88, optimize=True)
         return out
@@ -225,7 +226,10 @@ class PostCardRenderer:
 
         def work() -> Path:
             with Image.open(path) as image:
-                styled = self._apply_card_style(image.convert("RGB"))
+                # Animated images lose every frame once converted to a static JPEG.
+                if getattr(image, "is_animated", False):
+                    return path
+                styled = self._apply_card_style(image)
             out = self.cfg.temp_dir / f"card_{uuid4().hex}.jpg"
             styled.save(out, format="JPEG", quality=88, optimize=True)
             return out

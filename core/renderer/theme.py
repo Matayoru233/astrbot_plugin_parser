@@ -15,12 +15,6 @@ FONT_FAMILY_CHAIN = (
 )
 """CSS font-family chain: bundled Noto Sans, color emoji, then Japanese and Unicode system fonts."""
 
-ORIGINAL_FONT_FAMILY_CHAIN = (
-    '"HYSongYunLangHeiW", "Noto Sans", "Yu Gothic Medium", "Meiryo", '
-    '"MS Gothic", "Arial Unicode MS", sans-serif'
-)
-"""CSS font-family chain of the author's original card theme."""
-
 
 def load_fallback_font(font_path: Path) -> bytes | None:
     """Read the bundled fallback font next to the configured main font.
