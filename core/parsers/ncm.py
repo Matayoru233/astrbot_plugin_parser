@@ -141,7 +141,7 @@ class NCMParser(BaseParser):
         "music.163.com",
         # 网页版分享有时是 /song?id=xxx（无 #/），也有 /m/song 的移动页，
         # 与旧版 /#/song 一起覆盖，避免整条链接匹配不上被静默丢弃
-        r"music\.163\.com/(?:#/|m/)?song\?(?:[^#]*&)?id=(?P<song_id>\d+)",
+        r"music\.163\.com/(?:#/m/|#/|m/)?song\?(?:[^#]*&)?id=(?P<song_id>\d+)",
     )
     async def _parse_song(self, searched: Match[str]) -> Post:
         return await self._parse_song_by_id(searched.group("song_id"))

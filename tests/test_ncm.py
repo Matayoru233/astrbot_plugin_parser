@@ -55,6 +55,25 @@ def test_direct_mp3_requires_real_netease_host():
     assert not pattern.search("https://evil.com/?next=music.126.net/a.mp3")
 
 
+def test_music_163_song_patterns_cover_mobile_hash_url():
+    pattern = next(
+        pattern
+        for keyword, pattern in NCMParser._key_patterns
+        if keyword == "music.163.com"
+    )
+
+    for url in (
+        "https://music.163.com/song?id=123",
+        "https://music.163.com/#/song?id=123",
+        "https://music.163.com/m/song?id=123",
+        "https://music.163.com/#/m/song?id=123",
+        "https://music.163.com/song?userid=1&id=123",
+    ):
+        matched = pattern.search(url)
+        assert matched is not None, url
+        assert matched.group("song_id") == "123"
+
+
 def _fake_source(url: str, filename: str = "track.mp3") -> MediaSource:
     async def _load():
         raise AssertionError("should not download in offline test")
