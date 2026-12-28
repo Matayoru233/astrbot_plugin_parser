@@ -30,7 +30,7 @@ async def read_page_body(response: ClientResponse) -> bytearray:
     body = bytearray()
     async for chunk in response.content.iter_chunked(64 * 1024):
         body.extend(chunk)
-        if len(body) > 4 * 1024 * 1024:
+        if len(body) > 8 * 1024 * 1024:
             raise ParseException("网页内容过大")
     return body
 

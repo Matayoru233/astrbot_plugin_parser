@@ -7,6 +7,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from datetime import datetime
+from html import unescape
 from itertools import groupby, islice
 from math import isfinite
 from pathlib import Path
@@ -131,26 +132,124 @@ class PostCardRenderer:
     _HIGHLIGHT_PATTERN = re.compile(
         r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*[A-Za-z0-9\-_~/#\[\]@$&*+=%]"
         r"|https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+"
-        r"|#[^\s#。，、；：！？（）()【】\[\]《》<>\"“”]+(?:\[话题\])?#?"
+        r"|#[^\s#。，、；：！？（）()【】\[\]《》<>\"“”]+(?:\[话题\])?(?:#(?=$|[\s#。，、；：！？（）()【】\[\]《》<>\"“”.,!?;:'~…—」』]))?"
         r"|@[^\s@#。，、；：！？（）()【】\[\]《》<>\"“”]+"
     )
+    _HTML_TAG_PATTERN = re.compile(r"(<[^>]+>)")
 
     @classmethod
-    def _highlight_html(cls, text: str) -> Markup:
-        """Escape plain text and highlight links, #tags, and @mentions."""
-        if not text or not cls._HIGHLIGHT_PATTERN.search(text):
-            return escape(text)
-        parts: list[str] = []
+    def _highlight_html(
+        cls, text: str, *, spans: Iterable[tuple[int, int]] = ()
+    ) -> Markup:
+        """Escape plain text and highlight links, #tags, and @mentions.
+
+        When structured highlight ``spans`` (start, end) are provided, they are
+        highlighted verbatim using exact boundaries; gaps between them fall back
+        to ``_HIGHLIGHT_PATTERN`` so plain links, mentions, and untagged hashtags
+        still get colored without mis-splitting adjacent tags inside ``spans``.
+        """
+        valid_spans: list[tuple[int, int]] = []
+        last_end = 0
+        for start, end in sorted(spans):
+            if start < last_end or start < 0 or end > len(text) or start >= end:
+                continue
+            valid_spans.append((start, end))
+            last_end = end
+        if not valid_spans:
+            if not text or not cls._HIGHLIGHT_PATTERN.search(text):
+                return escape(text)
+            parts: list[str] = []
+            last = 0
+            for match in cls._HIGHLIGHT_PATTERN.finditer(text):
+                start, end = match.span()
+                if start > last:
+                    parts.append(str(escape(text[last:start])))
+                parts.append(f'<span class="hl">{escape(match.group(0))}</span>')
+                last = end
+            if last < len(text):
+                parts.append(str(escape(text[last:])))
+            return Markup("".join(parts))
+
+        parts = []
         last = 0
-        for match in cls._HIGHLIGHT_PATTERN.finditer(text):
-            start, end = match.span()
+        for start, end in valid_spans:
             if start > last:
-                parts.append(str(escape(text[last:start])))
-            parts.append(f'<span class="hl">{escape(match.group(0))}</span>')
+                parts.append(str(cls._highlight_html(text[last:start])))
+            parts.append(f'<span class="hl">{escape(text[start:end])}</span>')
             last = end
         if last < len(text):
-            parts.append(str(escape(text[last:])))
+            parts.append(str(cls._highlight_html(text[last:])))
         return Markup("".join(parts))
+
+    @classmethod
+    def _highlight_markdown_html(
+        cls, html: str, *, span_texts: Iterable[str] = ()
+    ) -> Markup:
+        """Highlight plain links, #tags, and @mentions in markdown text nodes.
+
+        Existing ``<a>``, ``<code>``, and ``<pre>`` subtrees are left untouched so
+        structured topic/link anchors keep their exact boundaries. When exact
+        ``span_texts`` (from ``highlight_spans``) are supplied, matching
+        substrings in text nodes are highlighted with their exact boundaries
+        before falling back to ``_HIGHLIGHT_PATTERN`` for the gaps.
+        """
+        targets = tuple(
+            dict.fromkeys(
+                sorted((s for s in span_texts if s), key=len, reverse=True)
+            )
+        )
+        span_pattern = (
+            re.compile("|".join(re.escape(s) for s in targets)) if targets else None
+        )
+        if not html or (
+            span_pattern is None and not cls._HIGHLIGHT_PATTERN.search(html)
+        ):
+            return Markup(html)
+        parts: list[str] = []
+        skip_depth = 0
+        for token in cls._HTML_TAG_PATTERN.split(html):
+            if not token:
+                continue
+            if token.startswith("<") and token.endswith(">"):
+                lower = token.lower()
+                if re.match(r"<(?:a|code|pre)(?:[\s>]|$)", lower):
+                    skip_depth += 1
+                elif re.match(r"</(?:a|code|pre)\s*>", lower) and skip_depth > 0:
+                    skip_depth -= 1
+                parts.append(token)
+            elif skip_depth > 0:
+                parts.append(token)
+            else:
+                decoded = unescape(token)
+                spans = (
+                    [m.span() for m in span_pattern.finditer(decoded)]
+                    if span_pattern is not None
+                    else ()
+                )
+                parts.append(str(cls._highlight_html(decoded, spans=spans)))
+        return Markup("".join(parts))
+
+    @staticmethod
+    def _span_texts(text: str, spans: Iterable[tuple[int, int]]) -> tuple[str, ...]:
+        """Extract non-empty substrings referenced by valid (start, end) spans."""
+        result: list[str] = []
+        for start, end in spans:
+            if 0 <= start < end <= len(text):
+                result.append(text[start:end])
+        return tuple(result)
+
+    @staticmethod
+    def _slice_spans(
+        spans: Iterable[tuple[int, int]], start: int, end: int
+    ) -> tuple[tuple[int, int], ...]:
+        """Project highlight spans into the slice ``text[start:end]``."""
+        sliced: list[tuple[int, int]] = []
+        for span_start, span_end in spans:
+            clipped_start = max(span_start, start)
+            clipped_end = min(span_end, end)
+            if clipped_start < clipped_end:
+                sliced.append((clipped_start - start, clipped_end - start))
+        return tuple(sliced)
 
     @classmethod
     def _apply_card_style(cls, image: Image.Image) -> Image.Image:
@@ -619,7 +718,9 @@ class PostCardRenderer:
                 inline_end = index
                 for part in islice(contents, index, None):
                     if isinstance(part, TextContent):
-                        parts.append(self._highlight_html(part.text))
+                        parts.append(
+                            self._highlight_html(part.text, spans=part.highlight_spans)
+                        )
                         translation = (
                             translations.get(id(part))
                             if translation_mode != "original"
@@ -634,7 +735,11 @@ class PostCardRenderer:
                                 source_language or translation.source_language
                             )
                         else:
-                            translated_parts.append(self._highlight_html(part.text))
+                            translated_parts.append(
+                                self._highlight_html(
+                                    part.text, spans=part.highlight_spans
+                                )
+                            )
                     elif isinstance(part, StickerContent) and not part.block:
                         if asset := assets.get(part.source):
                             sticker = markup.image(
@@ -680,6 +785,11 @@ class PostCardRenderer:
                     MarkdownContent(text=markdown) | TextContent(markdown=markdown)
                 ) if markdown:
                     content_ids.add(id(item))
+                    span_texts = (
+                        self._span_texts(item.text, item.highlight_spans)
+                        if isinstance(item, TextContent) and item.highlight_spans
+                        else ()
+                    )
                     translation = (
                         translations.get(id(item))
                         if translation_mode != "original"
@@ -688,17 +798,25 @@ class PostCardRenderer:
                     if translation is not None and translation_mode == "translation":
                         yield markup.translation_label(translation.source_language)
                         for html in render_markdown(translation.text):
-                            yield markup.markdown(Markup(html))
+                            yield markup.markdown(self._highlight_markdown_html(html))
                     elif translation is not None and translation_mode == "bilingual":
                         yield markup.translation_label(translation.source_language)
                         for html in render_markdown(translation.text):
-                            yield markup.markdown(Markup(html))
+                            yield markup.markdown(self._highlight_markdown_html(html))
                         yield markup.translation_divider()
                         for html in render_markdown(markdown):
-                            yield markup.markdown(Markup(html))
+                            yield markup.markdown(
+                                self._highlight_markdown_html(
+                                    html, span_texts=span_texts
+                                )
+                            )
                     else:
                         for html in render_markdown(markdown):
-                            yield markup.markdown(Markup(html))
+                            yield markup.markdown(
+                                self._highlight_markdown_html(
+                                    html, span_texts=span_texts
+                                )
+                            )
                 case TextContent(text=text) if text.strip():
                     content_ids.add(id(item))
                     if len(contents) > 1 or text.strip() != post.title.strip():
@@ -795,11 +913,25 @@ class PostCardRenderer:
                     if isinstance(item, VideoContent):
                         if item.description_markdown:
                             content_ids.add(id(item))
+                            span_texts = (
+                                self._span_texts(
+                                    item.description, item.description_highlight_spans
+                                )
+                                if item.description_highlight_spans
+                                else ()
+                            )
                             for html in render_markdown(item.description_markdown):
-                                yield markup.markdown(Markup(html))
+                                yield markup.markdown(
+                                    self._highlight_markdown_html(
+                                        html, span_texts=span_texts
+                                    )
+                                )
                         elif item.description:
                             content_ids.add(id(item))
-                            yield _VideoSummary(item.description)
+                            yield _VideoSummary(
+                                item.description,
+                                highlight_spans=item.description_highlight_spans,
+                            )
                         if item.ai_summary:
                             content_ids.add(id(item))
                             yield _VideoAISummary(item.ai_summary)
@@ -924,7 +1056,9 @@ class PostCardRenderer:
                 if isinstance(part, TextContent) and part.text:
                     if translation is not None and translation_mode == "translation":
                         continue
-                    body.append(part.text)
+                    body.append(
+                        self._highlight_html(part.text, spans=part.highlight_spans)
+                    )
                 elif isinstance(part, StickerContent):
                     if asset := assets.get(part.source):
                         size = (160, 160) if part.block else (24, 24)
@@ -936,7 +1070,8 @@ class PostCardRenderer:
                 blocks.append(markup.comment_body(body))
         if translation is not None:
             translated = markup.comment_translation(
-                translation.text, translation.source_language
+                self._highlight_html(translation.text),
+                translation.source_language,
             )
             if translation_mode == "bilingual":
                 blocks = [translated, markup.translation_divider(), *blocks]
@@ -1034,12 +1169,16 @@ class PostCardRenderer:
                 )
                 if translation is None:
                     return markup.copy(
-                        PostCardRenderer._highlight_html(block.text),
+                        PostCardRenderer._highlight_html(
+                            block.text, spans=block.highlight_spans
+                        ),
                         summary,
                         ai_summary,
                     )
                 return markup.copy(
-                    PostCardRenderer._highlight_html(block.text),
+                    PostCardRenderer._highlight_html(
+                        block.text, spans=block.highlight_spans
+                    ),
                     summary,
                     ai_summary,
                     PostCardRenderer._highlight_html(translation.text),
@@ -1063,8 +1202,16 @@ class PostCardRenderer:
         middle = len(text) // 2
         newline = text.rfind("\n", middle // 2, middle)
         cut = newline + 1 if newline >= 0 else middle
-        first = replace(block, text=text[:cut])
-        second = replace(block, text=text[cut:])
+        first = replace(
+            block,
+            text=text[:cut],
+            highlight_spans=self._slice_spans(block.highlight_spans, 0, cut),
+        )
+        second = replace(
+            block,
+            text=text[cut:],
+            highlight_spans=self._slice_spans(block.highlight_spans, cut, len(text)),
+        )
         if (
             isinstance(translations, dict)
             and (translation := translations.get(id(block))) is not None

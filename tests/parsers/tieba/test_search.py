@@ -293,7 +293,7 @@ async def test_search_converts_transport_errors(make_parser, http, error):
 @pytest.mark.asyncio
 async def test_search_converts_oversized_response(make_parser, http, body_response):
     parser = make_parser(TiebaParser)
-    http.get.side_effect = [body_response("x" * (4 * 1024 * 1024 + 1))]
+    http.get.side_effect = [body_response("x" * (8 * 1024 * 1024 + 1))]
 
     with pytest.raises(ContentUnavailableError) as exc_info:
         await parser.search("python")

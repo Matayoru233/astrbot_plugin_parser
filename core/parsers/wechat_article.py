@@ -344,12 +344,25 @@ class WeChatArticleParser(BaseParser):
                     contents.insert(0, cover)
                 break
 
+        avatar = None
+        avatar_node = page.select_one("img.jump_author_avatar[src]")
+        if avatar_node is not None:
+            avatar_url = str(avatar_node["src"]).strip()
+            if avatar_url.startswith("http://"):
+                avatar_url = "https://" + avatar_url.removeprefix("http://")
+            if is_trusted_https_url(avatar_url, self.IMAGE_DOMAINS):
+                avatar = self.downloader.download(
+                    avatar_url, default_suffix=".jpg", headers={"Referer": url}
+                )
+
         title_text = title_text or "公众号文章"
         return Post(
             platform=self.platform,
             url=url,
             title=title_text,
-            author=Author(author_name) if author_name is not None else None,
+            author=Author(author_name, avatar=avatar)
+            if author_name is not None
+            else None,
             timestamp=timestamp or None,
             cover=cover,
             contents=contents,

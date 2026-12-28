@@ -139,25 +139,34 @@ def _note_topics(note: dict[str, Any]) -> dict[str, str]:
 
 
 def _note_body(description: str, topics: dict[str, str]) -> TextContent:
-    parts: list[tuple[str, str]] = []
+    parts: list[tuple[str, str, bool]] = []
     start = 0
     for match in _TOPIC_MARKER.finditer(description):
         name = match[1]
         if name not in topics:
             continue
-        parts.append((description[start : match.start()], ""))
-        parts.append((f"#{name}", topics[name]))
+        parts.append((description[start : match.start()], "", False))
+        parts.append((f"#{name}", topics[name], True))
         start = match.end()
     if not start:
         return TextContent(description)
 
-    parts.append((description[start:], ""))
-    text = "".join(part for part, _ in parts)
-    if not any(url for _, url in parts):
-        return TextContent(text)
+    parts.append((description[start:], "", False))
+    text_chunks: list[str] = []
+    highlight_spans: list[tuple[int, int]] = []
+    cursor = 0
+    for part, _, is_topic in parts:
+        if is_topic and part:
+            highlight_spans.append((cursor, cursor + len(part)))
+        text_chunks.append(part)
+        cursor += len(part)
+    text = "".join(text_chunks)
+    spans = tuple(highlight_spans)
+    if not any(url for _, url, _ in parts):
+        return TextContent(text, highlight_spans=spans)
 
     fragments = []
-    for part, url in parts:
+    for part, url, _ in parts:
         # The source description is literal text. Only matched topics add links.
         escaped = re.sub(r"([!-/:-@\[-`{-~])", r"\\\1", part)
         if url:
@@ -166,7 +175,7 @@ def _note_body(description: str, topics: dict[str, str]) -> TextContent:
         fragments.append(escaped)
     markdown = "".join(fragments).replace("\r\n", "\n").replace("\r", "\n")
     markdown = re.sub(r"(?<=\S)[ \t]*\n(?=[^\n])", "  \n", markdown)
-    return TextContent(text, markdown=markdown)
+    return TextContent(text, markdown=markdown, highlight_spans=spans)
 
 
 class XiaohongshuParser(BaseParser):
@@ -372,6 +381,7 @@ class XiaohongshuParser(BaseParser):
                     else None,
                     description=body.text,
                     description_markdown=body.markdown,
+                    description_highlight_spans=body.highlight_spans,
                     title=note_detail.title,
                     dimensions=video_format.dimensions,
                 )
@@ -499,6 +509,7 @@ class XiaohongshuParser(BaseParser):
                     else None,
                     description=body.text,
                     description_markdown=body.markdown,
+                    description_highlight_spans=body.highlight_spans,
                     title=note_data.title,
                     dimensions=video_format.dimensions,
                 )

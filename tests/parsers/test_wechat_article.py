@@ -229,6 +229,39 @@ async def test_wechat_article_cover_and_publish_time(
 
 
 @pytest.mark.asyncio
+async def test_wechat_article_reads_publisher_avatar(
+    make_parser, http, body_response, downloader
+):
+    parser = make_parser(WeChatArticleParser)
+    downloader.download.side_effect = lambda url, **_: MediaSource.from_url(
+        url, AsyncMock()
+    )
+    url = "https://mp.weixin.qq.com/s/fixture_article"
+    http.get.side_effect = [
+        body_response(
+            """
+            <h1 id="activity-name">Article</h1><span id="js_name">Publisher</span>
+            <img class="jump_author_avatar"
+                src="http://mmbiz.qpic.cn/avatar/0?wx_fmt=png">
+            <div id="js_content"><p>Body</p></div>
+            """
+        )
+    ]
+    result = await parser.parse(*parser.search_url(url))
+
+    assert result.author is not None and result.author.name == "Publisher"
+    assert result.author.avatar is not None
+    assert result.author.avatar.url == "https://mmbiz.qpic.cn/avatar/0?wx_fmt=png"
+    assert download_calls(downloader, ".jpg") == [
+        call(
+            "https://mmbiz.qpic.cn/avatar/0?wx_fmt=png",
+            headers={"Referer": url},
+            default_suffix=".jpg",
+        )
+    ]
+
+
+@pytest.mark.asyncio
 async def test_wechat_picture_post_reads_caption_and_gallery_in_order(
     make_parser, http, body_response, downloader
 ):
