@@ -369,7 +369,7 @@ async with self.session.get(url, headers=headers) as response:
 - 媒体组件通过 `source` 引用 `MediaSource`。共享同一个来源的组件复用加载结果和已识别的文件格式。`filename` 用于建议下载文件名，加载后提供成品大小和格式，缓存路径由下载器决定。 [媒体来源](core/models/media.py)
 - 聊天入口处理会话开关和命令交互。发送器读取信息卡开关和 aiocqhttp 合并转发阈值，按需调用渲染器，再通过聊天适配器发送消息。 [插件入口](main.py) · [发送实现](core/sender.py)
 
-- 信息卡和聊天搜索候选使用本地 Blitz HTML 渲染。发送器从完整帖子选择卡片正文、封面和附件，按原有顺序组装聊天消息。纯简短文本直接发送，富文本和元数据用信息卡。视频在卡片中使用封面预览，可播放文件作为附件发送。图集生成最多九格的预览，原图按来源顺序附发。 [发送器](core/sender.py) · [信息卡](core/renderer/card_renderer.py) · [搜索候选](core/renderer/search_renderer.py)
+- 信息卡和聊天搜索候选使用本地 Blitz HTML 渲染。发送器从完整帖子选择卡片正文、封面和附件，按原有顺序组装聊天消息。纯简短文本直接发送，富文本和元数据用信息卡。视频在卡片中使用封面预览，可播放文件作为附件发送。图集生成最多九格的预览，原图按来源顺序附发。「附发图片」开启时，已画进信息卡的正文插图也单独发送。 [发送器](core/sender.py) · [信息卡](core/renderer/card_renderer.py) · [搜索候选](core/renderer/search_renderer.py)
 - 信息卡按 `send.card_page_height`（默认 5000px，设为 0 关闭）分页。正文超过 `send.card_text_limit`（默认 2000 字）时，卡片仅展示自然断句处截取的前 N 字预览，完整正文（按 1200 字分段）与媒体强制合并转发；达到 `send.markdown_threshold`（默认 5000 字）时，在合并转发后再附发 UTF-8 Markdown 文件。导出保留标题、正文、Markdown 结构和媒体在正文中的位置。视频、音频和文件各组成一条独立消息，组装完成后按消息数判断是否转发并分批。含文件的批次收到明确拒绝后按原顺序逐条重发。Markdown 附件单独发送失败时按顺序分段发送正文。
 
 - 独立的补充说明可直接用普通 `TextContent`。搜索解析器返回纯文本标题，并分别提供副标题、作者、时长和观看量。各展示端使用这些字段排版。 [发送实现](core/sender.py) · [帖子模型](core/models/post.py)

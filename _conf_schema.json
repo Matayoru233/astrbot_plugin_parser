@@ -117,6 +117,12 @@
                 ],
                 "default": "smart"
             },
+            "attach_images": {
+                "description": "附发图片",
+                "hint": "发送信息卡时，同时附发正文图片。",
+                "type": "bool",
+                "default": false
+            },
             "card_theme": {
                 "description": "信息卡主题",
                 "hint": "简约原版保持插件默认的信息卡外观；舒适圆角会为信息卡和独立单图增加留白、圆角与柔和阴影，并使用圆角引用卡片与统一字体回退。",

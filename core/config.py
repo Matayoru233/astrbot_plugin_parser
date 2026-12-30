@@ -211,6 +211,7 @@ class SendConfig(ConfigNode):
     """Configure chat delivery of parsed media and search candidates."""
 
     single_media_mode: Literal["media_only", "smart", "full"]
+    attach_images: bool
     card_theme: Literal["original", "comfortable_rounded"]
     card_page_height: int
     card_text_limit: int

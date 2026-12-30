@@ -1739,3 +1739,100 @@ async def test_card_translation_disabled_does_not_call_translator(
     translate_post.assert_not_awaited()
     render.assert_awaited_once()
     assert render.await_args.kwargs == {}
+
+
+@pytest.mark.asyncio
+async def test_attach_images_only_sends_body_images_once(
+    make_parser_config, monkeypatch, tmp_path
+):
+    config = make_parser_config("bilibili")
+    config.send.attach_images = True
+    sender = _make_sender(config)
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    card_path = tmp_path / "card.png"
+    first = tmp_path / "first.png"
+    second = tmp_path / "second.png"
+    cover = tmp_path / "cover.png"
+    for path in (card_path, first, second, cover):
+        with PILImage.new("RGB", (8, 8)) as image:
+            image.save(path)
+
+    text = TextContent("Body before the gallery")
+    inline_image = ImageContent(MediaSource.from_path(first))
+    cover_image = ImageContent(MediaSource.from_path(cover))
+    post = Post(
+        Platform("bilibili", "Bilibili"),
+        cover=cover_image,
+        contents=[
+            text,
+            inline_image,
+            GalleryContent(
+                (
+                    ImageContent(MediaSource.from_path(first)),
+                    ImageContent(MediaSource.from_path(second)),
+                )
+            ),
+            TextContent("Body after the gallery"),
+            ImageContent(MediaSource.from_path(second)),
+        ],
+    )
+    monkeypatch.setattr(
+        sender.renderer,
+        "render_card",
+        AsyncMock(
+            return_value=RenderedCard(
+                (card_path,),
+                frozenset({inline_image.source, cover_image.source}),
+                frozenset({id(text)}),
+            )
+        ),
+    )
+
+    assert await sender.send_post(event, post)
+
+    images = [
+        segment.file
+        for call in event.send.await_args_list
+        for segment in call.args[0]
+        if isinstance(segment, Image)
+    ]
+    assert images == [path.as_uri() for path in (card_path, first, second)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attach_images", [False, True])
+async def test_markdown_post_single_image_follows_attach_images(
+    make_parser_config, monkeypatch, tmp_path, attach_images
+):
+    config = make_parser_config("x")
+    config.send.attach_images = attach_images
+    sender = _make_sender(config)
+    event = Mock(send=AsyncMock(), chain_result=lambda segments: segments)
+    card_path = tmp_path / "card.png"
+    photo_path = tmp_path / "photo.jpg"
+    card_path.write_bytes(b"card")
+    with PILImage.new("RGB", (24, 36)) as photo:
+        photo.save(photo_path)
+    body = MarkdownContent("秦谷美鈴")
+    photo = ImageContent(MediaSource.from_path(photo_path))
+    post = Post(Platform("x", "X"), contents=[body, photo], like_count=3961)
+    monkeypatch.setattr(
+        sender.renderer,
+        "render_card",
+        AsyncMock(
+            return_value=RenderedCard(
+                (card_path,), frozenset({photo.source}), frozenset({id(body)})
+            )
+        ),
+    )
+
+    assert await sender.send_post(event, post)
+
+    chains = [call.args[0] for call in event.send.await_args_list]
+    if attach_images:
+        (card,), (original,) = chains
+        assert isinstance(card, Image) and card.file == card_path.as_uri()
+        assert isinstance(original, Image) and original.file == photo_path.as_uri()
+    else:
+        [(card,)] = chains
+        assert isinstance(card, Image) and card.file == card_path.as_uri()

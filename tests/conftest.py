@@ -66,6 +66,7 @@ def make_parser_config(tmp_path: Path, plugin_dir: Path) -> Callable[..., Plugin
                 card_text_limit=2000,
                 markdown_threshold=5000,
                 single_media_mode="smart",
+                attach_images=schema["send"]["items"]["attach_images"]["default"],
                 card_theme=os.environ.get("PARSER_TEST_CARD_THEME", "original"),
                 forward_threshold=4,
                 forward_batch_size=10,
