@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,15 +26,26 @@ PLATFORM = Platform("x", "X")
 
 
 class _Response:
-    def __init__(self, text: str):
+    def __init__(self, text: str, role: str | None = None):
         self.completion_text = text
+        if role is not None:
+            self.role = role
 
 
 class _Provider:
-    def __init__(self, *, delay: float = 0, prefix: str = "译:") -> None:
+    def __init__(
+        self,
+        *,
+        delay: float = 0,
+        prefix: str = "译:",
+        provider_id: str = "fake-provider",
+        role: str | None = None,
+    ) -> None:
         self.calls: list[dict[str, object]] = []
         self.delay = delay
         self.prefix = prefix
+        self.provider_id = provider_id
+        self.role = role
         self.error: Exception | None = None
         self.response_text: str | None = None
 
@@ -44,7 +56,7 @@ class _Provider:
         if self.error is not None:
             raise self.error
         if self.response_text is not None:
-            return _Response(self.response_text)
+            return _Response(self.response_text, self.role)
         prompt = str(kwargs["prompt"])
         if prompt.startswith('{"0":'):
             return _Response(
@@ -53,14 +65,16 @@ class _Provider:
                         key: {"language_code": "en", "text": f"{self.prefix}{text}"}
                         for key, text in json.loads(prompt).items()
                     }
-                )
+                ),
+                self.role,
             )
         return _Response(
-            json.dumps({"language_code": "en", "text": f"{self.prefix}{prompt}"})
+            json.dumps({"language_code": "en", "text": f"{self.prefix}{prompt}"}),
+            self.role,
         )
 
     def meta(self) -> SimpleNamespace:
-        return SimpleNamespace(id="fake-provider", provider_type="chat_completion")
+        return SimpleNamespace(id=self.provider_id, provider_type="chat_completion")
 
 
 class _Context:
@@ -68,9 +82,11 @@ class _Context:
         self,
         provider: object | None = None,
         by_id: dict[str, object] | None = None,
+        config: dict[str, object] | None = None,
     ) -> None:
         self.provider = provider
         self.by_id = by_id or {}
+        self.config = config
         self.lookups: list[str] = []
 
     async def get_using_provider_async(self, umo: str | None = None) -> object | None:
@@ -82,6 +98,9 @@ class _Context:
     def get_provider_by_id(self, provider_id: str) -> object | None:
         self.lookups.append(provider_id)
         return self.by_id.get(provider_id)
+
+    def get_config(self) -> dict[str, object]:
+        return self.config or {}
 
 
 def _service(make_parser_config, *, context=None, **settings) -> TranslationService:
@@ -733,7 +752,22 @@ def test_translate_schema_offers_provider_dropdown_and_broad_languages():
     assert items["provider_id"]["_special"] == "select_provider"
     assert items["provider_id"]["type"] == "string"
     assert items["provider_id"]["default"] == ""
-    assert list(items).index("timeout") == list(items).index("provider_id") + 1
+    assert items["fallback_enable"]["type"] == "bool"
+    assert items["fallback_enable"]["default"] is True
+    assert items["fallback_provider_ids"]["type"] == "list"
+    assert items["fallback_provider_ids"]["default"] == []
+    assert items["fallback_attempts"]["type"] == "int"
+    assert items["fallback_attempts"]["default"] == 3
+    assert list(items).index("fallback_enable") == list(items).index("provider_id") + 1
+    assert (
+        list(items).index("fallback_provider_ids")
+        == list(items).index("fallback_enable") + 1
+    )
+    assert (
+        list(items).index("fallback_attempts")
+        == list(items).index("fallback_provider_ids") + 1
+    )
+    assert list(items).index("timeout") == list(items).index("fallback_attempts") + 1
     assert items["timeout"]["type"] == "int"
     assert items["timeout"]["default"] == 60
     assert items["max_concurrency"]["type"] == "int"
@@ -892,4 +926,346 @@ async def test_comment_sticker_alt_with_english_does_not_trigger_translation(
     assert id(comment_en) in translations
     assert len(provider.calls) == 1
     assert json.loads(str(provider.calls[0]["prompt"])) == {"0": "So cute!"}
+    await service.aclose()
+
+
+
+def _main_chat_config(fallback_ids: object) -> dict[str, object]:
+    return {"agent": {"config": {"model": {"fallback_provider_ids": fallback_ids}}}}
+
+
+@pytest.mark.asyncio
+async def test_failed_provider_falls_back_along_configured_translation_providers(
+    make_parser_config,
+):
+    primary = _Provider(prefix="主:", provider_id="primary")
+    primary.error = RuntimeError("429 Too Many Requests")
+    backup = _Provider(prefix="备:", provider_id="backup")
+    main_only = _Provider(prefix="主回退:", provider_id="main-only")
+    context = _Context(
+        primary,
+        {"backup": backup, "main-only": main_only},
+        config=_main_chat_config(["main-only"]),
+    )
+    service = _service(
+        make_parser_config,
+        context=context,
+        fallback_provider_ids=["backup"],
+    )
+
+    translation = await service.translate_text("Hello world")
+
+    assert translation is not None and translation.text == "备:Hello world"
+    assert len(primary.calls) == 1
+    assert len(backup.calls) == 1
+    assert main_only.calls == []
+    assert context.lookups == ["backup"]
+
+    assert await service.translate_text("Hello world") == translation
+    assert len(primary.calls) == 1
+    assert len(backup.calls) == 1
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_fallback_route_skips_duplicates_missing_and_non_chat_providers(
+    make_parser_config,
+):
+    primary = _Provider(prefix="主:", provider_id="primary")
+    primary.error = RuntimeError("primary down")
+    duplicate = _Provider(prefix="重复:", provider_id="fallback-a")
+    duplicate.error = RuntimeError("fallback-a down")
+    non_chat = _Provider(prefix="图片:", provider_id="image")
+    non_chat.meta = lambda: SimpleNamespace(id="image", provider_type="image")
+    backup = _Provider(prefix="备:", provider_id="fallback-b")
+    context = _Context(
+        primary,
+        {"fallback-a": duplicate, "image": non_chat, "fallback-b": backup},
+    )
+    service = _service(
+        make_parser_config,
+        context=context,
+        fallback_provider_ids=[
+            "primary",
+            "fallback-a",
+            "fallback-a",
+            "image",
+            "fallback-b",
+        ],
+    )
+
+    translation = await service.translate_text("Hello world")
+
+    assert translation is not None and translation.text == "备:Hello world"
+    assert len(primary.calls) == 1
+    assert len(duplicate.calls) == 1
+    assert non_chat.calls == []
+    assert len(backup.calls) == 1
+    assert context.lookups == ["fallback-a", "image", "fallback-b"]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_error_response_and_empty_output_try_next_fallback(make_parser_config):
+    primary = _Provider(provider_id="primary", role="err")
+    primary.response_text = "rate limited"
+    empty = _Provider(provider_id="empty")
+    empty.response_text = "   "
+    backup = _Provider(prefix="备:", provider_id="backup")
+    context = _Context(primary, {"empty": empty, "backup": backup})
+    service = _service(
+        make_parser_config,
+        context=context,
+        fallback_provider_ids=["empty", "backup"],
+    )
+
+    translation = await service.translate_text("Hello world")
+
+    assert translation is not None and translation.text == "备:Hello world"
+    assert len(primary.calls) == 1
+    assert len(empty.calls) == 1
+    assert len(backup.calls) == 1
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_timed_out_provider_falls_back_to_next(make_parser_config):
+    primary = _Provider(delay=1, provider_id="primary")
+    backup = _Provider(prefix="备:", provider_id="backup")
+    context = _Context(primary, {"backup": backup})
+    service = _service(
+        make_parser_config,
+        context=context,
+        timeout=0.05,
+        fallback_provider_ids=["backup"],
+    )
+
+    translation = await service.translate_text("Hello world")
+
+    assert translation is not None and translation.text == "备:Hello world"
+    assert len(primary.calls) == 1
+    assert len(backup.calls) == 1
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_comment_batch_falls_back_when_primary_fails(make_parser_config):
+    primary = _Provider(provider_id="primary")
+    primary.error = RuntimeError("429 Too Many Requests")
+    backup = _Provider(prefix="备:", provider_id="backup")
+    context = _Context(primary, {"backup": backup})
+    service = _service(
+        make_parser_config,
+        context=context,
+        fallback_provider_ids=["backup"],
+    )
+
+    translations, too_large = await service.translate_comments(
+        {"one": "Thanks for sharing"}, source_languages={"one": "en"}
+    )
+
+    assert not too_large
+    assert translations["one"].text == "备:Thanks for sharing"
+    assert len(primary.calls) == 1
+    assert len(backup.calls) == 1
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_non_list_fallback_provider_config_is_ignored(make_parser_config):
+    provider = _Provider(provider_id="primary")
+    context = _Context(provider)
+    service = _service(
+        make_parser_config,
+        context=context,
+        fallback_provider_ids="backup",
+    )
+
+    translation = await service.translate_text("Hello world")
+
+    assert translation is not None and translation.text == "译:Hello world"
+    assert context.lookups == []
+    await service.aclose()
+
+
+def _failing_provider(provider_id: str) -> _Provider:
+    provider = _Provider(provider_id=provider_id)
+    provider.error = RuntimeError(f"{provider_id} down")
+    return provider
+
+
+@pytest.mark.asyncio
+async def test_default_fallback_attempts_caps_fallback_rounds(make_parser_config):
+    primary = _failing_provider("primary")
+    backups = [_failing_provider(f"fallback-{index}") for index in range(4)]
+    context = _Context(
+        primary,
+        {backup.provider_id: backup for backup in backups},
+    )
+    service = _service(
+        make_parser_config,
+        context=context,
+        fallback_provider_ids=[backup.provider_id for backup in backups],
+    )
+
+    assert service.config.translate.fallback_enable is True
+    assert service.config.translate.fallback_attempts == 3
+    translation = await service.translate_text("Hello world")
+
+    assert translation is None
+    assert len(primary.calls) == 1
+    assert [len(backup.calls) for backup in backups] == [1, 1, 1, 0]
+    assert context.lookups == ["fallback-0", "fallback-1", "fallback-2"]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_fallback_attempts_setting_limits_rounds(make_parser_config):
+    primary = _failing_provider("primary")
+    first = _failing_provider("fallback-0")
+    second = _failing_provider("fallback-1")
+    backup = _Provider(prefix="备:", provider_id="fallback-2")
+    context = _Context(
+        primary,
+        {"fallback-0": first, "fallback-1": second, "fallback-2": backup},
+    )
+    service = _service(
+        make_parser_config,
+        context=context,
+        fallback_attempts=1,
+        fallback_provider_ids=["fallback-0", "fallback-1", "fallback-2"],
+    )
+
+    translation = await service.translate_text("Hello world")
+
+    assert translation is None
+    assert len(primary.calls) == 1
+    assert len(first.calls) == 1
+    assert second.calls == []
+    assert backup.calls == []
+    assert context.lookups == ["fallback-0"]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_zero_fallback_attempts_disables_fallback(make_parser_config):
+    primary = _failing_provider("primary")
+    backup = _Provider(prefix="备:", provider_id="backup")
+    context = _Context(primary, {"backup": backup})
+    service = _service(
+        make_parser_config,
+        context=context,
+        fallback_attempts=0,
+        fallback_provider_ids=["backup"],
+    )
+
+    translation = await service.translate_text("Hello world")
+
+    assert translation is None
+    assert len(primary.calls) == 1
+    assert backup.calls == []
+    assert context.lookups == []
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_disabled_fallback_ignores_fallback_provider_list(make_parser_config):
+    primary = _failing_provider("primary")
+    backup = _Provider(prefix="备:", provider_id="backup")
+    context = _Context(primary, {"backup": backup})
+    service = _service(
+        make_parser_config,
+        context=context,
+        fallback_enable=False,
+        fallback_provider_ids=["backup"],
+    )
+
+    translation = await service.translate_text("Hello world")
+
+    assert translation is None
+    assert len(primary.calls) == 1
+    assert backup.calls == []
+    assert context.lookups == []
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_invalid_or_unchanged_output_tries_next_fallback(make_parser_config):
+    primary = _Provider(provider_id="primary")
+    primary.response_text = "not json"
+    unchanged = _Provider(provider_id="unchanged")
+    unchanged.response_text = json.dumps(
+        {"language_code": "en", "text": "Hello world"}
+    )
+    backup = _Provider(prefix="备:", provider_id="backup")
+    context = _Context(
+        primary,
+        {"unchanged": unchanged, "backup": backup},
+    )
+    service = _service(
+        make_parser_config,
+        context=context,
+        fallback_provider_ids=["unchanged", "backup"],
+    )
+
+    translation = await service.translate_text("Hello world")
+
+    assert translation is not None and translation.text == "备:Hello world"
+    assert len(primary.calls) == 1
+    assert len(unchanged.calls) == 1
+    assert len(backup.calls) == 1
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_invalid_comment_batch_payload_tries_next_fallback(make_parser_config):
+    primary = _Provider(provider_id="primary")
+    primary.response_text = "not json"
+    backup = _Provider(prefix="备:", provider_id="backup")
+    context = _Context(primary, {"backup": backup})
+    service = _service(
+        make_parser_config,
+        context=context,
+        fallback_provider_ids=["backup"],
+    )
+
+    translations, too_large = await service.translate_comments(
+        {"one": "Thanks for sharing"}, source_languages={"one": "en"}
+    )
+
+    assert not too_large
+    assert translations["one"].text == "备:Thanks for sharing"
+    assert len(primary.calls) == 1
+    assert len(backup.calls) == 1
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_fallback_log_reports_previous_provider(make_parser_config, caplog):
+    primary = _failing_provider("primary")
+    first = _failing_provider("first")
+    backup = _Provider(prefix="备:", provider_id="second")
+    context = _Context(
+        primary,
+        {"first": first, "second": backup},
+    )
+    service = _service(
+        make_parser_config,
+        context=context,
+        fallback_provider_ids=["first", "second"],
+    )
+
+    with caplog.at_level(logging.WARNING):
+        translation = await service.translate_text("Hello world")
+
+    assert translation is not None and translation.text == "备:Hello world"
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "Switched from" in record.getMessage()
+    ]
+    assert messages == [
+        "Switched from primary to fallback translation provider: first",
+        "Switched from first to fallback translation provider: second",
+    ]
     await service.aclose()

@@ -242,7 +242,10 @@ class TranslateConfig(ConfigNode):
     card_mode: Literal["original", "translation", "bilingual"]
     target_language: str
     provider_id: str
+    fallback_enable: bool
+    fallback_provider_ids: list[str]
     timeout: int
+    fallback_attempts: int
     max_concurrency: int
     max_input_chars: int
 

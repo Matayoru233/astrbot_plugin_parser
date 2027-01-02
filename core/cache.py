@@ -57,7 +57,7 @@ class CommentPageKey(_ScopedKey):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TranslationKey(_ScopedKey):
-    """Identify one translation by provider, target language, and source text."""
+    """Identify a cached translation by its primary provider and text."""
 
     platform: str = ""
     access_scope: str = ""

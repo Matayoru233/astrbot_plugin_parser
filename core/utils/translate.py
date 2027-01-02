@@ -7,7 +7,7 @@ import hashlib
 import inspect
 import json
 import re
-from collections.abc import Awaitable, Callable, Hashable, Mapping
+from collections.abc import Awaitable, Callable, Hashable, Mapping, Sequence
 from string import Template
 from textwrap import dedent
 from typing import Any, ClassVar
@@ -33,9 +33,15 @@ class TranslationService:
     """Translate parsed content through an AstrBot LLM provider.
 
     The service is shared by chat card translation and the plugin view so both
-    reuse cached translations for the same text, target language, and provider.
-    Original parsed models are never modified.
+    reuse cached translations for the same text, target language, and route.
+    Provider request errors or unusable responses fall back along the plugin's
+    configured translation providers when ``fallback_enable`` is on, up to the
+    configured number of fallback attempts. Cache entries are keyed by the
+    primary translation provider even when a fallback provider produced the
+    translation. Original parsed models are never modified.
     """
+
+    _DEFAULT_FALLBACK_ATTEMPTS: ClassVar[int] = 3
 
     _LANGUAGE_DETECTOR = gcld3.NNetLanguageIdentifier(
         min_num_bytes=0, max_num_bytes=1000
@@ -384,6 +390,93 @@ class TranslationService:
             f"{type(provider).__module__}.{type(provider).__qualname__}:{id(provider)}"
         )
 
+    def _fallback_provider_ids(self) -> list[str]:
+        """Read fallback provider ids from the plugin translation settings."""
+        configured = getattr(self.config.translate, "fallback_provider_ids", None)
+        if configured is None:
+            return []
+        if not isinstance(configured, list):
+            logger.warning(
+                "translate.fallback_provider_ids is not a list, "
+                "skip fallback translation providers."
+            )
+            return []
+        provider_ids: list[str] = []
+        for fallback_id in configured:
+            if not isinstance(fallback_id, str):
+                continue
+            fallback_id = fallback_id.strip()
+            if fallback_id:
+                provider_ids.append(fallback_id)
+        return provider_ids
+
+    def _fallback_attempt_limit(self) -> int:
+        enabled = getattr(self.config.translate, "fallback_enable", True)
+        if isinstance(enabled, bool) and not enabled:
+            return 0
+        attempts = getattr(self.config.translate, "fallback_attempts", None)
+        if isinstance(attempts, bool) or not isinstance(attempts, int):
+            return self._DEFAULT_FALLBACK_ATTEMPTS
+        return max(0, attempts)
+
+    async def _resolve_providers(self) -> list[Any]:
+        """Return the selected provider followed by configured translation fallbacks.
+
+        The ``translate.fallback_provider_ids`` are tried in order, skipping
+        duplicates, missing providers, and non-chat providers, up to the
+        configured number of fallback attempts. This list is independent from
+        AstrBot's main chat fallback route.
+        """
+        primary = await self._get_provider()
+        if primary is None:
+            return []
+        providers = [primary]
+        limit = self._fallback_attempt_limit()
+        if limit <= 0:
+            return providers
+        context = self.config.context
+        getter = getattr(context, "get_provider_by_id", None)
+        if getter is None:
+            return providers
+        primary_id = self._provider_identity(primary)
+        seen_ids = {primary_id}
+        seen_identities = {primary_id}
+        for fallback_id in self._fallback_provider_ids():
+            if len(providers) - 1 >= limit:
+                break
+            if fallback_id in seen_ids:
+                continue
+            seen_ids.add(fallback_id)
+            try:
+                fallback = getter(fallback_id)
+                if inspect.isawaitable(fallback):
+                    fallback = await fallback
+            except Exception as exc:
+                logger.debug(
+                    "Could not resolve fallback translation provider %s (%s)",
+                    fallback_id,
+                    type(exc).__name__,
+                )
+                fallback = None
+            if fallback is None:
+                logger.warning(
+                    "Fallback translation provider `%s` not found, skip.", fallback_id
+                )
+                continue
+            if not self._is_chat_provider(fallback):
+                logger.warning(
+                    "Fallback translation provider `%s` is invalid type: %s, skip.",
+                    fallback_id,
+                    type(fallback).__name__,
+                )
+                continue
+            identity = self._provider_identity(fallback)
+            if identity in seen_identities:
+                continue
+            seen_identities.add(identity)
+            providers.append(fallback)
+        return providers
+
     # ------------------------------------------------------------------
     # Translation
     # ------------------------------------------------------------------
@@ -421,25 +514,59 @@ class TranslationService:
         )
 
     async def _complete(
-        self, provider: Any, build_prompt: Callable[[], str | None], system_prompt: str
+        self,
+        providers: Sequence[Any],
+        build_prompt: Callable[[], str | None],
+        system_prompt: str,
+        accept: Callable[[str], bool] | None = None,
     ) -> str:
-        try:
-            async with self._slots:
-                prompt = build_prompt()
-                if prompt is None:
-                    return ""
-                async with asyncio.timeout(self.config.translate.timeout):
-                    response = await provider.text_chat(
-                        prompt=prompt, system_prompt=system_prompt
-                    )
-        except TimeoutError:
-            logger.debug("Translation request timed out; keeping original text")
+        if not providers:
             return ""
-        except Exception as exc:
-            logger.debug("Translation request failed (%s)", type(exc).__name__)
-            return ""
-        body = getattr(response, "completion_text", None)
-        return body if isinstance(body, str) else ""
+        previous_id = self._provider_identity(providers[0])
+        for index, provider in enumerate(providers):
+            provider_id = self._provider_identity(provider)
+            if index:
+                logger.warning(
+                    "Switched from %s to fallback translation provider: %s",
+                    previous_id,
+                    provider_id,
+                )
+            previous_id = provider_id
+            try:
+                async with self._slots:
+                    prompt = build_prompt()
+                    if prompt is None:
+                        return ""
+                    async with asyncio.timeout(self.config.translate.timeout):
+                        response = await provider.text_chat(
+                            prompt=prompt, system_prompt=system_prompt
+                        )
+            except TimeoutError:
+                logger.warning("Translation Model %s request timed out", provider_id)
+                continue
+            except Exception as exc:
+                logger.warning(
+                    "Translation Model %s request error: %s", provider_id, exc
+                )
+                continue
+            if getattr(response, "role", None) == "err":
+                logger.warning(
+                    "Translation Model %s returned an error response", provider_id
+                )
+                continue
+            body = getattr(response, "completion_text", None)
+            if not isinstance(body, str) or not body.strip():
+                logger.warning(
+                    "Translation Model %s returned empty output", provider_id
+                )
+                continue
+            if accept is not None and not accept(body):
+                logger.warning(
+                    "Translation Model %s returned unusable output", provider_id
+                )
+                continue
+            return body
+        return ""
 
     async def translate_text(
         self,
@@ -466,17 +593,21 @@ class TranslationService:
             text, target, source_language=source_language
         ):
             return None
-        provider = await self._get_provider()
-        if provider is None:
+        providers = await self._resolve_providers()
+        if not providers:
             logger.debug("Translation skipped: no chat provider is available")
             return None
-        key = self._cache_key(text, target, self._provider_identity(provider))
+        key = self._cache_key(text, target, self._provider_identity(providers[0]))
+
+        def accept(body: str) -> bool:
+            return self._parse_response(text, body) is not None
 
         async def load() -> Translation | None:
             body = await self._complete(
-                provider,
+                providers,
                 lambda: None if self._cache.discard_if_unobserved(key) else text,
                 self._system_prompt(target),
+                accept=accept,
             )
             return self._parse_response(text, body)
 
@@ -510,9 +641,12 @@ class TranslationService:
                 text, target, source_language=languages.get(key, "")
             )
         }
-        if not eligible or (provider := await self._get_provider()) is None:
+        if not eligible:
             return {}, False
-        identity = self._provider_identity(provider)
+        providers = await self._resolve_providers()
+        if not providers:
+            return {}, False
+        identity = self._provider_identity(providers[0])
         keys = {
             key: self._cache_key(text, target, identity)
             for key, text in eligible.items()
@@ -535,6 +669,7 @@ class TranslationService:
                 active: dict[str, str] = {}
 
                 def build_prompt() -> str | None:
+                    active.clear()
                     active.update(
                         (index, originals[index])
                         for index, key in entries.items()
@@ -546,17 +681,28 @@ class TranslationService:
                         return prompt
                     return json.dumps(active, ensure_ascii=False, separators=(",", ":"))
 
+                def parse_payload(body: str) -> dict[str, Any]:
+                    try:
+                        payload = json.loads(body)
+                    except (ValueError, RecursionError):
+                        return {}
+                    return payload if isinstance(payload, dict) else {}
+
+                def accept(body: str) -> bool:
+                    payload = parse_payload(body)
+                    return any(
+                        self._parse_entry(originals[index], payload.get(index))
+                        is not None
+                        for index in active
+                    )
+
                 body = await self._complete(
-                    provider,
+                    providers,
                     build_prompt,
                     self._COMMENT_BATCH_PROMPT.substitute(target_language=target),
+                    accept=accept,
                 )
-                try:
-                    payload = json.loads(body)
-                except (ValueError, RecursionError):
-                    payload = {}
-                if not isinstance(payload, dict):
-                    payload = {}
+                payload = parse_payload(body)
                 return {
                     key: self._parse_entry(originals[index], payload.get(index))
                     if index in active

@@ -607,9 +607,32 @@
                 "_special": "select_provider",
                 "default": ""
             },
+            "fallback_enable": {
+                "description": "启用翻译回退",
+                "hint": "开启后，主翻译提供商请求失败时，按下方「回退模型列表」的顺序依次尝试备用提供商；关闭后只调用主提供商。",
+                "type": "bool",
+                "default": true
+            },
+            "fallback_provider_ids": {
+                "description": "回退模型列表",
+                "hint": "按顺序填写备用对话提供商 ID（可添加多个，顺序即尝试顺序），主提供商失败时依次尝试；留空则不启用回退。主提供商和重复项会自动跳过，仅接受文字对话类型的提供商。",
+                "type": "list",
+                "default": []
+            },
+            "fallback_attempts": {
+                "description": "回退轮数",
+                "hint": "启用回退后，主提供商失败后最多尝试的备用提供商数量；0 表示不回退。每个候选单独按「翻译超时时长」计时。",
+                "type": "int",
+                "slider": {
+                    "min": 0,
+                    "max": 10,
+                    "step": 1
+                },
+                "default": 3
+            },
             "timeout": {
                 "description": "翻译超时时长（秒）",
-                "hint": "从发出翻译模型请求开始计时，超时后保留对应的原文",
+                "hint": "单个候选请求从发出开始计时，超时后按回退顺序尝试下一个；全部超时或失败保留对应的原文",
                 "type": "int",
                 "slider": {
                     "min": 10,
